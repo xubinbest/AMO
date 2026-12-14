@@ -1,0 +1,1 @@
+- Mac 上的 Git Review 和查看器支持在 Finder 中定位文件，并可用 ⌘C、⌘V 复制粘贴。

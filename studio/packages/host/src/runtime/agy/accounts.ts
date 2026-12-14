@@ -76,6 +76,7 @@ export function accountKey(base: string, id: Id): string {
 export const AGY_SIGN_IN_KEY = "agy:sign-in";
 
 export interface AgyAccountsOptions {
+  cliOnly?: boolean;
   /** Where added accounts' dirs go (default ~/.gemini-accounts; tests: their own folder). */
   root?: string;
   /** agy's own `.gemini` (default ~/.gemini), for linking and for the default account's email. */
@@ -83,6 +84,11 @@ export interface AgyAccountsOptions {
 }
 
 export class AgyAccounts {
+  /** macOS: agy owns its native sign-in and storage. Never reopen, link or remove legacy profiles. */
+  get cliOnly(): boolean {
+    return this.options.cliOnly ?? process.platform === "darwin";
+  }
+
   private readonly listeners = new Set<() => void>();
   /** A sign-in or sign-out going on (or the last one that failed), per account. */
   private readonly busy = new Map<Id, { state: "running" | "failed"; at: Timestamp; message: string }>();
@@ -122,6 +128,7 @@ export class AgyAccounts {
   }
 
   private read(): Saved {
+    if (this.cliOnly) return { current: AGY_DEFAULT_ACCOUNT, accounts: [{ id: AGY_DEFAULT_ACCOUNT, label: "Antigravity CLI", dir: null }] };
     let saved: Partial<Saved> = {};
     try {
       saved = JSON.parse(this.store.getKv(KEY)?.value ?? "{}") as Partial<Saved>;
@@ -137,6 +144,7 @@ export class AgyAccounts {
   }
 
   private write(saved: Saved): void {
+    if (this.cliOnly) throw Object.assign(new Error("请在 Google 官方 CLI 管理账号"), { code: "bad_request" });
     this.store.setKv(KEY, JSON.stringify(saved));
   }
 
@@ -280,6 +288,7 @@ export class AgyAccounts {
 
   /** 添加账号: a new dir linked to the default one (signed out until 「登录」). */
   add(label = ""): Id {
+    if (this.cliOnly) throw Object.assign(new Error("请在 Google 官方 CLI 管理账号"), { code: "bad_request" });
     const saved = this.read();
     const id = `ga-${randomBytes(4).toString("hex")}`;
     const dir = join(this.root, id);
@@ -293,6 +302,7 @@ export class AgyAccounts {
   }
 
   rename(id: Id, label: string): void {
+    if (this.cliOnly) throw Object.assign(new Error("请在 Google 官方 CLI 管理账号"), { code: "bad_request" });
     const saved = this.read();
     this.require(saved, id).label = label.trim().slice(0, 60);
     this.write(saved);

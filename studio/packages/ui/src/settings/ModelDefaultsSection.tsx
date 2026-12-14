@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
-import type { ModelPrefs, StudioSettings } from "@amo-studio/protocol";
+import type { ModelChannel, ModelPrefs, StudioSettings } from "@amo-studio/protocol";
+import { ChannelModelActions } from "./ChannelModels.js";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { effortLabel, modelName, useProfileChoices } from "../lib/choices.js";
 
 // 设置 → 模型 → a channel's page → 型号顺序和默认 (S18: the channel is the page's): drag the models into the order every picker shows, mark the one new sessions
 // start on, and the default reasoning effort and permissions. Saved at once; the pickers follow.
 
-export function ModelDefaultsSection({ link, settings, profileId }: { link: HostLink; settings: StudioSettings | null; profileId: string }) {
+export function ModelDefaultsSection({ link, settings, profileId, channel }: { link: HostLink; settings: StudioSettings | null; profileId: string; channel?: ModelChannel }) {
   const { choices, error: loadError } = useProfileChoices(link, profileId || null);
   const prefs: ModelPrefs = (profileId && settings?.modelPrefs?.[profileId]) || {};
   // What was last saved, ahead of the Host's settings event: saves in quick succession build on each other.
@@ -68,7 +69,10 @@ export function ModelDefaultsSection({ link, settings, profileId }: { link: Host
 
   return (
     <section className="settings-section" aria-label="型号顺序和默认">
-      <span className="settings-heading">型号顺序和默认</span>
+      <div className="settings-row">
+        <span className="settings-heading">型号顺序和默认</span>
+        {channel && <ChannelModelActions link={link} channel={channel} catalog={choices?.models ?? []} />}
+      </div>
       <span className="settings-hint">拖动调整各处列出的顺序（也可以选中一行按 Alt ↑ / Alt ↓）；点「默认」决定新会话没选型号时用哪个。思考强度和权限的默认同样只影响之后新开的会话。</span>
       {loadError && <span className="form-error">{loadError}</span>}
       {!choices && !loadError && <span className="settings-hint">正在读取可选型号…</span>}

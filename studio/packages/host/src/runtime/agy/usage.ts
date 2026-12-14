@@ -135,13 +135,13 @@ export function durationMs(text: string): number | null {
 }
 
 /** 「Gemini 额度用完了，约 14:30 重置」 (another day: 「约 11-26 14:30 重置」); without a time, no time. */
-export function quotaText(hit: QuotaHit, now: Date): string {
-  if (!hit.resetsAt) return "Gemini 额度用完了";
+export function quotaText(hit: QuotaHit, now: Date, name = "Gemini"): string {
+  if (!hit.resetsAt) return `${name} 额度用完了`;
   const at = new Date(hit.resetsAt);
   const two = (n: number) => String(n).padStart(2, "0");
   const time = `${two(at.getHours())}:${two(at.getMinutes())}`;
   const sameDay = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
-  return `Gemini 额度用完了，约 ${sameDay ? "" : `${two(at.getMonth() + 1)}-${two(at.getDate())} `}${time} 重置`;
+  return `${name} 额度用完了，约 ${sameDay ? "" : `${two(at.getMonth() + 1)}-${two(at.getDate())} `}${time} 重置`;
 }
 
 /**

@@ -13,7 +13,7 @@ import { Feature } from "../../core/feature.js";
  */
 export class DshFeature extends Feature {
   status(): DshStatus {
-    return dshStatus(this.store, process.env, this.keySaved());
+    return this.options.dsh?.status(this.keySaved()) ?? dshStatus(this.store, process.env, this.keySaved());
   }
 
   /** Whether the built-in DeepSeek's key is saved. */
@@ -65,8 +65,9 @@ export class DshFeature extends Feature {
       if (typeof value !== "string" || value.length > 1000) throw new HostError("bad_request", "desktopPath must be a folder path or null");
       const path = resolve(value.trim());
       if (!existsSync(path) || !statSync(path).isDirectory()) throw new HostError("bad_request", `找不到文件夹 ${path}`);
-      if (!dshDesktopIn(path)) throw new HostError("bad_request", `${path} 里没有 DeepSeek Harness 桌面版（要有 DeepSeek Harness.exe 和 resources\\app.asar）`);
-      this.store.setKv(DSH_DESKTOP_PATH_KEY, path);
+      const app = dshDesktopIn(path);
+      if (!app) throw new HostError("bad_request", `${path} 里没有 DeepSeek Harness 桌面版` + (process.platform === "darwin" ? "（请选择包含完整 DeepSeek Harness.app 的文件夹）" : "（要有 DeepSeek Harness.exe 和 resources\\app.asar）"));
+      this.store.setKv(DSH_DESKTOP_PATH_KEY, app.dir);
     }
     // Another install may offer other models: the next 「检查」 or session tells them again.
     this.forgetOptions();

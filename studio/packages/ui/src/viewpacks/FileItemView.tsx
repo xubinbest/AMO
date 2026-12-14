@@ -1,3 +1,4 @@
+import { revealLabel } from "../lib/platform.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FileViewItem, StateSnapshot, ViewPack, Workspace } from "@amo-studio/protocol";
 import { copyText, HostApiError, type HostLink } from "../host/client.js";
@@ -76,7 +77,7 @@ export function FileItemView({ link, state, pack, workspace, item, nonce, active
           )}
           {!remote && (
             <button type="button" className="btn-ghost small" onClick={() => revealInExplorer(link, file).catch(fail)}>
-              在资源管理器中显示
+              {revealLabel}
             </button>
           )}
           <button

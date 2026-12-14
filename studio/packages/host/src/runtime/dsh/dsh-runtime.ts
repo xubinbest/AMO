@@ -6,6 +6,7 @@ import type { Store } from "../../store/store.js";
 import { newId } from "../../store/store.js";
 import { MCP_SESSION_HEADER, type McpIdentities } from "../../mcp/identity.js";
 import { DSH_DEFAULT_PERMISSION, DSH_PERMISSIONS, dshPermissionMode } from "../choices.js";
+import { validateModelUrl } from "../channels.js";
 import type { CredentialReader } from "../credentials.js";
 import type { CliRecord } from "../../core/purging.js";
 import { RuntimeBase, STOP_GRACE_MS, type SendMode, type SendOptions, type SessionRuntimeApi } from "../runtime.js";
@@ -32,6 +33,7 @@ import {
   DSH_IMAGE_MODELS,
   DSH_IMAGE_MODEL_LABEL,
   accountPatchYaml,
+  dshStatus,
   retryPatchYaml,
   retryPolicyYaml,
   dshAccountFile,
@@ -71,6 +73,7 @@ export interface DshProviderDef {
 }
 
 export interface DshRuntimeOptions {
+  isolated?: boolean;
   store: Store;
   profiles: readonly ModelProfile[];
   credentials: CredentialReader;
@@ -575,7 +578,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
    * The result (and the models DSH offers) is kept.
    */
   async check(): Promise<DshCheck> {
-    const resolved = this.options.agent ? null : resolveDsh(this.store);
+    const resolved = this.options.agent ? null : resolveDsh(this.store, this.options.env);
     const launch = resolved && !("error" in resolved) ? resolved : null;
     const at = this.now().toISOString();
     const result = (ok: boolean, message: string): DshCheck => {
@@ -626,8 +629,23 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   // ---- processes --------------------------------------------------------------------------------------------------
 
+  status(keySaved: boolean) {
+    return dshStatus(this.store, this.options.env, keySaved);
+  }
+
   private spawn(cwd: string, profile: ModelProfile | null, permission: DshPermissionMode, label: string, model?: string): AcpConnection {
-    const env: NodeJS.ProcessEnv = { ...shellHelpEnv(this.store), ...withoutHostEnv(this.options.env ?? process.env), [DSH_HOME_ENV]: join(this.options.dir, "home"), [DSH_PERMISSION_ENV]: permission };
+    // Resolve before stripping AMO_STUDIO_DSH_DESKTOP / AMO_STUDIO_NODE, and never pass the channel's key to --version.
+    const source = this.options.env ?? process.env;
+    const launch = this.options.agent ? { ...this.options.agent, env: {} } : resolveDsh(this.store, source);
+    if ("error" in launch) throw Object.assign(new Error(launch.error), { code: "bad_request" });
+    const env: NodeJS.ProcessEnv = { ...shellHelpEnv(this.store), ...withoutHostEnv(source), [DSH_HOME_ENV]: join(this.options.dir, "home"), [DSH_PERMISSION_ENV]: permission };
+    if (this.options.isolated || profile?.custom) {
+      delete env[DSH_KEY_ENV];
+      delete env[DSH_BASE_URL_ENV];
+    }
+    if (this.options.isolated) {
+      for (const name of Object.keys(env)) if (/^(AMO_CH_|ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_|CODEX_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)/i.test(name)) delete env[name];
+    }
     // A model of the other sign-in (picked before 设置 changed it) is not asked for: the agent starts on its default.
     const usable = model && this.routeAllowed(profile, model) ? model : undefined;
     let patch: string | null;
@@ -640,22 +658,21 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       const credentialId = this.credentialOf(profile);
       const key = credentialId ? this.options.credentials.read(credentialId) : null;
       if (key) env[DSH_KEY_ENV] = key;
-      else if (profile?.credentialId) throw Object.assign(new Error(profile.custom ? `这个渠道还没有 Key（设置 → 模型 →「${profile.label}」→ 编辑）` : NO_KEY), { code: "bad_request" });
+      else if (profile?.custom || profile?.credentialId) throw Object.assign(new Error(profile.custom ? `这个渠道还没有 Key（设置 → 模型 →「${profile.label}」→ 编辑）` : NO_KEY), { code: "bad_request" });
       // A third-party channel: its address. (DSH reads it from the launch environment, which outranks a project's .env.)
       const baseUrl = profile?.provider ? this.options.providers?.[profile.provider]?.baseUrl : undefined;
-      if (baseUrl) env[DSH_BASE_URL_ENV] = baseUrl;
+      if (profile?.custom) {
+        if (!baseUrl) throw Object.assign(new Error("这个 DeepSeek 渠道没有配置网址，请在设置中编辑渠道"), { code: "bad_request" });
+        validateModelUrl(baseUrl, "dsh");
+        env[DSH_BASE_URL_ENV] = baseUrl;
+      } else if (this.options.isolated) env[DSH_BASE_URL_ENV] = "https://api.deepseek.com/anthropic";
+      else if (baseUrl) env[DSH_BASE_URL_ENV] = baseUrl;
       patch = (profile ? (this.catalogPatch(profile, usable) ?? (usable ? this.modelPatch(usable) : null)) : null) ?? this.retryPatch();
     }
-    let command: string;
-    let args: string[];
-    if (this.options.agent) {
-      command = this.options.agent.command;
-      args = [...this.options.agent.args];
-    } else {
-      const launch = resolveDsh(this.store, env);
-      if ("error" in launch) throw Object.assign(new Error(launch.error), { code: "bad_request" });
-      command = launch.command;
-      args = [...launch.args, ...DSH_ACP_ARGS];
+    const command = launch.command;
+    const args = [...launch.args];
+    if ("kind" in launch) {
+      args.push(...DSH_ACP_ARGS);
       Object.assign(env, launch.env);
     }
     if (patch) args.push("--patch", patch);
@@ -1225,12 +1242,16 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     return [{ type: "http", name: "amo", url: mcp.url, headers: [{ name: "Authorization", value: `Bearer ${mcp.token}` }, { name: MCP_SESSION_HEADER, value: token }] }];
   }
 
-  /** Keeps what DSH offers, for the pickers; not from a channel with its own catalog (that is not DSH's own list). */
+  // A channel's effort choices belong to this revision of the profile, never to the built-in catalog.
+  private readonly channelOptions = new WeakMap<ModelProfile, ConfigOption[]>();
+
   private remember(config: ConfigOption[] | undefined, profile: ModelProfile | null, conn: AcpConnection): void {
     // Under the sign-in the process was started on, not the one chosen now: 设置 switched from the key to the account
     // while a probe ran, and the key's models were kept as the account's — none of the account's listed until the next
     // check (2026-12-04, R3-9: dsh.spec.ts「signs in with the DSH desktop app's account」, 6 of 8 with 4 at once).
-    if (config?.length && !(profile && this.ownModels(profile))) this.store.setKv(this.spawnedOn.get(conn) ?? this.optionsKey(profile), JSON.stringify(config));
+    if (!config?.length) return;
+    if (profile?.custom) this.channelOptions.set(profile, config);
+    else this.store.setKv(this.spawnedOn.get(conn) ?? this.optionsKey(profile), JSON.stringify(config));
   }
 
   /** The options key (optionsKey) of the sign-in each process was started on. */
@@ -1280,7 +1301,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** The key of `profile` (null: 「检查」, which checks the first DSH profile, the built-in one). */
   private credentialOf(profile: ModelProfile | null): string | undefined {
-    return profile?.credentialId ?? this.options.profiles.find((p) => p.runtime === "dsh" && p.credentialId)?.credentialId;
+    return profile ? profile.credentialId : this.options.profiles.find((p) => p.runtime === "dsh" && !p.custom)?.credentialId;
   }
 
   /**
@@ -1335,6 +1356,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   private cachedOptions(profile: ModelProfile | null): ConfigOption[] | null {
+    if (profile?.custom) return this.channelOptions.get(profile) ?? null;
     try {
       const v = JSON.parse(this.store.getKv(this.optionsKey(profile))?.value ?? "null") as unknown;
       return Array.isArray(v) ? (v as ConfigOption[]) : null;

@@ -45,8 +45,8 @@ const session = (id: string) => store.getSession(id)!;
  */
 async function typeInTerminal(index: number, text: string): Promise<void> {
   const launch = launcher.launches[index]!;
-  const exe = /^& '(.+?)'/.exec(launch.command)![1]!;
-  const args = launch.command.replace(/^& '.+?' /, "").split(" ");
+  const exe = launch.argv![0]!;
+  const args = launch.argv!.slice(1);
   await promisify(execFile)(exe, ["-p", ...args, text], { cwd: launch.cwd, env: launch.env, windowsHide: true, timeout: 120_000 });
 }
 
@@ -85,7 +85,7 @@ describe("Claude terminal handoff", () => {
     expect(attach).toMatchObject({ launched: true, envVar: null });
     const launch = launcher.launches[0]!;
     expect(launch).toMatchObject({ track: true, envMode: "replace", cwd: workspace.path });
-    expect(launch.command).toMatch(new RegExp(`claude\\.exe' --resume ${s.runtimeRef} --permission-mode default$`));
+    expect(launch.command).toMatch(new RegExp(`claude${process.platform === "win32" ? "\\.exe" : ""}' --resume ${s.runtimeRef} --permission-mode default$`));
     expect(launch.command).not.toContain("mock-key");
     expect(launch.env).toMatchObject({ ANTHROPIC_AUTH_TOKEN: "mock-key", ANTHROPIC_BASE_URL: mock.baseUrl, CLAUDE_CONFIG_DIR: join(root, "claude-home") });
     expect(launch.env.ANTHROPIC_API_KEY).toBeUndefined();

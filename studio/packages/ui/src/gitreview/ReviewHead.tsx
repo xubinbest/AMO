@@ -1,3 +1,4 @@
+import { fileManager, revealLabel } from "../lib/platform.js";
 import { GIT_RANGES, type GitChangedFile, type GitCommitChanges, type GitRange, type GitStatus } from "@amo-studio/protocol";
 import type { HostLink } from "../host/client.js";
 import { formatWhen } from "../attach/refs.js";
@@ -220,11 +221,11 @@ export function FileHead({
           type="button"
           className="btn-ghost small"
           disabled={file.status === "deleted"}
-          title={file.status === "deleted" ? "文件已删除" : "在资源管理器里选中这个文件"}
+          title={file.status === "deleted" ? "文件已删除" : `在${fileManager}里选中这个文件`}
           onClick={() => onOpen("explorer")}
           data-testid="review-reveal"
         >
-          在资源管理器中显示
+          {revealLabel}
         </button>
       )}
       {!remote && file.status !== "deleted" && <MarkButton link={link} file={{ path: file.path, workspaceId }} line={lineChosen ? openLine : null} />}

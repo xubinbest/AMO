@@ -5,7 +5,7 @@ import type { SessionRuntime } from "./entities.js";
 // 各模型能做什么 (R4-35): written out a second time on purpose. A changed cell changes what the person can click on that
 // runtime, so it has to be changed here too.
 const ROWS: Array<[keyof RuntimeCapabilities, codex: unknown, claude: unknown, dsh: unknown, agy: unknown, remote: unknown]> = [
-  ["noFork", null, null, "DeepSeek 会话不能分支：DSH 不支持", "Gemini 会话不能分支：Antigravity 不支持", null],
+  ["noFork", null, null, "DeepSeek 会话不能分支：DSH 不支持", "Antigravity 会话不能分支", null],
   ["forkNeedsPoint", false, true, false, false, false],
   ["whileRunning", "steer", "step", "turn", "turn", null],
   ["withdraw", false, true, true, true, true],

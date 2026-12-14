@@ -10,6 +10,7 @@ import { launchStudio, screenshot, type Studio } from "../support/studio.js";
 // with an approval card, no fork and no terminal.
 
 let studio: Studio | undefined;
+const mac = process.platform === "darwin";
 
 test.afterEach(async () => {
   await studio?.close();
@@ -33,8 +34,13 @@ test("Gemini (Antigravity): there without a 测试功能, 设置's page, a sessi
   await expect(dialog.getByTestId("auto-compact-agy")).toBeVisible();
   const section = dialog.getByTestId("agy-section");
   await expect(section.getByTestId("agy-exe")).toContainText("test");
-  await section.getByTestId("account-more").click();
-  await page.getByTestId("account-menu").getByRole("menuitem", { name: "检查" }).click();
+  if (mac) {
+    await expect(dialog.getByTestId("channel-title")).toHaveText("Antigravity");
+    await section.getByTestId("agy-google").getByRole("button", { name: "检查" }).click();
+  } else {
+    await section.getByTestId("account-more").click();
+    await page.getByTestId("account-menu").getByRole("menuitem", { name: "检查" }).click();
+  }
   await expect(section.getByTestId("agy-check-result")).toContainText("可用 · ACP 1", { timeout: 30_000 });
   await expect(section.getByTestId("agy-tier")).toContainText("Google AI Pro");
   // Gemini only, until another model is ticked here.
@@ -46,15 +52,16 @@ test("Gemini (Antigravity): there without a 测试功能, 设置's page, a sessi
   await page.keyboard.press("Escape");
 
   const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("alpha") });
-  const { session } = await studio.api<{ task: Task; session: Session }>("POST", "/api/tasks", { title: "Gemini 推进", workspaceId: ws.id, firstSession: { profileId: "agy-gemini", text: "[[ask: dir]]" } });
+  const command = mac ? "ls -la" : "dir";
+  const { session } = await studio.api<{ task: Task; session: Session }>("POST", "/api/tasks", { title: "Gemini 推进", workspaceId: ws.id, firstSession: { profileId: "agy-gemini", text: `[[ask: ${command}]]` } });
   expect(session.runtime).toBe("agy");
   await page.getByTestId("task-card").filter({ hasText: "Gemini 推进" }).click();
-  await expect(page.getByTestId("thread-head")).toContainText("Gemini");
+  await expect(page.getByTestId("thread-head")).toContainText("Antigravity");
   const card = page.getByTestId("approval").first();
-  await expect(card).toContainText("dir", { timeout: 30_000 });
+  await expect(card).toContainText(command, { timeout: 30_000 });
   await screenshot(studio.app, "studio", "agy-approval", page);
   await card.getByRole("button", { name: "批准" }).click();
-  await expect(page.getByTestId("msg-agent").filter({ hasText: "MOCK-AGY: ran dir" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("msg-agent").filter({ hasText: `MOCK-AGY: ran ${command}` })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "发送" })).toBeVisible({ timeout: 30_000 });
 
   await expect(page.getByTestId("turn-fork")).toHaveCount(0);
@@ -92,11 +99,17 @@ test("Gemini (Antigravity): there without a 测试功能, 设置's page, a sessi
   await studio.api("POST", `/api/sessions/${session.id}/interrupt`);
   await expect(page.getByRole("button", { name: "发送" })).toBeVisible({ timeout: 30_000 });
 
-  // agy's own ⚠ line when the quota ran out (1.5.20): a notice, and the session waits for the reset as a Claude one does.
+  // Only Windows retains agy's original warning and offers a scheduled wake. macOS shows the reset time without the raw text.
   await studio.api("POST", `/api/sessions/${session.id}/messages`, { text: "[[quota-line]]" });
   await expect(page.getByTestId("msg-notice").last()).toContainText("Gemini 额度用完了", { timeout: 30_000 });
-  await expect(page.getByTestId("msg-notice").last()).toContainText("Resets in 3h46m35s");
   const bar = page.getByTestId("wake-bar");
+  if (mac) {
+    await expect(page.getByTestId("msg-notice").last()).toContainText(/\d\d:\d\d 重置。额度恢复后请手动继续。/);
+    await expect(page.getByTestId("msg-notice").last()).not.toContainText("Resets in 3h46m35s");
+    await expect(bar).toHaveCount(0);
+    return;
+  }
+  await expect(page.getByTestId("msg-notice").last()).toContainText("Resets in 3h46m35s");
   await expect(bar).toHaveAttribute("data-kind", "limit");
   await expect(bar).toContainText("额度用完");
   await expect(bar.getByRole("checkbox", { name: "恢复后自动继续" })).toBeChecked();
@@ -109,6 +122,7 @@ test("Gemini (Antigravity): there without a 测试功能, 设置's page, a sessi
 test("Gemini (Antigravity): 左下角 shows Gemini's 5-hour and weekly windows from agy's /usage", async () => {
   studio = await launchStudio({ agy: true });
   const { page } = studio;
+  if (mac) await studio.api("POST", "/api/agy/check");
   await page.locator(".usage-toggle").click();
   const list = page.getByTestId("usage-list");
   await expect(list).toContainText("5 小时剩 91%", { timeout: 30_000 });
@@ -125,14 +139,31 @@ test("Gemini (Antigravity): 左下角 shows Gemini's 5-hour and weekly windows f
 // Gemini 多账号 (2026-12-01, plans/agy.md): 添加账号 signs it in (the stand-in's sign-in needs no browser), 切换,
 // and an account Google will not serve (Verify your account): its own words, Google's page, 重新登录 / 登出. The stand-in
 // keeps each added account's sign-in in its own --gemini-dir, as agy does with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1.
-test("Gemini (Antigravity): accounts — add, switch, an account Google will not serve", async () => {
-  studio = await launchStudio({ agy: true });
+test("Antigravity: Google login, CLI settings and platform-specific account management", async () => {
+  studio = await launchStudio({ agy: true, ...(mac ? { env: { FAKE_AGY_NEEDS_LOGIN: "1" } } : {}) });
   const { page } = studio;
   await page.getByRole("button", { name: "设置" }).click();
   const dialog = page.getByRole("dialog", { name: "设置" });
   await dialog.getByRole("tab", { name: "模型" }).click();
   await dialog.locator('[data-testid="channel-nav"][data-id="agy-gemini"]').click();
   const section = dialog.getByTestId("agy-section");
+  if (mac) {
+    await expect(section.getByTestId("agy-account-add")).toHaveCount(0);
+    await expect(section.getByTestId("agy-install")).toBeVisible();
+    await section.getByRole("button", { name: "重新检测" }).click();
+    await section.getByRole("button", { name: "选择程序…" }).click();
+    await section.getByLabel("agy 程序路径").fill("/does-not-exist/agy");
+    await section.getByRole("button", { name: "验证并保存" }).click();
+    await expect(section.getByRole("alert")).toContainText("找不到可执行");
+    await section.getByLabel("agy 程序路径").fill("");
+    await section.getByTestId("agy-google").getByRole("button", { name: "检查" }).click();
+    await expect(section.getByTestId("agy-check-result")).toContainText("登录 Google");
+    await section.getByRole("button", { name: "登录 Google" }).click();
+    await expect(section.getByTestId("agy-check-result")).toContainText("可用 · ACP");
+    await expect(section.getByTestId("agy-google")).toContainText("已登录");
+    await expect(section.getByTestId("agy-google")).not.toContainText("fake@example.com");
+    return;
+  }
   const rows = section.getByTestId("agy-account");
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("和终端共用");
@@ -176,6 +207,11 @@ test("Gemini (Antigravity): a background workflow's agents as subagents", async 
   await studio.api<{ task: Task; session: Session }>("POST", "/api/tasks", { title: "Gemini 工作流", workspaceId: ws.id, firstSession: { profileId: "agy-gemini", text: "[[workflow-agents]]" } });
   await page.getByTestId("task-card").filter({ hasText: "Gemini 工作流" }).click();
   const subs = page.getByTestId("msg-subagent");
+  if (mac) {
+    await expect(page.getByTestId("msg-agent").filter({ hasText: "Alpha" })).toBeVisible();
+    await expect(subs).toHaveCount(0); // the fake agent's private records are not part of ACP
+    return;
+  }
   await expect(subs).toHaveCount(2, { timeout: 30_000 });
   await expect(page.locator('[data-testid="session-row"][data-kind="sub"]')).toHaveCount(2);
   await screenshot(studio.app, "studio", "agy-workflow-agents-running", page);

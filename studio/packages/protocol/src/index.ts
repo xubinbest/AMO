@@ -45,3 +45,4 @@ export * from "./matters.js";
 export * from "./pending.js";
 export * from "./localmail.js";
 export * from "./permissions.js";
+export type * from "./mac-access.js";

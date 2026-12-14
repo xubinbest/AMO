@@ -25,6 +25,35 @@ function registry(secrets: Record<string, string> = {}) {
 }
 
 describe("ChannelRegistry", () => {
+  it.runIf(process.platform === "darwin")("keeps a Mac DeepSeek relay on its own key, model list and balance site", () => {
+    const { r } = registry();
+    const input = { kind: "dsh" as const, label: "DS", baseUrl: "https://example.org/anthropic", key: "test-key", models: ["site/pro"] };
+    expect(() => r.create({ ...input, key: "" })).toThrow(/Key/);
+    expect(() => r.create({ ...input, models: [] })).toThrow(/至少选择/);
+    expect(() => r.create({ ...input, balance: { template: "deepseek" } })).toThrow(/官方余额/);
+    expect(() => r.create({ ...input, balance: { template: "general", url: "https://other.example" } })).toThrow(/同源/);
+    const c = r.create({ ...input, imageModels: ["site/pro"] });
+    expect(r.update(c.id, { models: ["deepseek-flash", "site/pro"] }).channel.imageModels).toEqual(["deepseek-flash", "site/pro"]);
+    expect(r.update(c.id, { models: ["site/pro"] }).channel.imageModels).toEqual(["site/pro"]);
+    expect(r.profiles.find((p) => p.id === c.id)?.selectedModels).toEqual(["deepseek-official/site/pro"]);
+    expect(() => r.update(c.id, { models: [] })).toThrow(/至少选择/);
+  });
+
+  it("lets a legacy channel opt into a persistent list, without resetting its key or bringing aliases back", () => {
+    const { r, store, credentials } = registry();
+    const ch = r.create({ kind: "claude", baseUrl: "https://relay.example", label: "API", model: "old", key: "test-only" });
+    expect(ch.models).toBeUndefined();
+    expect(r.update(ch.id, { models: ["other", "old", "other"] }).channel).toMatchObject({ model: "old", models: ["other", "old"] });
+    expect(r.update(ch.id, { models: ["other"] }).channel.model).toBe("other");
+    expect(() => r.update(ch.id, { models: [] })).toThrow(/至少选择/);
+    expect(() => r.update(ch.id, { models: ["not valid"] })).toThrow(/空格/);
+    expect(() => r.update(ch.id, { models: Array.from({ length: 31 }, (_, n) => String(n)) })).toThrow(/最多/);
+    const again = new ChannelRegistry({ kv: store, credentials, builtins: BUILTINS, codexProviders: {}, claudeProviders: {} });
+    expect(again.get(ch.id)).toMatchObject({ model: "other", models: ["other"], keySaved: true });
+    expect(again.profiles.at(-1)?.selectedModels).toEqual(["other"]);
+    expect(again.claudeProviders[ch.id]!.models!.map((m) => m.id)).toEqual(["other"]);
+  });
+
   it("adds a Codex channel to the very profile list and provider table the runtimes hold", () => {
     const { r, codexProviders, credentials } = registry();
     const list = r.profiles;
@@ -108,7 +137,7 @@ describe("ChannelRegistry", () => {
   // R5-11: a token over the Credential Manager's 2560 bytes is refused before anything is saved, the key included.
   it("refuses a key or token too long for the Credential Manager before saving either, saying how long it is", () => {
     const { r, credentials } = registry();
-    expect(() => r.create({ kind: "claude", label: "长", baseUrl: "https://x.example", key: "k", accessToken: "t".repeat(3000) })).toThrow("令牌太长了，存不进 Windows 凭据管理器：一条最多 2560 字节，你粘进来的有 3000 字节");
+    expect(() => r.create({ kind: "claude", label: "长", baseUrl: "https://x.example", key: "k", accessToken: "t".repeat(3000) })).toThrow(`令牌太长了，${process.platform === "darwin" ? "超过 Studio 的长度限制" : "存不进 Windows 凭据管理器"}：一条最多 2560 字节，你粘进来的有 3000 字节`);
     expect(() => r.create({ kind: "claude", label: "长", baseUrl: "https://x.example", key: "k".repeat(2561) })).toThrow("Key 太长了");
     expect(r.list()).toEqual([]);
     expect(Object.values((credentials as unknown as { secrets: Record<string, string> }).secrets)).toEqual([]);

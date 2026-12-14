@@ -101,7 +101,8 @@ export const handoffKey = (sessionId: Id) => `claude-handoff-seen:${sessionId}`;
 /** The Claude Code executable that ships with the SDK (same version as the SDK's own processes). */
 export function bundledClaudeExe(): string {
   const require = createRequire(import.meta.url);
-  return join(dirname(require.resolve("@anthropic-ai/claude-agent-sdk-win32-x64/package.json")), "claude.exe");
+  const pkg = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
+  return join(dirname(require.resolve(`${pkg}/package.json`)), process.platform === "win32" ? "claude.exe" : "claude");
 }
 
 // The person's own `claude` on PATH, and the PATH lookup: in @amo-studio/locate since 2026-10-28 (AMO 平台's 环境 page

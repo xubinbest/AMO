@@ -306,6 +306,30 @@
   "resources/app/node_modules/side-channel/test/index.js": [
     "tape: 包不在"
   ],
+  "resources/app/node_modules/undici/lib/dispatcher/client.js": [
+    "../../types/client.js: JSDoc 类型注释"
+  ],
+  "resources/app/node_modules/undici/lib/dispatcher/dispatcher-base.js": [
+    "../../types/dispatcher: JSDoc 类型注释"
+  ],
+  "resources/app/node_modules/undici/lib/dispatcher/proxy-agent.js": [
+    "../../types/proxy-agent: JSDoc 类型注释"
+  ],
+  "resources/app/node_modules/undici/lib/web/cache/cache.js": [
+    "../../../types/cache: JSDoc 类型注释"
+  ],
+  "resources/app/node_modules/undici/lib/web/fetch/body.js": [
+    "../../../types: JSDoc 类型注释"
+  ],
+  "resources/app/node_modules/undici/lib/web/fetch/request.js": [
+    "../../../types/fetch: JSDoc 类型注释"
+  ],
+  "resources/app/node_modules/undici/lib/web/webidl/index.js": [
+    "../../../types/webidl: JSDoc 类型注释"
+  ],
+  "resources/app/node_modules/undici/lib/web/websocket/connection.js": [
+    "../../../types/websocket: JSDoc 类型注释"
+  ],
   "resources/app/node_modules/ws/lib/buffer-util.js": [
     "bufferutil: 包不在"
   ],

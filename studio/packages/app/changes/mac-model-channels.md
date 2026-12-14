@@ -1,0 +1,1 @@
+- macOS 的「设置 → 模型」把 GPT 和 Claude 的官方账号与第三方 API 分开了。可以从 CC Switch 勾选导入多个渠道，Key 保存在 macOS 钥匙串，之后在工作台独立管理。官方账号首次使用需单独登录；GLM 和 Antigravity 只提供官方渠道。

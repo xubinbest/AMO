@@ -73,7 +73,17 @@ export interface RemoteOutgoingRequest {
   expiresAt: Timestamp;
 }
 
+export interface LocalRelayState {
+  running: boolean;
+  port: number;
+  addresses: string[];
+  local: string;
+  error?: string;
+}
+
 export interface RemoteState {
+  /** Standalone Studio embeds the platform login and a team relay on this computer. */
+  localTeam?: { running: boolean; local: string };
   /**
    * 2026-10-30 (the user: 默认关闭，手动开启才开，未登录无法开启): whether the person turned remote on for the account
    * logged in now. Off, this computer does not connect to the team server as a device; pairs and grants are kept.
@@ -922,6 +932,12 @@ export function composeRemoteReviewMessage(comments: Parameters<typeof composeGi
 
 /** 远程 (2026-10-29, plans/done/remote-session.md): this computer as a device, pairing, granted tasks, remote creation. */
 export interface RemoteRoutes {
+  "GET /api/remote/relay": { req: void; res: LocalRelayState };
+  "PUT /api/remote/relay": { req: { running: boolean }; res: LocalRelayState };
+  "POST /api/remote/relay/invite": { req: void; res: { passphrase: string } };
+  "POST /api/remote/platform/check": { req: { server: string }; res: { ok: true; name: string | null; invite: boolean; local?: boolean } };
+  "POST /api/remote/platform/login": { req: { server: string; name: string; password: string; register: boolean; role?: string; passphrase?: string }; res: { ok: true } };
+  "POST /api/remote/platform/logout": { req: void; res: { ok: true } };
   "GET /api/remote": { req: void; res: RemoteState };
   /** Renames this computer (device.json, shared with the AMO platform). */
   "PUT /api/remote/device": { req: { name: string }; res: RemoteState };

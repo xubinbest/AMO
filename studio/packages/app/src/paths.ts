@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 // Where Studio keeps its data. Order: AMO_STUDIO_DATA_DIR; in a build installed by AMO 平台, the data dir set there; in the portable build, the choice saved next to the exe
@@ -6,6 +6,20 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 // it when the whole folder is moved.
 
 export const PORTABLE_CONFIG = "amo-studio.json";
+
+// Finder and the Dock do not run the installer or a login shell. This preference belongs
+// to the local Studio data directory, so it survives replacing the signed bundle.
+export function macTempDir(dataDir: string): string | null {
+  try {
+    const dir = readFileSync(join(dataDir, "temp-dir.txt"), "utf8").trim();
+    if (!isAbsolute(dir) || !statSync(dir).isDirectory()) return null;
+    accessSync(dir, constants.W_OK | constants.X_OK);
+    return dir;
+  } catch {
+    // Optional external drive unplugged: keep the system default. Never create a mount point.
+    return null;
+  }
+}
 
 export interface PortableConfig {
   /** Absolute, or relative to the exe's folder. */
@@ -19,11 +33,13 @@ export interface DataDirInput {
   /** The portable build's folder (the exe's); null in development. */
   portableDir: string | null;
   studioRoot: string;
+  /** macOS: never write settings or a database into the .app. */
+  applicationSupport?: string;
 }
 
 export interface DataDirChoice {
   dataDir: string;
-  source: "env" | "platform" | "config" | "portable-default" | "dev";
+  source: "env" | "application-support" | "platform" | "config" | "portable-default" | "dev";
   /** Portable build only: where the choice is (or would be) saved. */
   configPath: string | null;
   /** Portable build without a saved choice: the first-run setup should ask. */
@@ -49,6 +65,7 @@ export function resolveDataDir(input: DataDirInput): DataDirChoice {
   const fromEnv = input.env.AMO_STUDIO_DATA_DIR;
   if (fromEnv) return { dataDir: resolve(fromEnv), source: "env", configPath, firstRun: false };
   if (input.platformDataDir) return { dataDir: resolve(input.platformDataDir), source: "platform", configPath, firstRun: false };
+  if (input.applicationSupport && !input.portableDir) return { dataDir: input.applicationSupport, source: "application-support", configPath: null, firstRun: false };
   if (!input.portableDir) return { dataDir: join(input.studioRoot, ".data"), source: "dev", configPath: null, firstRun: false };
   const saved = readPortableConfig(configPath!);
   if (saved) return { dataDir: isAbsolute(saved.dataDir) ? saved.dataDir : resolve(input.portableDir, saved.dataDir), source: "config", configPath, firstRun: false };

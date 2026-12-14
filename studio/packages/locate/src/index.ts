@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 
@@ -10,13 +10,29 @@ import { delimiter, dirname, join } from "node:path";
 
 type Env = Record<string, string | undefined>;
 
+/** Finder does not load the login shell. Preserve explicit paths and never evaluate user shell startup files. */
+export function macSearchPath(path: string | undefined, home = homedir()): string {
+  const dirs = [...(path ?? "").split(":"), join(home, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin", join(home, ".volta", "bin"), join(home, ".bun", "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+  return [...new Set(dirs.filter((dir) => dir.startsWith("/")))].join(":");
+}
+
+function isProgram(file: string): boolean {
+  if (process.platform === "win32") return existsSync(file);
+  try {
+    accessSync(file, constants.X_OK);
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The first of `names` in PATH order (in each folder in the order given), as a terminal would find the command. */
 export function firstOnPath(names: readonly string[], env: Env = process.env): string | null {
   const path = env.PATH ?? env.Path ?? "";
   for (const dir of path.split(delimiter).filter(Boolean)) {
     for (const name of names) {
       const exe = join(dir, name);
-      if (existsSync(exe)) return exe;
+      if (isProgram(exe)) return exe;
     }
   }
   return null;
@@ -45,7 +61,7 @@ export function olderVersion(a: string, b: string): boolean {
  * 设置 → 维护: it updates itself and may be newer than the SDK's. Null when there is none.
  */
 export function claudeOnPath(env: Env = process.env): string | null {
-  return firstOnPath(["claude.exe", "claude.cmd"], env);
+  return firstOnPath(process.platform === "win32" ? ["claude.exe", "claude.cmd"] : ["claude"], env);
 }
 
 /**
@@ -55,6 +71,10 @@ export function claudeOnPath(env: Env = process.env): string | null {
  * and says its version is the one (a broken install on PATH must not hide a good one).
  */
 export function claudeCodeCandidates(env: Env = process.env): string[] {
+  if (process.platform !== "win32") {
+    const local = join(env.HOME ?? homedir(), ".local", "bin", "claude");
+    return [...new Set([claudeOnPath(env), local].filter((p): p is string => !!p && isProgram(p)))];
+  }
   const home = env.USERPROFILE ?? homedir();
   const npm = env.APPDATA ? join(env.APPDATA, "npm") : null;
   const found: string[] = [];
@@ -70,6 +90,7 @@ export function claudeCodeCandidates(env: Env = process.env): string[] {
 
 /** The app's exe in its folder. */
 export const DSH_DESKTOP_EXE = "DeepSeek Harness.exe";
+const DSH_MAC_APP = "DeepSeek Harness.app";
 /** Its own command line, as its resources/runtime/cli/bin/dsh.cmd runs it: the app's Electron as Node on this script. */
 export const DSH_DESKTOP_CLI = ["resources", "app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js"] as const;
 export const DSH_DESKTOP_ARGS = ["--expose-internals"] as const;
@@ -77,6 +98,7 @@ export const DSH_DESKTOP_ARGS = ["--expose-internals"] as const;
 /** Where the desktop app installs (per user); AMO_STUDIO_DSH_DESKTOP points elsewhere ("" = none). */
 export function dshDesktopDir(env: Env = process.env): string | null {
   if (env.AMO_STUDIO_DSH_DESKTOP !== undefined) return env.AMO_STUDIO_DSH_DESKTOP || null;
+  if (process.platform === "darwin") return join("/Applications", DSH_MAC_APP);
   return env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Programs", "DeepSeek Harness") : null;
 }
 
@@ -127,18 +149,22 @@ export interface DshDesktopFound {
  */
 export function locateDshDesktop(env: Env = process.env, chosen?: string | null, registry: (env: Env) => string[] = dshRegisteredDirs): DshDesktopFound | null {
   const mine = chosen ? dshDesktopIn(chosen) : null;
-  if (mine && chosen) return { dir: chosen, ...mine, from: "chosen" };
+  if (mine) return { ...mine, from: "chosen" };
   if (env.AMO_STUDIO_DSH_DESKTOP !== undefined) {
     const dir = env.AMO_STUDIO_DSH_DESKTOP;
     const app = dir ? dshDesktopIn(dir) : null;
-    return app && dir ? { dir, ...app, from: "env" } : null;
+    return app ? { ...app, from: "env" } : null;
   }
   const usual = dshDesktopDir(env);
   const app = usual ? dshDesktopIn(usual) : null;
-  if (app && usual) return { dir: usual, ...app, from: "default" };
+  if (app) return { ...app, from: "default" };
+  if (process.platform === "darwin") {
+    const local = dshDesktopIn(join(env.HOME || homedir(), "Applications", DSH_MAC_APP));
+    return local ? { ...local, from: "default" } : null;
+  }
   for (const dir of registry(env)) {
     const app = dshDesktopIn(dir);
-    if (app) return { dir, ...app, from: "registry" };
+    if (app) return { ...app, from: "registry" };
   }
   return null;
 }
@@ -147,17 +173,33 @@ export function locateDshDesktop(env: Env = process.env, chosen?: string | null,
  * The app in `dir` when it is installed there: its exe and the CLI inside app.asar (which only Electron can read, so the
  * exe and the archive are what can be checked). Null when either is missing.
  */
-export function dshDesktopIn(dir: string): { exe: string; cli: string } | null {
+export function dshDesktopIn(dir: string): Omit<DshDesktopFound, "from"> | null {
+  if (process.platform === "darwin") {
+    // Finder's folder picker may return the folder containing the package instead of the package itself.
+    const bundle = /\.app\/*$/i.test(dir) ? dir : join(dir, DSH_MAC_APP);
+    const exe = join(bundle, "Contents", "MacOS", "DeepSeek Harness");
+    const resources = join(bundle, "Contents", "Resources");
+    const cli = join(resources, "runtime", "cli", "bin", "dsh");
+    if (!isProgram(exe) || !isProgram(cli) || !existsSync(join(resources, "app.asar"))) return null;
+    return { dir: bundle, exe, cli };
+  }
   const exe = join(dir, DSH_DESKTOP_EXE);
   if (!existsSync(exe) || !existsSync(join(dir, "resources", "app.asar"))) return null;
-  return { exe, cli: join(dir, ...DSH_DESKTOP_CLI) };
+  return { dir, exe, cli: join(dir, ...DSH_DESKTOP_CLI) };
+}
+
+/** The Mac package ships an executable launcher which sets up its own Electron and CLI arguments. */
+export function dshDesktopCommand(app: Pick<DshDesktopFound, "exe" | "cli">): { command: string; args: string[]; env: Record<string, string> } {
+  return process.platform === "darwin"
+    ? { command: app.cli, args: [], env: {} }
+    : { command: app.exe, args: [...DSH_DESKTOP_ARGS, app.cli], env: { ELECTRON_RUN_AS_NODE: "1" } };
 }
 
 // ---- Codex, git -------------------------------------------------------------------------------------------------
 
 /** The person's own `codex`, the first on PATH, as their terminal finds it (not the copy the Codex desktop app bundles). */
 export function codexOnPath(env: Env = process.env): string | null {
-  return firstOnPath(["codex.exe", "codex.cmd"], env);
+  return firstOnPath(process.platform === "win32" ? ["codex.exe", "codex.cmd"] : ["codex"], env);
 }
 
 // ---- Antigravity CLI (agy, Gemini; plans/agy.md) -----------------------------------------------------------------
@@ -173,12 +215,20 @@ export function agyInstallDir(env: Env = process.env): string | null {
  * `agy` alias it adds is a link in WinGet\Links, on PATH only in shells started after the install).
  */
 export function agyCandidates(env: Env = process.env): string[] {
+  if (process.platform === "darwin") {
+    // Google's standalone installer writes ~/.local/bin/agy. Do not treat the desktop app,
+    // another editor's managed runtime or a shell alias as an installation of the CLI.
+    const chosen = env.AMO_STUDIO_AGY?.trim();
+    if (chosen) return [chosen]; // a missing/invalid explicit choice must not silently fall back
+    const path = macSearchPath(env.PATH, env.HOME ?? homedir());
+    return path.split(":").map((dir) => join(dir, "agy")).filter(isProgram);
+  }
   const found: string[] = [];
   const add = (p: string | null | undefined) => {
     if (p && existsSync(p) && !found.some((f) => f.toLowerCase() === p.toLowerCase())) found.push(p);
   };
   add(env.AMO_STUDIO_AGY?.trim());
-  add(firstOnPath(["agy.exe"], env));
+  add(firstOnPath(process.platform === "win32" ? ["agy.exe"] : ["agy"], env));
   const dir = agyInstallDir(env);
   if (dir) add(join(dir, "agy.exe"));
   if (env.LOCALAPPDATA) {
@@ -190,5 +240,5 @@ export function agyCandidates(env: Env = process.env): string[] {
 
 /** `git` as Studio runs it (execFile, no shell): git.exe on PATH. */
 export function gitOnPath(env: Env = process.env): string | null {
-  return firstOnPath(["git.exe"], env);
+  return firstOnPath(process.platform === "win32" ? ["git.exe"] : ["git"], env);
 }

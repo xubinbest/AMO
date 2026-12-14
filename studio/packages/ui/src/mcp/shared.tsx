@@ -30,7 +30,7 @@ export function McpStatus({ status }: { status?: McpServerStatusSeen | undefined
   const s = STATUS[status.status] ?? { mark: "○", text: status.status };
   const hint =
     status.status === "needs-auth"
-      ? "要先登录授权一次：在终端里运行 claude，输入 /mcp，选中它按提示在浏览器里授权；之后新开的会话就能用"
+      ? status.source === "gateway" ? "请到设置 → MCP 检查网关凭据和授权。" : "请在对应客户端完成授权。"
       : status.status === "failed"
         ? (status.error ?? "检查命令或地址")
         : `最近一次：${new Date(status.at).toLocaleString()}`;

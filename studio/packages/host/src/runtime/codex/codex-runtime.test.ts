@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Attachment, HostEvent, ModelProfile, Session, SessionItem, Workspace } from "@amo-studio/protocol";
 import { Store } from "../../store/store.js";
 import { describeReview, CodexRuntime } from "./codex-runtime.js";
 import { FakeServers } from "./fake-servers.test-support.js";
 import { CodexRpcClient } from "./rpc-client.js";
+import { codexPickerModels } from "./account.js";
 
 const PROFILES: ModelProfile[] = [
   { id: "p-ds", label: "DS", runtime: "codex", provider: "amo-ds", model: "ds-model" },
@@ -45,6 +46,46 @@ const lastAgent = (sessionId: string) => items(sessionId).filter((i): i is Extra
 const idle = (id: string) => () => session(id).status === "idle" && !items(id).some((i) => i.type === "agent" && i.streaming);
 
 describe("CodexRuntime", () => {
+  it("supports a relay that declares only none, not the official account, unrelated models or explicitly limited catalogs", () => {
+    const model = "gpt-6.3-astra";
+    const own = { ...PROFILES[0]!, model, custom: true, reasoningEffort: "high" };
+    const catalog = [{ id: model, label: model, efforts: ["none"], defaultEffort: "none" }, { id: "other", label: "Other", efforts: ["none"] }];
+    expect(codexPickerModels(catalog, own)[0]).toMatchObject({ efforts: ["none", "low", "medium", "high", "xhigh", "max"], defaultEffort: "high" });
+    expect(codexPickerModels(catalog, own)[1]?.efforts).toEqual(["none"]);
+    expect(codexPickerModels(catalog, PROFILES[1]!)).toEqual(catalog);
+    expect(codexPickerModels([{ ...catalog[0]!, efforts: ["low", "high"] }], own)[0]?.efforts).toEqual(["low", "high"]);
+  });
+
+  it("projects a live model selection over cached CLI metadata and passes the chosen effort to turn/start", async () => {
+    const model = "gpt-6.3-astra";
+    const profile = { ...PROFILES[0]!, model, custom: true, selectedModels: [model, "fake-model"] };
+    const own = new CodexRuntime({ store, servers, profiles: [profile] });
+    const first = await own.choices(profile.id);
+    expect(first.models.map((m) => m.id)).toEqual([model, "fake-model"]);
+    expect(first.models[0]!.efforts).toContain("xhigh");
+    expect(first.models[1]!.efforts).toEqual(["low", "high"]);
+    profile.selectedModels = [model, "custom-name"];
+    expect((await own.choices(profile.id)).models.map((m) => m.id)).toEqual([model, "custom-name"]);
+    const s = await own.startSession({ taskId, topicId: null, profileId: profile.id, workspace, text: "test", options: { model, effort: "xhigh" } });
+    await until(idle(s.id));
+    const calls = servers.fakes.get(profile.id)!.calls;
+    expect(calls.filter((c) => c.method === "model/list")).toHaveLength(1);
+    expect(calls.find((c) => c.method === "turn/start")?.params).toMatchObject({ effort: "xhigh", model });
+  });
+
+  it("requires ChatGPT for isolated official turns, not for a custom channel or its model list", async () => {
+    const own = new CodexRuntime({ store, servers, profiles: PROFILES, isolated: true });
+    const { client } = await servers.ensure("p-default");
+    vi.spyOn(client, "request").mockResolvedValueOnce({ account: null, requiresOpenaiAuth: true } as never);
+    await expect(own.startSession({ taskId, topicId: null, profileId: "p-default", workspace })).rejects.toThrow(/登录 ChatGPT/);
+    expect(store.listSessions()).toHaveLength(0);
+    const s = await own.startSession({ taskId, topicId: null, profileId: "p-ds", workspace });
+    expect(servers.fakes.get(s.profileId)!.calls.some((c) => c.method === "account/read")).toBe(false);
+    const official = await own.startSession({ taskId, topicId: null, profileId: "p-default", workspace });
+    expect(servers.fakes.get(official.profileId)!.threads.get(official.runtimeRef!)!.modelProvider).toBe("openai");
+    await expect(own.fork(s.id, { profileId: official.profileId })).rejects.toThrow(/跨账号/);
+  });
+
   it("starts a session, streams the reply and settles to idle", async () => {
     const s = await runtime.startSession({ taskId, topicId: null, profileId: "p-ds", workspace, text: "hello" });
     expect(s.runtimeRef).toBeTruthy();

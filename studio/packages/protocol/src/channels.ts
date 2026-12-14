@@ -57,10 +57,7 @@ export interface ModelChannel {
   baseUrl: string;
   /** The model new sessions start on; null = the CLI's default. */
   model: string | null;
-  /**
-   * DSH (2026-10-19): the site's own names for its DeepSeek models (`deepseek/deepseek-v4-pro`), offered instead of
-   * DSH's built-in catalog, whose names a relay may not know; the first is the default when `model` is empty.
-   */
+  /** Explicit picker list for GPT/Claude; absent on older channels using the CLI catalog. DSH: its site names. */
   models?: string[];
   /**
    * DSH (2026-11-11, the person: 渠道里标哪个型号能看图): which of `models` take pictures. DSH is told so in its
@@ -106,7 +103,7 @@ export interface ChannelInput {
   label?: string;
   baseUrl?: string;
   model?: string | null;
-  /** DSH: the site's model names; [] = DSH's built-in ones. */
+  /** GPT/Claude: at least one selected model. DSH: [] = DSH's built-in ones. */
   models?: string[];
   /** DSH: which of the model names take pictures (only listed ones count). */
   imageModels?: string[];
@@ -124,7 +121,7 @@ export const AMO_CHANNEL_KEYS: ReadonlyArray<{ id: string; label: string; kind: 
   { id: "dxx", label: "旧 AMO 的 DXX Key", kind: "codex", baseUrl: "https://gorilla-api.dxxapi.com" },
 ];
 
-/** At most this many model names on a DSH channel. */
+/** At most this many selected model names on a channel. */
 export const CHANNEL_MODELS_MAX = 30;
 
 /**
@@ -148,17 +145,39 @@ export interface ChannelBalance {
   checkedAt: Timestamp;
 }
 
+/** No database config, credentials or source ids go to the renderer. The id binds the selection to the previewed route. */
+export interface SwitchCandidate {
+  id: string;
+  kind: "codex" | "claude";
+  label: string;
+  baseUrl: string;
+  model: string | null;
+  /** Other model names configured in CC Switch, not selected automatically. */
+  suggestions?: string[];
+  current: boolean;
+  problem?: string;
+}
+
+export interface SwitchImportResult {
+  added: { id: string; label: string }[];
+  failed: { label: string; reason: string }[];
+}
+
 // ---- Host routes (declared here, part of api.ts's HostRoutes) --------------------------------------------------
 
 /** 设置 → 模型 (2026-10-15): the person's own channels, hiding a channel from the pickers, balances. */
 export interface ChannelRoutes {
   "GET /api/channels": { req: void; res: ModelChannel[] };
+  "GET /api/channels/cc-switch": { req: void; res: SwitchCandidate[] };
+  "POST /api/channels/cc-switch": { req: { ids: string[]; models?: Record<string, string[]> }; res: SwitchImportResult };
+  "POST /api/channels/cc-switch/models": { req: { id: string }; res: { models: string[] } };
+  "POST /api/channels/chatgpt": { req: { action: "check" | "login" }; res: { signedIn: boolean; authUrl?: string } };
   "POST /api/channels": { req: ChannelInput; res: ModelChannel };
   "PATCH /api/channels/:id": { req: ChannelInput; res: ModelChannel };
   /** Only a channel no session uses; otherwise hide it. */
   "DELETE /api/channels/:id": { req: void; res: { ok: true } };
-  /** DSH channel (2026-10-19): the model names the site lists (GET {baseUrl}/v1/models), for the dialog's 从网址读取. */
-  "POST /api/channels/models-test": { req: { id?: Id; baseUrl?: string; key?: string; keyFrom?: string | null }; res: { models: string[] } };
+  /** Saved channel by id, or an unsaved address with its own key. Never returns credentials. */
+  "POST /api/channels/models-test": { req: Pick<ChannelInput, "kind" | "baseUrl" | "key" | "keyFrom" | "claudeAuth"> & { id?: Id }; res: { models: string[] } };
   /** Asks a balance with settings not saved yet (the 添加/编辑 dialog's 测试); `id` fills in what is stored. */
   "POST /api/channels/balance-test": { req: { id?: Id; kind?: ChannelKind; baseUrl?: string; balance: BalanceConfig; key?: string; keyFrom?: string | null; accessToken?: string }; res: ChannelBalance };
   "PUT /api/profiles/:id/hidden": { req: { hidden: boolean }; res: ModelProfile[] };

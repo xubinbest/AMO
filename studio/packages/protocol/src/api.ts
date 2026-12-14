@@ -53,7 +53,7 @@ export const HOST_START_STEP_LABELS: Record<HostStartStep, string> = {
   channels: "准备模型渠道",
   codex: "准备 Codex 会话",
   claude: "准备 Claude 会话",
-  dsh: "准备 DeepSeek / Gemini 会话",
+  dsh: "准备 DeepSeek / Antigravity 会话",
   features: "准备各项功能",
   server: "启动本地服务",
 };
@@ -437,6 +437,8 @@ export interface StudioSettings {
   /** How the Claude subscription signs in (设置 → 模型); sessions keep the way they were started. */
   /** The person's own Claude Code config dir and whether it holds a login (null: cannot tell on this system). */
   claudeLocal: { dir: string; signedIn: boolean | null };
+  /** Built-in GPT and Claude use their own official CLI homes rather than the terminal's. */
+  isolatedModelAccounts?: boolean;
   /** Claude 多账号 (2026-11-03): the accounts the Claude subscription can run on and which one it runs on now. */
   claudeAccounts: ClaudeAccountsState;
   /** Per profile id: model order and defaults (设置 → 模型). */
@@ -831,6 +833,8 @@ export interface DshCheck {
  * `--version` (a passive check); `check` is the last 「检查」 and `login` the sign-in going on or last tried.
  */
 export interface AgyStatus {
+  /** macOS: a single login managed by Google's standalone CLI. No credentials cross this API. */
+  officialCli?: { source: "environment" | "chosen" | "automatic"; path: string | null };
   /** The agy.exe sessions use and its version; null when none is found (`unavailable` says why). */
   exe: { path: string; version: string | null } | null;
   unavailable: string | null;
@@ -1005,7 +1009,7 @@ export interface HostRoutes
   /** The agy Gemini sessions use (plans/agy.md). */
   "GET /api/agy": { req: void; res: AgyStatus };
   /** Which models besides Gemini the pickers offer (ids from `offered`). */
-  "PUT /api/agy": { req: { extraModels?: string[] }; res: AgyStatus };
+  "PUT /api/agy": { req: { extraModels?: string[]; cliPath?: string | null; detect?: boolean }; res: AgyStatus };
   /** 「检查」 of the current account: starts agy over ACP and opens a session in a scratch folder (no model call, no browser), then reads its /usage. */
   "POST /api/agy/check": { req: void; res: AgyStatus };
   /** 「登录」 of the current account (a browser window); answers at once with the account's `login.state` running, GET follows it. */

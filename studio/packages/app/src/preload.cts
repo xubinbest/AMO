@@ -11,8 +11,14 @@ const leadPop = electron.ipcRenderer.sendSync("amo:deskwin-lead-pop") === true;
 electron.contextBridge.exposeInMainWorld("amo", {
   host: (): Promise<{ url: string; token: string } | null> => electron.ipcRenderer.invoke("amo:host"),
   pickDirectory: (start?: string | null): Promise<string | null> => electron.ipcRenderer.invoke("amo:pick-directory", start ?? undefined),
+  pickAgy: process.platform === "darwin" ? (): Promise<string | null> => electron.ipcRenderer.invoke("amo:pick-agy") : undefined,
+  macAccess: process.platform === "darwin" ? {
+    info: () => electron.ipcRenderer.invoke("amo:mac-access-info"),
+    check: (kind: string, id: string, address: string) => electron.ipcRenderer.invoke("amo:mac-access-check", kind, id, address),
+    open: (section: string) => electron.ipcRenderer.invoke("amo:mac-access-open", section),
+  } satisfies import("@amo-studio/protocol").MacAccess : undefined,
   /** Studio's own folder picker (2026-10-25): this machine's disks only; each call answers { ok, value } or { ok, error }. */
-  folders: {
+  folders: process.platform === "darwin" ? undefined : {
     drives: (refresh?: boolean): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-drives", refresh === true),
     list: (path: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-list", path),
     create: (parent: string, name: string): Promise<unknown> => electron.ipcRenderer.invoke("amo:folders-create", parent, name),

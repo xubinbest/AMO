@@ -1,3 +1,4 @@
+import { isMac } from "../lib/platform.js";
 import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import { DEFAULT_SCRATCHPAD_SHORTCUT, SCRATCHPAD_MAX_PAGES, TODO_KEEP_CHOICES, type TodoView } from "@amo-studio/protocol";
 import { HostApiError, type HostLink, type NotesAbout } from "../host/client.js";
@@ -150,11 +151,17 @@ function Settings({ link }: { link: HostLink }) {
 
       <section className="ns-section" aria-label="启动">
         <h2 className="ns-heading">启动</h2>
-        <label className="ns-check">
-          <input type="checkbox" checked={s.openAtLogin} disabled={busy} onChange={(e) => void patch({ openAtLogin: e.target.checked })} data-testid="ns-login" />
-          开机时启动便签
-        </label>
-        <p className="ns-hint">只在托盘里待着，不弹出窗口；按快捷键或点托盘图标呼出。</p>
+        {isMac ? (
+          <p className="ns-hint">打开 Studio 时，便签会在菜单栏里启动，不弹出窗口。</p>
+        ) : (
+          <>
+            <label className="ns-check">
+              <input type="checkbox" checked={s.openAtLogin} disabled={busy} onChange={(e) => void patch({ openAtLogin: e.target.checked })} data-testid="ns-login" />
+              开机时启动便签
+            </label>
+            <p className="ns-hint">只在托盘里待着，不弹出窗口；按快捷键或点托盘图标呼出。</p>
+          </>
+        )}
       </section>
 
       <section className="ns-section" aria-label="工作文件夹">

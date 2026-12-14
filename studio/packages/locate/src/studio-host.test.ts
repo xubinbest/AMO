@@ -13,9 +13,10 @@ import { clearHostLock, databaseHeld, endHost, hostLookText, judgeHost, lookAtHo
 
 const AT = Date.parse("2026-12-07T03:47:49Z");
 const MIN = 60_000;
+const exe = join(tmpdir(), "studio", "0.9.118", "AMO Studio.exe");
 const HOST = '"C:\\AMO\\studio\\0.9.118\\AMO Studio.exe" C:\\AMO\\studio\\0.9.118\\resources\\app\\packages\\host\\dist\\bin.js';
-const proc = (over: Partial<ProcessDetail> = {}): ProcessDetail => ({ pid: 60888, name: "AMO Studio.exe", path: "C:\\AMO\\studio\\0.9.118\\AMO Studio.exe", started: AT - 5000, commandLine: HOST, ...over });
-const owner: HostOwner = { pid: 60888, exe: "C:\\AMO\\studio\\0.9.118\\AMO Studio.exe", version: "0.9.118", at: new Date(AT).toISOString() };
+const proc = (over: Partial<ProcessDetail> = {}): ProcessDetail => ({ pid: 60888, name: "AMO Studio.exe", path: exe, started: AT - 5000, commandLine: HOST, ...over });
+const owner: HostOwner = { pid: 60888, exe, version: "0.9.118", at: new Date(AT).toISOString() };
 const game = { name: "game.exe", path: "D:\\game.exe", commandLine: "D:\\game.exe" };
 const free = () => false;
 const held = () => true;
@@ -46,7 +47,7 @@ describe("judgeHost", () => {
   });
 });
 
-describe.skipIf(process.platform !== "win32")("on a data dir", () => {
+describe.skipIf(process.platform !== "win32" && process.platform !== "darwin")("on a data dir", () => {
   let root: string;
   let dataDir: string;
   let child: ChildProcess | null = null;
@@ -81,7 +82,7 @@ describe.skipIf(process.platform !== "win32")("on a data dir", () => {
     utimesSync(join(dataDir, "host.lock"), at, at);
   };
 
-  it("asks Windows about one process", async () => {
+  it("asks the system about one process", async () => {
     const me = await processDetail(process.pid);
     expect(me).toMatchObject({ pid: process.pid, name: expect.stringMatching(/^node/i) as string });
     expect(me!.commandLine).toBeTruthy();

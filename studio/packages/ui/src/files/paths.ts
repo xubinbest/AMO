@@ -16,7 +16,7 @@ export interface FileMention {
 const MAX_PATH = 300;
 /** `:12`, `:12:5`, `:12-20`, `:12–20`, `#L12`, `#L12C5`, `#L12-L20`, `(12)`, `(12,5)`. */
 const LINE_SUFFIX = /(?::(\d+)(?:[-–](\d+))?(?::(\d+))?|#L(\d+)(?:C(\d+))?(?:-L?(\d+))?|\((\d+)(?:,\s*(\d+))?\))$/;
-/** A drive-absolute Windows path (`G:\…` or `G:/…`), the only kind that may contain spaces. */
+/** A drive-absolute Windows path (`G:\…` or `G:/…`). */
 const DRIVE = /^[a-z]:[\\/]/i;
 /** Characters a path in a reply does not have (commands, calls, globs, expressions). */
 const NOT_IN_PATH = /[<>"'|*?`{}()=;,$!^]|\s-{1,2}\w/;
@@ -62,7 +62,7 @@ export function looksLikeFilePath(path: string): boolean {
   if (!path || path.length > MAX_PATH || /[\r\n\t]/.test(path)) return false;
   if (/^[a-z][a-z\d+.-]*:/i.test(path) && !DRIVE.test(path)) return false; // URLs and other schemes
   if (/^[\\/]{2}/.test(path) || path.startsWith("~") || path.startsWith("-")) return false; // network paths, home, flags
-  if (/\s/.test(path) && !DRIVE.test(path)) return false;
+  if (/\s/.test(path) && !DRIVE.test(path) && !path.startsWith("/")) return false;
   if (NOT_IN_PATH.test(path)) return false;
   if (/[\\/]$/.test(path)) return false; // a folder
   const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);

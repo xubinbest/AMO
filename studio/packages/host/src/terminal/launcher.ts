@@ -4,6 +4,8 @@ import { spawn } from "node:child_process";
 
 export interface TerminalLaunch {
   command: string;
+  /** Native program and arguments. macOS runs these directly, never the display string. */
+  argv?: string[];
   cwd: string;
   env: Record<string, string>;
   title: string;
@@ -11,6 +13,13 @@ export interface TerminalLaunch {
   envMode?: "merge" | "replace";
   /** Return a handle that reports when the terminal window closes (Claude handoff). */
   track?: boolean;
+}
+
+/** The full path and fixed CLI flags of Claude/maintenance, also shown to the person. */
+export function terminalProgram(exe: string, args: string[] = []): Pick<TerminalLaunch, "command" | "argv"> {
+  const mac = process.platform === "darwin";
+  const program = mac ? `'${exe.replaceAll("'", "'\\''")}'` : `& '${exe.replaceAll("'", "''")}'`;
+  return { command: [program, ...args].join(" "), argv: [exe, ...args] };
 }
 
 /** A launched terminal the Host keeps an eye on. */

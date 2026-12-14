@@ -1,3 +1,4 @@
+import { setOverlayShape } from "./overlay-shape.js";
 import { BrowserWindow, screen, type Rectangle } from "electron";
 import { fly, holding, pointerOn, takeOff, type Flight } from "./bot-flight.js";
 import { recoverLostClicks } from "./focus-window.js";
@@ -51,7 +52,7 @@ export function setupBotFlight(options: BotFlightOptions): BotFlightControl {
 
   const applyShape = () => {
     if (!win || win.isDestroyed() || !shape.length) return;
-    win.setShape(shape);
+    setOverlayShape(win, shape);
     if (options.testMode) (globalThis as { __amoBotShape?: unknown }).__amoBotShape = shape;
   };
 
@@ -71,6 +72,7 @@ export function setupBotFlight(options: BotFlightOptions): BotFlightControl {
       height: Math.round(BOT_H * scale),
       title: "AMO 机器人",
       frame: false,
+      ...(process.platform === "darwin" ? { type: "panel" as const, acceptFirstMouse: true } : {}),
       transparent: true,
       backgroundColor: "#00000000",
       hasShadow: false,
@@ -84,6 +86,7 @@ export function setupBotFlight(options: BotFlightOptions): BotFlightControl {
       show: false,
       webPreferences: { preload: options.preload, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
     });
+    if (process.platform === "darwin") win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     win.setAlwaysOnTop(true, "screen-saver");
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.on("closed", () => {

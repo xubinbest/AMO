@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { query, type SDKUserMessage, type SlashCommand as SdkSlashCommand } from "@anthropic-ai/claude-agent-sdk";
-import type { ModelOption, ModelProfile } from "@amo-studio/protocol";
+import { quotaWindows } from "./claude-usage.js";
+import type { ModelOption, ModelProfile, UsageWindow } from "@amo-studio/protocol";
 import { requireClaudeCode } from "./executable.js";
 
 // Starting Claude Code with no prompt just to ask it something (stage 16 split out of claude-runtime.ts): no model
@@ -31,6 +33,17 @@ async function asking<T>(options: Parameters<typeof query>[0]["options"], ask: (
 export const CLAUDE_FAST_TIER = "fast-mode";
 export const CLAUDE_FAST_NOTE = "Claude 的 fast mode：输出更快；按额外用量（usage credits）计费，不算订阅额度，账号没开额外用量时会报错";
 
+/** Ask Claude Code for /usage without a turn, transcript scan, or access to the login token. */
+export function askUsage(env: Record<string, string | undefined>, cwd: string): Promise<UsageWindow[]> {
+  return asking({ cwd, env, settingSources: [], tools: [], strictMcpConfig: true, persistSession: false }, async (q) => {
+    // Older CLIs may reject this control request. The tracker keeps the previous reading or session events.
+    const read = q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET;
+    if (typeof read !== "function") return [];
+    const result = await withTimeout(read.call(q, { skipBehaviors: true }), 15_000);
+    return result.rate_limits_available && result.rate_limits ? quotaWindows(result.rate_limits) : [];
+  });
+}
+
 /** Claude Code's model list for the account. */
 export function askModels(profile: ModelProfile, env: Record<string, string | undefined>, cwd: string): Promise<ModelOption[]> {
   return asking({ cwd, env, settingSources: [], permissionMode: "default" }, async (q) => {
@@ -48,9 +61,14 @@ export function askModels(profile: ModelProfile, env: Record<string, string | un
   });
 }
 
+/** A dedicated local plugin lets isolated Claude load only the skills explicitly installed in Studio. */
+export function skillPlugins(path?: string) {
+  return path && existsSync(path) ? { plugins: [{ type: "local" as const, path }] } : {};
+}
+
 /** Claude Code's commands and skills in a project folder (its settings and skills read as in a terminal). */
-export function askCommands(env: Record<string, string | undefined>, cwd: string): Promise<SdkSlashCommand[]> {
-  return asking({ cwd, env, settingSources: CLI_SETTING_SOURCES, permissionMode: "default" }, (q) => withTimeout(q.supportedCommands(), 20_000));
+export function askCommands(env: Record<string, string | undefined>, cwd: string, isolated = false, plugin?: string): Promise<SdkSlashCommand[]> {
+  return asking({ cwd, env, ...skillPlugins(plugin), settingSources: isolated ? [] : CLI_SETTING_SOURCES, permissionMode: "default" }, (q) => withTimeout(q.supportedCommands(), 20_000));
 }
 
 /**

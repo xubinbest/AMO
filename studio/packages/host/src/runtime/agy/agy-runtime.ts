@@ -23,8 +23,8 @@ import { AccountMoves, inUseText } from "../account-moves.js";
 import { shellHelpEnv, withoutHostEnv } from "../agent-env.js";
 import { acpServer, mcpFits, mcpSkippedNotice, type McpSkipped, type McpSource, type McpTransports } from "../mcp-launch.js";
 import { rotateLog } from "../dsh/dsh-runtime.js";
-import { AGY_ALLOW, AGY_CHECK_KEY, AGY_MODE_OPTION, AGY_MODEL_OPTION, AGY_OPTIONS_KEY, AGY_QUOTA_KEY, AGY_REJECT, AGY_THOUGHT_OPTION, AGY_TIER_KEY, AGY_USAGE_KEY, agyEnv, readAgyModels, readAgyQuota, readAgyTier, resolveAgy } from "./install.js";
-import { AGY_DEFAULT_ACCOUNT, AgyAccounts, accountKey, type AgyHome } from "./accounts.js";
+import { AGY_ALLOW, AGY_CHECK_KEY, AGY_MODE_OPTION, AGY_MODEL_OPTION, AGY_MODELS_KEY, AGY_OPTIONS_KEY, AGY_QUOTA_KEY, AGY_REJECT, AGY_THOUGHT_OPTION, AGY_TIER_KEY, AGY_USAGE_KEY, agyEnv, agyLaunchEnv, readAgyModels, readAgyQuota, readAgyTier, resolveAgy } from "./install.js";
+import { AGY_DEFAULT_ACCOUNT, AGY_SIGN_IN_KEY, AgyAccounts, accountKey, type AgyHome } from "./accounts.js";
 import { emailFromLogs, isSignInWarning, noBrowserDir, signInTrouble, withPathFirst, type AgySignInTrouble } from "./signin.js";
 import { AgyTranscript, isWorkflowCall, type AcpUpdate } from "./transcript.js";
 import { parseAgyUsage, parseAgyUsageJson, usageArgs, usageShown, quotaHit, quotaText, tierName, turnUsage, usageOrder, usedUpUntil, usageWindowLabel, type AcpTurnUsage, type AgyUsageReading } from "./usage.js";
@@ -114,6 +114,8 @@ interface Live {
   skip: boolean;
   /** Model, thinking level and mode last set on agy's session. */
   applied: { model?: string; effort?: string; mode?: string };
+  /** Only this ACP session can authorize a selection. Never trust another session's picker cache. */
+  offered: Offered;
   inflight: boolean;
   queue: QueuedMessage[];
   killedOnStop?: boolean;
@@ -158,7 +160,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   /** Per account: a 「检查」 going on (the passive one before a first /usage too). */
   private readonly checks = new Map<Id, Promise<AgyCheck>>();
   /** Gemini 子 agent (2026-12-01): the agents of agy's background workflows, read from agy's own files. */
-  private readonly agents: AgyWorkflowAgents;
+  private readonly agents?: AgyWorkflowAgents;
+  private readonly cliProcesses = new Set<AcpConnection>();
 
   constructor(private readonly options: AgyRuntimeOptions) {
     super(options.store, "agy", options.now, options.profiles);
@@ -181,7 +184,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       log: (line) => this.emit("log", line),
     });
     // The sessions' records are in the default account's folder: an added account's are linked to it (accounts.ts).
-    this.agents = new AgyWorkflowAgents({
+    if (!this.accounts.cliOnly) this.agents = new AgyWorkflowAgents({
       core: this.makeCore(),
       geminiDir: () => this.accounts.defaultGeminiDir,
       inTurn: (id) => !!this.live.get(id)?.inflight,
@@ -197,7 +200,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
         this.setStatus(s.id, "interrupted");
       }
       // A session waiting for its quota: Studio's timer again.
-      if (s.wake?.limit && !s.archivedAt) this.wake.arm(s.id);
+      if (s.wake?.limit && this.accounts.cliOnly) this.wake.turnStarted(s.id);
+      else if (s.wake?.limit && !s.archivedAt) this.wake.arm(s.id);
     }
   }
 
@@ -214,6 +218,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     const conn = this.spawn(input.workspace.path, skip, `new-${Date.now()}`, { home: this.accounts.currentHome() });
     const extra = this.extraMcp({ workspaceId: input.workspace.id, ...(options.mcp ? { mcp: options.mcp } : {}) });
     let session: Session;
+    let offered: Offered;
     let image = false;
     let skipped: McpSkipped[] = [];
     try {
@@ -222,7 +227,12 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       const fit = fitMcp(extra.specs, init.mcp);
       skipped = fit.skipped;
       const created = await conn.request<{ sessionId: string } & SessionSetup>("session/new", { cwd: input.workspace.path, mcpServers: [...this.mcpServers(token), ...fit.list] });
-      this.remember(created);
+      offered = this.remember(created);
+      if (this.accounts.cliOnly) {
+        // A later CLI default (for example, after resume) must not silently redirect a conversation.
+        options.model ??= currentModel(offered);
+        this.validateModel(options.model, offered);
+      }
       this.noteTier([created._meta, init.meta], false, account);
       if (this.signInState(account) !== "unusable") this.noteSignIn(account, "signed-in");
       session = this.createSession({
@@ -242,11 +252,11 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       throw this.explain(err, account);
     }
     if (token) this.options.identities!.bind(token, session.id);
-    const live = this.adopt(session, conn, skip, image, account);
+    const live = this.adopt(session, conn, skip, image, account, offered);
     live.mcpKey = extra.key;
     this.tellSkippedMcp(session.id, skipped);
     this.starting.set(session.id, Promise.resolve(live));
-    await this.applyOptions(session.id, live).finally(() => this.starting.delete(session.id));
+    await this.prepareOptions(session.id, live).finally(() => this.starting.delete(session.id));
     if (input.text) await this.sendMessage(session.id, input.text, [], { by: input.by });
     return this.store.getSession(session.id)!;
   }
@@ -280,8 +290,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       if (options.now === true) await this.sendNow(sessionId, itemId);
       return { mode: "queue" };
     }
-    item("start", live, undefined);
-    await this.prompt(sessionId, live, text, blocks);
+    const itemId = item("start", live, undefined);
+    await this.prompt(sessionId, live, text, blocks, [itemId]);
     return { mode: "start" };
   }
 
@@ -329,7 +339,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   async choices(profileId: Id): Promise<ProfileChoices> {
     this.profile(profileId);
     let offered = this.offered();
-    if (!offered) {
+    if (!offered && !this.accounts.cliOnly) {
       await this.probe().catch(() => undefined);
       offered = this.offered();
     }
@@ -343,16 +353,34 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
    * the session is on 完全访问 (the requests waiting included).
    */
   async setOptions(sessionId: Id, options: SessionOptions): Promise<Session> {
-    const updated = this.updateSession(sessionId, { options });
     const live = this.live.get(sessionId);
+    const previous = this.requireSession(sessionId).options;
+    if (this.accounts.cliOnly && live) this.validateModel(options.model, live.offered);
+    const updated = this.updateSession(sessionId, { options });
     if (!live) return updated;
     const to = agyPermissionMode(options.permission);
     if (to.skip) for (const w of [...live.waiting.values()]) this.settleWaiting(sessionId, live, w, "allow");
     if (!live.inflight) {
       if (live.skip !== to.skip) await this.release(sessionId);
-      else await this.applyOptions(sessionId, live).catch((err: unknown) => this.emit("log", `agy set options failed for ${sessionId}: ${String(err)}`));
+      else if (this.accounts.cliOnly) {
+        try {
+          await this.applyOptions(sessionId, live);
+        } catch (err) {
+          this.updateSession(sessionId, { options: previous });
+          await this.release(sessionId);
+          throw this.explain(err, live.account);
+        }
+      } else await this.applyOptions(sessionId, live).catch((err: unknown) => this.emit("log", `agy set options failed for ${sessionId}: ${String(err)}`));
     } else if (live.skip === to.skip && to.mode !== live.applied.mode) {
-      await this.setMode(live, to.mode).catch((err: unknown) => this.emit("log", `agy set mode failed for ${sessionId}: ${String(err)}`));
+      try {
+        await this.setMode(live, to.mode);
+      } catch (err) {
+        if (this.accounts.cliOnly) {
+          this.updateSession(sessionId, { options: previous });
+          throw this.explain(err, live.account);
+        }
+        this.emit("log", `agy set mode failed for ${sessionId}: ${String(err)}`);
+      }
     }
     return updated;
   }
@@ -372,9 +400,12 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   async usage(profileId: Id, refresh = false): Promise<AccountUsage | AccountUsage[] | null> {
     const profile = this.options.profiles.find((p) => p.id === profileId && p.runtime === "agy");
     if (!profile) return null;
+    // On macOS, plain reads return cached numbers without background spawns; explicit refreshes (展开/刷新/到点重置)
+    // run `agy usage --json` once the account is known to be signed in, never a passive ACP probe when unknown.
+    if (this.accounts.cliOnly && !refresh) return this.cachedUsage(profileId);
     const current = this.accounts.currentId();
     const order = this.accountOrder();
-    if (refresh) this.confirmTwins();
+    if (refresh && !this.accounts.cliOnly) this.confirmTwins();
     // The accounts side by side (2026-12-03): each is its own agy run of a few seconds; one after another, 刷新 with two
     // accounts waited for both in turn (and 左下角's other accounts with them).
     const entries = await Promise.all(
@@ -382,7 +413,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
         let reading = this.usageReading(id);
         if (!this.closing) {
           const state = this.signInState(id);
-          if (state === "unknown" && id === current) {
+          if (state === "unknown" && id === current && !this.accounts.cliOnly) {
             await this.check(id).catch(() => undefined);
             reading = this.usageReading(id);
           } else if (state === "signed-in") {
@@ -443,6 +474,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     const blank = (note: string): AccountUsage => ({ profileId: profile.id, label: profile.label, windows: [], note, updatedAt: null });
     const state = this.signInState(id);
     const several = this.accounts.count() > 1;
+    if (this.accounts.cliOnly && state === "signed-out") return blank("没有登录：到 设置 → 模型 → Antigravity 点「登录 Google」");
+    if (this.accounts.cliOnly && state === "unusable") return blank("请在官方 agy 中确认账号状态，然后在 Antigravity 设置中点「检查」。");
     if (state === "signed-out") return blank("没有登录：到 设置 → 模型 → Antigravity 点「登录」");
     if (state === "unusable") return blank("这个 Google 账号现在用不了 Gemini：到 设置 → 模型 → Antigravity 看 agy 的原话，或换账号");
     if (state === "unknown") return several || id !== this.accounts.currentId() ? blank("不知道登录了没有：到 设置 → 模型 → Antigravity 点「检查」") : null;
@@ -460,7 +493,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   private usageReading(id: Id = this.accounts.currentId()): AgyUsageReading | null {
     try {
       const v = JSON.parse(this.store.getKv(accountKey(AGY_USAGE_KEY, id))?.value ?? "null") as AgyUsageReading | null;
-      return v && typeof v.at === "string" ? { at: v.at, rows: Array.isArray(v.rows) ? v.rows : null, ...(v.error ? { error: v.error } : {}) } : null;
+      const last = v?.last && typeof v.last.at === "string" && Array.isArray(v.last.rows) ? v.last : undefined;
+      return v && typeof v.at === "string" ? { at: v.at, rows: Array.isArray(v.rows) ? v.rows : null, ...(v.error ? { error: v.error } : {}), ...(last ? { last } : {}) } : null;
     } catch {
       return null;
     }
@@ -481,11 +515,13 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       let reading: AgyUsageReading;
       let trouble: AgySignInTrouble | null = null;
       try {
-        const answer = await this.runPrint(id, usageArgs(this.agyVersion()));
+        const args = usageArgs(this.agyVersion());
+        if (this.accounts.cliOnly && args[0] !== "usage") throw new Error("请更新官方 CLI 后再查额度");
+        const answer = await this.runPrint(id, args);
         trouble = answer.trouble;
         if (trouble) reading = { at, rows: null, error: trouble.said || trouble.kind };
         else {
-          const rows = parseAgyUsageJson(answer.out) ?? parseAgyUsage(answer.out);
+          const rows = parseAgyUsageJson(answer.out) ?? (this.accounts.cliOnly ? [] : parseAgyUsage(answer.out));
           reading = rows.length ? { at, rows } : { at, rows: null, error: usageError(answer.out) };
         }
       } catch (err) {
@@ -493,12 +529,14 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
         reading = { at, rows: null, error: message };
         trouble = signInTrouble(message);
       }
+      if (this.accounts.cliOnly && !reading.rows) reading = { at, rows: null, error: "官方 CLI 未返回额度" };
       if (!reading.rows && last) reading.last = last;
       // The Host closing: its store may be closed already.
       if (this.closing) return reading;
       if (reading.error) this.emit("log", `agy /usage gave no reading (${id}): ${reading.error.slice(0, 300)}`);
       this.store.setKv(accountKey(AGY_USAGE_KEY, id), JSON.stringify(reading));
-      if (trouble) await this.afterUsageTrouble(id, trouble);
+      if (trouble && this.accounts.cliOnly) this.noteTrouble(id, trouble);
+      else if (trouble) await this.afterUsageTrouble(id, trouble);
       else if (reading.rows) this.noteSignIn(id, "signed-in");
       return reading;
     })().finally(() => {
@@ -550,7 +588,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     const cwd = join(this.options.dir, "probe");
     mkdirSync(cwd, { recursive: true });
     const home = this.accounts.home(id);
-    const env = withPathFirst({ ...agyEnv({ ...shellHelpEnv(this.store), ...withoutHostEnv(this.baseEnv()) }), ...home.printEnv }, noBrowserDir(this.options.dir));
+    const base = agyEnv(withoutHostEnv(this.baseEnv()));
+    const env = this.accounts.cliOnly ? base : withPathFirst({ ...shellHelpEnv(this.store), ...base, ...home.printEnv }, noBrowserDir(this.options.dir));
     return new Promise((resolve, reject) => {
       let out = "";
       let err = "";
@@ -634,6 +673,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   /** The conversation's 「恢复后自动继续」 switch on a used-up quota's wait (agy has no /loop: 停止 drops the wait). */
   async setWakeChoice(sessionId: Id, choice: { stopLoop?: boolean; autoContinue?: boolean }): Promise<Session> {
     this.requireSession(sessionId);
+    if (this.accounts.cliOnly && choice.autoContinue) throw Object.assign(new Error("Antigravity 额度恢复后请手动继续"), { code: "bad_request" });
     return this.wake.setChoice(sessionId, choice);
   }
 
@@ -653,7 +693,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   async fork(): Promise<Session> {
-    throw Object.assign(new Error("Gemini 会话不能分支（agy 不能退回自己的对话）"), { code: "bad_request" });
+    throw Object.assign(new Error("Antigravity 会话不能分支"), { code: "bad_request" });
   }
 
   async archive(sessionId: Id): Promise<Session[]> {
@@ -674,6 +714,19 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** Its accounts share one folder of conversations, the default one's (accounts.ts). */
   async forget({ ref }: CliRecord): Promise<void> {
+    // macOS: only the public CLI command, never inspect or delete files in the CLI's own store.
+    if (this.accounts.cliOnly) {
+      if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(ref)) return;
+      const launch = this.options.agent ?? resolveAgy(this.baseEnv());
+      if ("error" in launch) throw new Error(launch.error);
+      const command = "command" in launch ? launch.command : launch.path;
+      try {
+        await promisify(execFile)(command, [...(this.options.agent?.args ?? []), "conversations", "clean", "--yes", ref], { env: agyEnv(withoutHostEnv(this.baseEnv())), timeout: 60_000 });
+      } catch {
+        throw new Error("Antigravity CLI 未能清理这条会话记录，请在终端检查。");
+      }
+      return;
+    }
     const gemini = this.accounts.defaultGeminiDir;
     await forgetAgyConversation(gemini, ref, (args) => {
       const launch = this.options.agent ? { path: this.options.agent.command } : resolveAgy(this.baseEnv());
@@ -695,7 +748,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   async attachInfo(): Promise<{ url: string; token: string; threadId: string }> {
-    throw Object.assign(new Error("Gemini 会话不能在终端打开"), { code: "bad_request" });
+    throw Object.assign(new Error("Antigravity 会话不能在终端打开"), { code: "bad_request" });
   }
 
   setWriter(sessionId: Id, writer: Session["writer"]): Session {
@@ -733,18 +786,18 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       const t = signInTrouble(rawText(err));
       if (t) {
         this.noteTrouble(id, t);
-        return result(false, t.kind === "signed-out" ? "agy 没有登录这个账号：点「登录」" : troubleText(t, this.accounts.labelOf(id)), t.kind === "signed-out");
+        return result(false, this.troubleMessage(t, id), t.kind === "signed-out");
       }
       return result(false, `不能用：${this.explain(err, id).message}`);
     }
-    if (this.signInState(id) !== "unusable") this.noteSignIn(id, "signed-in");
-    this.noteEmail(id, since);
+    if (this.accounts.cliOnly || this.signInState(id) !== "unusable") this.noteSignIn(id, "signed-in");
+    if (!this.accounts.cliOnly) this.noteEmail(id, since);
     const reading = await this.readUsage(id);
     const state = this.signInState(id);
     if (state === "signed-out") return result(false, "agy 没有登录这个账号：点「登录」", true);
     if (state === "unusable") {
       const s = this.accounts.signIn(id);
-      return result(false, troubleText({ kind: "unusable", said: s?.said ?? "", verifyUrl: s?.verifyUrl ?? null }, this.accounts.labelOf(id)));
+      return result(false, this.troubleMessage({ kind: "unusable", said: s?.said ?? "", verifyUrl: s?.verifyUrl ?? null }, id));
     }
     return result(true, `可用 · ACP ${probed.protocolVersion} · ${probed.models} 个型号${reading.rows ? "" : `（额度没读到：${(reading.error ?? "").slice(0, 120)}）`}`);
   }
@@ -756,16 +809,19 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
    * browser never asks. A 「检查」 follows, which tells whether the account can use Gemini.
    */
   async login(id: Id = this.accounts.currentId(), fresh = false): Promise<void> {
+    if (fresh && this.accounts.cliOnly) throw new Error("请在官方 CLI 中切换账号");
     if (!this.accounts.has(id)) throw Object.assign(new Error(`没有这个 Gemini 账号：${id}`), { code: "not_found" });
     if (fresh) await this.freeAccount(id, "重新登录");
     const probe = join(this.options.dir, "probe");
     mkdirSync(probe, { recursive: true });
     const conn = this.spawn(probe, false, `login-${id}`, { home: this.accounts.home(id) });
     try {
-      await this.initialize(conn);
+      const init = await this.initialize(conn);
+      if (this.accounts.cliOnly && !init.googleLogin) throw Object.assign(new Error("此 CLI 未提供 Google 登录，请在终端运行 agy login。"), { code: "bad_request" });
       if (fresh) await conn.request("logout", {}, 60_000).catch((err: unknown) => this.emit("log", `agy logout before 重新登录 failed (${id}): ${String(err)}`));
       await conn.request("authenticate", { methodId: "oauth-personal" }, 5 * 60_000);
     } catch (err) {
+      if (this.accounts.cliOnly && err instanceof AcpError) throw new Error("请在 Google 官方 CLI 中完成登录，然后点「检查」。");
       throw this.explain(err, id);
     } finally {
       await conn.close(5_000);
@@ -776,6 +832,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** 「登出」: agy's own `logout` for the account (ACP, tried 12-01); the account stays in the list, signed out. */
   async logout(id: Id = this.accounts.currentId()): Promise<void> {
+    if (this.accounts.cliOnly) throw new Error("请在终端运行 agy logout");
     if (!this.accounts.has(id)) throw Object.assign(new Error(`没有这个 Gemini 账号：${id}`), { code: "not_found" });
     await this.freeAccount(id, "登出");
     const probe = join(this.options.dir, "probe");
@@ -836,7 +893,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** A turn (what it asks the person too), a process coming up for one, or a background workflow's agents: ending the process would cut them off. */
   private working(sessionId: Id, live: Live): boolean {
-    return live.inflight || this.starting.has(sessionId) || this.agents.busy(sessionId);
+    return live.inflight || this.starting.has(sessionId) || !!this.agents?.busy(sessionId);
   }
 
   /** The sessions whose process is still on another account than the one in use. */
@@ -877,8 +934,18 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   private noteTrouble(id: Id, t: AgySignInTrouble): void {
     if (this.closing) return;
+    if (this.accounts.cliOnly) {
+      this.clearCliCache();
+      this.accounts.setSignIn(id, { state: t.kind, at: this.now().toISOString() });
+      return;
+    }
     this.emit("log", `agy sign-in of ${id}: ${t.kind} (${t.said.slice(0, 200)})`);
     this.accounts.setSignIn(id, { state: t.kind, at: this.now().toISOString(), said: t.said || null, verifyUrl: t.verifyUrl });
+  }
+
+  private troubleMessage(t: AgySignInTrouble, id: Id): string {
+    if (!this.accounts.cliOnly) return troubleText(t, this.accounts.labelOf(id));
+    return t.kind === "signed-out" ? "请到 设置 → 模型 → Antigravity 点「登录 Google」。" : "当前 Google 账号暂时不可用。请在官方 agy 中确认账号状态，再点「检查」。";
   }
 
   /** The Google account agy says it signed in as (its own log; quietly nothing when it does not). */
@@ -900,11 +967,10 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       conn = this.spawn(probe, false, "check", { home: this.accounts.home(id), noBrowser: true });
       const init = await this.initialize(conn);
       const created = await conn.request<{ sessionId: string } & SessionSetup>("session/new", { cwd: probe, mcpServers: [] }, 60_000);
-      this.remember(created);
+      const offered = this.remember(created);
       this.noteTier([created._meta, init.meta], true, id);
       await conn.request("session/close", { sessionId: created.sessionId }, 30_000).catch(() => undefined);
-      const offered = this.offered();
-      return { protocolVersion: init.protocolVersion, models: offered ? agyModels(offered, []).length : 0 };
+      return { protocolVersion: init.protocolVersion, models: this.accounts.cliOnly ? agyOffered(offered).length : agyModels(offered, []).length };
     } finally {
       await conn?.close(5_000);
     }
@@ -916,7 +982,9 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     this.speedTimers.clear();
     this.wake.shutdown();
     this.moves.stop();
-    this.agents.shutdown();
+    this.agents?.shutdown();
+    // A user may quit with a login window open. These probes have not been adopted as sessions.
+    for (const conn of this.cliProcesses) if (![...this.live.values()].some((l) => l.conn === conn)) conn.kill();
     this.usageAbort.abort();
     await Promise.all([...this.usageRuns.values(), ...this.checks.values()].map((p) => p.catch(() => undefined)));
     for (const id of [...this.live.keys()]) void this.release(id);
@@ -932,7 +1000,30 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** The environment agy starts from (the Host's, or a test's), before agyEnv. */
   baseEnv(): NodeJS.ProcessEnv {
-    return this.options.env ?? process.env;
+    return agyLaunchEnv(this.store, this.options.env ?? process.env);
+  }
+
+  environmentPath(): string | undefined {
+    return (this.options.env ?? process.env).AMO_STUDIO_AGY?.trim();
+  }
+
+  cliBusy(): boolean {
+    // A process might be in initialize/session/new and not yet have a session ID.
+    return this.cliProcesses.size > this.live.size || this.starting.size > 0 || this.checks.size > 0 || this.usageRuns.size > 0 ||
+      this.accounts.busyOf(AGY_DEFAULT_ACCOUNT)?.state === "running" || [...this.live].some(([id, live]) => this.working(id, live));
+  }
+
+  private clearCliCache(): void {
+    for (const key of [AGY_OPTIONS_KEY, AGY_CHECK_KEY, AGY_QUOTA_KEY, AGY_TIER_KEY, AGY_USAGE_KEY]) this.store.deleteKv(key);
+  }
+
+  resetCliState(): void {
+    // Only idle sessions can be here. They resume with the newly selected executable on the next message.
+    for (const id of [...this.live.keys()]) void this.release(id);
+    this.clearCliCache();
+    this.store.deleteKv(AGY_SIGN_IN_KEY);
+    this.store.deleteKv(AGY_MODELS_KEY);
+    this.accounts.setBusy(AGY_DEFAULT_ACCOUNT, null);
   }
 
   /**
@@ -942,7 +1033,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   private spawn(cwd: string, skip: boolean, label: string, opts: { home?: AgyHome; noBrowser?: boolean } = {}): AcpConnection {
     const home = opts.home ?? this.accounts.currentHome();
     let env: NodeJS.ProcessEnv = { ...agyEnv({ ...shellHelpEnv(this.store), ...withoutHostEnv(this.baseEnv()) }), ...home.env };
-    if (opts.noBrowser) env = withPathFirst(env, noBrowserDir(this.options.dir));
+    if (opts.noBrowser && !this.accounts.cliOnly) env = withPathFirst(env, noBrowserDir(this.options.dir));
     let command: string;
     let args: string[];
     if (this.options.agent) {
@@ -955,6 +1046,12 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       args = ["acp"];
     }
     if (skip) args.push("--dangerously-skip-permissions");
+    if (this.accounts.cliOnly) {
+      const conn = new AcpConnection({ command, args, cwd, env, privateStderr: true, label: "agy" }, (method, params) => this.onRequest(method, params));
+      this.cliProcesses.add(conn);
+      conn.once("exit", () => this.cliProcesses.delete(conn));
+      return conn;
+    }
     if (home.geminiDir) args.push("--gemini-dir", home.geminiDir);
     const logFile = join(this.options.dir, "logs", `${label}.log`);
     rotateLog(logFile);
@@ -966,15 +1063,15 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
    * editing when a client says it can write. agy 1.5.16 says nothing of MCP transports, yet took an HTTP server at
    * session/new (spikes/gemini/a02): HTTP is offered unless it says no.
    */
-  private async initialize(conn: AcpConnection): Promise<{ protocolVersion: number; image: boolean; mcp: McpTransports; meta: unknown }> {
-    const init = await conn.request<{ protocolVersion: number; agentCapabilities?: { promptCapabilities?: { image?: boolean }; mcpCapabilities?: { http?: boolean; sse?: boolean } }; _meta?: unknown }>(
+  private async initialize(conn: AcpConnection): Promise<{ protocolVersion: number; googleLogin: boolean; image: boolean; mcp: McpTransports; meta: unknown }> {
+    const init = await conn.request<{ protocolVersion: number; authMethods?: { id: string }[]; agentCapabilities?: { promptCapabilities?: { image?: boolean }; mcpCapabilities?: { http?: boolean; sse?: boolean } }; _meta?: unknown }>(
       "initialize",
       { protocolVersion: ACP_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "amo-studio", title: "AMO Studio", version: "1" } },
       120_000,
     );
     if (init.protocolVersion !== ACP_VERSION) throw new Error(`agy 说的是 ACP ${init.protocolVersion}，Studio 只会 ACP ${ACP_VERSION}`);
     const mcp = init.agentCapabilities?.mcpCapabilities;
-    return { protocolVersion: init.protocolVersion, image: init.agentCapabilities?.promptCapabilities?.image === true, mcp: { http: mcp?.http !== false, sse: mcp?.sse === true }, meta: init._meta };
+    return { protocolVersion: init.protocolVersion, googleLogin: init.authMethods?.some((m) => m.id === "oauth-personal") === true, image: init.agentCapabilities?.promptCapabilities?.image === true, mcp: { http: mcp?.http !== false, sse: mcp?.sse === true }, meta: init._meta };
   }
 
   /**
@@ -1003,6 +1100,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       const account = this.accounts.currentId();
       const conn = this.spawn(workspace.path, skip, session.id, { home: this.accounts.currentHome() });
       let image = false;
+      let offered: Offered;
       const extra = this.extraMcp(session.id);
       let skipped: McpSkipped[] = [];
       try {
@@ -1012,25 +1110,25 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
         skipped = fit.skipped;
         const token = this.options.identities?.tokenFor(session.id);
         const resumed = await conn.request<SessionSetup>("session/resume", { sessionId: session.runtimeRef, cwd: workspace.path, mcpServers: [...this.mcpServers(token), ...fit.list] });
-        this.remember(resumed);
+        offered = this.remember(resumed);
         this.noteTier([resumed?._meta, init.meta], false, account);
         if (this.signInState(account) !== "unusable") this.noteSignIn(account, "signed-in");
       } catch (err) {
         conn.kill();
         throw this.explain(err, account);
       }
-      const live = this.adopt(session, conn, skip, image, account);
+      const live = this.adopt(session, conn, skip, image, account, offered);
       live.mcpKey = extra.key;
       this.tellSkippedMcp(session.id, skipped);
-      await this.applyOptions(session.id, live);
+      await this.prepareOptions(session.id, live);
       return live;
     })().finally(() => this.starting.delete(session.id));
     this.starting.set(session.id, p);
     return p;
   }
 
-  private adopt(session: Session, conn: AcpConnection, skip: boolean, images: boolean, account: Id): Live {
-    const live: Live = { conn, acpId: session.runtimeRef!, account, skip, applied: {}, inflight: false, queue: [], images, transcript: new AgyTranscript(this.makeCore(), session.id, this.store.getWorkspace(session.workspaceId)?.path), waiting: new Map(), idleTimer: null, mcpKey: "" };
+  private adopt(session: Session, conn: AcpConnection, skip: boolean, images: boolean, account: Id, offered: Offered): Live {
+    const live: Live = { conn, offered, acpId: session.runtimeRef!, account, skip, applied: {}, inflight: false, queue: [], images, transcript: new AgyTranscript(this.makeCore(), session.id, this.store.getWorkspace(session.workspaceId)?.path), waiting: new Map(), idleTimer: null, mcpKey: "" };
     this.live.set(session.id, live);
     conn.on("notification", (method, params) => {
       if (method !== "session/update") return;
@@ -1040,15 +1138,19 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       // and the Host closes the store right after closeAll — writing it threw from this listener (2026-11-24, an
       // unhandled "database is not open" when a test ended between agy's reply and its usage_update).
       if (this.closing || this.live.get(session.id) !== live) return;
+      if (this.accounts.cliOnly && p.update.sessionUpdate === "config_option_update") {
+        this.rememberOptions(live, (p.update as SessionSetup).configOptions);
+        return;
+      }
       // agy replays a session's history on load: only what comes during a turn of Studio's is shown (Studio keeps the rest).
       if (!live.inflight) return;
       if (p.update.sessionUpdate === "current_mode_update" && p.update.currentModeId) live.applied.mode = p.update.currentModeId;
       live.transcript.update(p.update);
-      if (p.update.sessionUpdate === "tool_call" && isWorkflowCall(p.update)) this.agents.watch(session.id, live.acpId);
+      if (p.update.sessionUpdate === "tool_call" && isWorkflowCall(p.update)) this.agents?.watch(session.id, live.acpId);
     });
     conn.on("exit", (code) => {
       if (this.live.get(session.id) === live) this.live.delete(session.id);
-      if (!this.closing) this.agents.ended(session.id);
+      if (!this.closing) this.agents?.ended(session.id);
       if (live.idleTimer) clearTimeout(live.idleTimer);
       if (!this.closing && live.inflight) this.emit("log", `agy process of ${session.id} exited mid-turn (${code})`);
     });
@@ -1068,7 +1170,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   private async end(sessionId: Id, live: Live): Promise<void> {
     this.live.delete(sessionId);
     if (live.idleTimer) clearTimeout(live.idleTimer);
-    if (!this.closing) this.agents.ended(sessionId);
+    if (!this.closing) this.agents?.ended(sessionId);
     for (const w of live.waiting.values()) this.settleWaiting(sessionId, live, w, "cancelled");
     this.unsent(live);
     if (live.conn.alive) {
@@ -1092,13 +1194,28 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   private async prompt(sessionId: Id, live: Live, text: string, images: readonly ImageBlock[] = [], sent: readonly Id[] = []): Promise<void> {
     live.inflight = true;
     live.killedOnStop = false;
-    for (const id of sent) this.updateItem(id, (it) => (it.type === "user" ? withDelivery(it, undefined) : it));
     if (live.idleTimer) clearTimeout(live.idleTimer);
-    await this.applyOptions(sessionId, live).catch((err: unknown) => this.emit("log", `agy set options failed for ${sessionId}: ${String(err)}`));
+    try {
+      await this.applyOptions(sessionId, live);
+    } catch (err) {
+      if (this.accounts.cliOnly) {
+        live.inflight = false;
+        for (const id of sent) this.updateItem(id, (it) => (it.type === "user" ? withDelivery(it, "unsent") : it));
+        this.unsent(live);
+        this.appendItem(sessionId, { type: "error", message: `消息未发送：${this.explain(err, live.account).message}` }, { method: "session/set_config_option" });
+        this.setStatus(sessionId, "error");
+        this.armIdle(sessionId, live);
+        return;
+      }
+      this.emit("log", `agy set options failed for ${sessionId}: ${String(err)}`);
+    }
+    for (const id of sent) this.updateItem(id, (it) => (it.type === "user" && it.delivery ? withDelivery(it, undefined) : it));
     this.wake.turnStarted(sessionId);
     // Where agy will record this turn's model calls, and how far it had got (speed.ts).
-    const file = conversationDb(this.accounts.geminiDirOf(live.account), live.acpId);
-    live.calls = { file, after: lastCall(file) };
+    if (!this.accounts.cliOnly) {
+      const file = conversationDb(this.accounts.geminiDirOf(live.account), live.acpId);
+      live.calls = { file, after: lastCall(file) };
+    }
     live.transcript.openTurn();
     this.setStatus(sessionId, "running");
     live.conn
@@ -1158,9 +1275,9 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     const signIn = error ? signInTrouble(failure ?? error) : warned && isSignInWarning(warned.text) ? signInTrouble(warned.text) : null;
     if (signIn) {
       this.noteTrouble(account, signIn);
-      if (error) error = troubleText(signIn, this.accounts.labelOf(account));
+      if (error) error = this.troubleMessage(signIn, account);
     }
-    const signInNote = signIn && !error ? troubleText(signIn, this.accounts.labelOf(account)) : undefined;
+    const signInNote = signIn && !error ? this.troubleMessage(signIn, account) : undefined;
     const quota = signIn
       ? null
       : error
@@ -1177,14 +1294,17 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     const said = quota ? (warned?.text ?? failure ?? error ?? live.transcript.turnText()).replace(/^\s*⚠\s*/, "").trim().slice(0, 500) : "";
     const model = quota ? (quota.model ?? this.modelOf(this.store.getSession(sessionId))) : null;
     if (quota) {
-      this.emit("log", `agy quota used up in ${sessionId}: ${said}`);
+      this.emit("log", `agy quota used up in ${sessionId}${this.accounts.cliOnly ? "" : `: ${said}`}`);
       // Whose quota: the model the text names, else the one this turn ran on (the turn itself stopped on it). No time in
       // the words: when /usage last read that model's group at 0 %.
       resetsAt = quota.resetsAt ?? usedUpUntil(this.usageReading(account)?.rows, model && !isGemini(model) ? "other" : "gemini", now);
       const hit = { ...quota, resetsAt };
       this.store.setKv(accountKey(AGY_QUOTA_KEY, account), JSON.stringify({ at: now.toISOString(), resetsAt, model }));
-      if (error) error = quotaText(hit, now);
-      else note = warned ? `${quotaText(hit, now)}（agy：${warned.text.replace(/^\s*⚠\s*/, "").trim()}）` : quotaText(hit, now);
+      const summary = this.accounts.cliOnly
+        ? `${quotaText(hit, now, model && isGemini(model) ? "Gemini" : "Antigravity")}。额度恢复后请手动继续。`
+        : quotaText(hit, now);
+      if (error) error = summary;
+      else note = warned && !this.accounts.cliOnly ? `${summary}（agy：${warned.text.replace(/^\s*⚠\s*/, "").trim()}）` : summary;
     } else if (!error && !signIn && stopReason === "end_turn") {
       if (this.store.getKv(accountKey(AGY_QUOTA_KEY, account))) this.store.deleteKv(accountKey(AGY_QUOTA_KEY, account));
       // A turn went through: the account works (a verification done in the browser meanwhile shows here).
@@ -1196,8 +1316,9 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     live.calls = undefined;
     live.inflight = false;
     // What the workflow's agents did up to the turn's end, before the turn's 「子 agent +N」 is read.
-    this.agents.poll(sessionId);
-    if (quota) this.wake.limitHit(sessionId, resetsAt, said);
+    this.agents?.poll(sessionId);
+    if (this.accounts.cliOnly && (quota || signIn)) this.unsent(live);
+    else if (quota) this.wake.limitHit(sessionId, resetsAt, said);
     if (error) {
       this.unsent(live);
       this.appendItem(sessionId, { type: "error", message: error }, { method: "session/prompt" });
@@ -1209,7 +1330,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     // 完全访问 switched, the MCP servers changed or the person switched accounts during the turn: the process starts
     // again for what waits.
     const session = this.store.getSession(sessionId);
-    if (session && (live.skip !== agyPermissionMode(session.options.permission).skip || this.mcpChanged(sessionId, live) || (this.offAccount(live) && !this.agents.busy(sessionId))) && this.live.get(sessionId) === live) {
+    if (session && (live.skip !== agyPermissionMode(session.options.permission).skip || this.mcpChanged(sessionId, live) || (this.offAccount(live) && !this.agents?.busy(sessionId))) && this.live.get(sessionId) === live) {
       const queued = live.queue.splice(0);
       await this.release(sessionId);
       if (!queued.length) {
@@ -1247,27 +1368,61 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   private async setMode(live: Live, mode: string): Promise<void> {
-    await live.conn.request("session/set_config_option", { sessionId: live.acpId, configId: AGY_MODE_OPTION, value: mode });
+    await this.select(live, AGY_MODE_OPTION, mode);
     live.applied.mode = mode;
+  }
+
+  private validateModel(model: string | undefined, offered: Offered): void {
+    const selected = model ?? currentModel(offered);
+    if (!selected || !agyModels(offered, readAgyModels(this.store)).some((m) => m.id === selected)) {
+      throw Object.assign(new Error("当前 Antigravity 会话没有提供或未启用这个模型，请检查后重新选择。"), { code: "bad_request" });
+    }
+  }
+
+  private async prepareOptions(sessionId: Id, live: Live): Promise<void> {
+    try {
+      await this.applyOptions(sessionId, live);
+    } catch (err) {
+      await this.release(sessionId);
+      throw this.explain(err, live.account);
+    }
+  }
+
+  private async select(live: Live, configId: string, value: string): Promise<void> {
+    if (this.accounts.cliOnly && !live.offered.configOptions.find((c) => c.id === configId)?.options?.some((o) => o.value === value)) {
+      throw Object.assign(new Error("官方 CLI 未提供所选模型、思考强度或权限模式，请重新选择。"), { code: "bad_request" });
+    }
+    const r = await live.conn.request<SessionSetup>("session/set_config_option", { sessionId: live.acpId, configId, value });
+    if (this.accounts.cliOnly || configId === AGY_MODEL_OPTION) this.rememberOptions(live, r?.configOptions);
+    if (this.accounts.cliOnly && r?.configOptions?.find((c) => c.id === configId)?.currentValue !== value) {
+      throw Object.assign(new Error("官方 CLI 未确认所选配置，已停止发送。请重新检查。"), { code: "bad_request" });
+    }
   }
 
   /** The session's model, thinking level (Gemini only; agy refuses it for the others) and mode, where they changed. */
   private async applyOptions(sessionId: Id, live: Live): Promise<void> {
     const session = this.store.getSession(sessionId);
     const opts = session?.options ?? {};
+    if (this.accounts.cliOnly) this.validateModel(opts.model, live.offered);
     if (opts.model && opts.model !== live.applied.model) {
-      const r = await live.conn.request<{ configOptions?: ConfigOption[] }>("session/set_config_option", { sessionId: live.acpId, configId: AGY_MODEL_OPTION, value: opts.model });
+      await this.select(live, AGY_MODEL_OPTION, opts.model);
       live.applied.model = opts.model;
       live.applied.effort = undefined;
-      this.rememberOptions(r.configOptions);
     }
-    const levels = this.offered() ? effortsOf(this.offered()!, opts.model ?? currentModel(this.offered()!)) : [];
+    const o = this.accounts.cliOnly ? live.offered : this.offered();
+    const levels = o ? effortsOf(o, opts.model ?? currentModel(o)) : [];
+    if (this.accounts.cliOnly && opts.effort && !levels.includes(opts.effort)) {
+      throw Object.assign(new Error("官方 CLI 没有为当前模型提供这个思考强度，请重新选择。"), { code: "bad_request" });
+    }
     if (opts.effort && opts.effort !== live.applied.effort && levels.includes(opts.effort)) {
-      await live.conn.request("session/set_config_option", { sessionId: live.acpId, configId: AGY_THOUGHT_OPTION, value: opts.effort });
+      await this.select(live, AGY_THOUGHT_OPTION, opts.effort);
       live.applied.effort = opts.effort;
     }
     const { mode } = agyPermissionMode(opts.permission);
     if (mode !== live.applied.mode) await this.setMode(live, mode);
+    if (this.accounts.cliOnly && ((opts.model && opts.model !== live.applied.model) || (opts.effort && opts.effort !== live.applied.effort))) {
+      throw Object.assign(new Error("官方 CLI 已更改模型或思考强度，消息未发送。请重新选择。"), { code: "bad_request" });
+    }
   }
 
   // ---- approvals --------------------------------------------------------------------------------------------------
@@ -1281,14 +1436,14 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     const allow = (p.options ?? []).find((o) => o.kind === AGY_ALLOW);
     // AMO's own tools: as with Codex, the ones that need no approval run unasked (amo-call.ts: only when it is certain).
     const given = (JSON.parse(live.mcpKey || "[]") as Array<[string, unknown]>).map(([name]) => name);
-    const amoTool = amoToolOf(p.toolCall, live.transcript.saidOf(p.toolCall?.toolCallId), otherServers(this.accounts.geminiDirOf(live.account), given));
+    const amoTool = amoToolOf(p.toolCall, live.transcript.saidOf(p.toolCall?.toolCallId), this.accounts.cliOnly ? null : otherServers(this.accounts.geminiDirOf(live.account), given));
     if (allow && amoTool && !(PROMPTED_WRITE_TOOLS as readonly string[]).includes(amoTool)) return { outcome: { outcome: "selected", optionId: allow.optionId } };
     // 审批规则 (R5-3): what it reads of its own conversation's folder, unasked; a command or another read, by the rules.
     // A sub-agent's (rule-ask.ts agentOf): no brain folder unasked; by the rules where it is known to run in the session's
     // folder, else as a request whose folder is not known (R5-9: only full paths and script rules count).
     const ask = agyAsk(p.toolCall, live.transcript.saidOf(p.toolCall?.toolCallId));
     const agent = agentOf(p.toolCall?.toolCallId);
-    if (allow && !agent && ask?.kind === "read" && ownBrainFile(ask.path, this.accounts.geminiDirOf(live.account), live.acpId)) return { outcome: { outcome: "selected", optionId: allow.optionId } };
+    if (!this.accounts.cliOnly && allow && !agent && ask?.kind === "read" && ownBrainFile(ask.path, this.accounts.geminiDirOf(live.account), live.acpId)) return { outcome: { outcome: "selected", optionId: allow.optionId } };
     const shown = live.transcript.approvalText(p.toolCall?.toolCallId, p.toolCall);
     const approvalId = newId("ap");
     if (allow && agyPermissionMode(this.store.getSession(sessionId)?.options.permission).skip) {
@@ -1296,9 +1451,9 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       return { outcome: { outcome: "selected", optionId: allow.optionId } };
     }
     // Only where the rules are asked (not in 完全访问, the re-review #1451): looking for agy's record may wait a moment.
-    const placed = !agent || (allow && ask && this.options.approvalRules ? await this.subagentHome(sessionId, live, agent) : false);
+    const placed = !agent || (!this.accounts.cliOnly && allow && ask && this.options.approvalRules ? await this.subagentHome(sessionId, live, agent) : false);
     const cwd = ask?.kind === "workflow" && ask.cwd ? ask.cwd : placed ? undefined : null;
-    const rules = allow && ask ? this.options.approvalRules?.({ sessionId, approvalId, kind: ask.kind, text: ask.kind === "command" ? ask.text : ask.path, shell: "powershell", ...(cwd !== undefined ? { cwd } : {}) }) : null;
+    const rules = allow && ask ? this.options.approvalRules?.({ sessionId, approvalId, kind: ask.kind, text: ask.kind === "command" ? ask.text : ask.path, shell: this.accounts.cliOnly ? "bash" : "powershell", ...(cwd !== undefined ? { cwd } : {}) }) : null;
     if (allow && rules) {
       this.appendItem(sessionId, { type: "approval", approvalId, kind: shown.kind, summary: shown.summary, ...(shown.detail ? { detail: shown.detail } : {}), state: "accepted", rules }, { method, ...(p.toolCall?.toolCallId ? { itemId: p.toolCall.toolCallId } : {}), ...live.transcript.turnRef() });
       return { outcome: { outcome: "selected", optionId: allow.optionId } };
@@ -1361,7 +1516,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   private tellSkippedMcp(sessionId: Id, skipped: ReadonlyArray<McpSkipped>): void {
-    const message = skipped.length ? mcpSkippedNotice(skipped, "Gemini") : "";
+    const message = skipped.length ? mcpSkippedNotice(skipped, "Antigravity") : "";
     if (this.mcpTold.get(sessionId) === message) return;
     this.mcpTold.set(sessionId, message);
     if (message) this.appendItem(sessionId, { type: "notice", level: "warning", message }, { method: "agy/mcp" });
@@ -1387,13 +1542,31 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   /** Keeps what agy offered (session/new, resume, 检查), for the pickers. */
-  private remember(setup: SessionSetup | undefined): void {
-    if (!setup?.configOptions?.length) return;
-    this.store.setKv(AGY_OPTIONS_KEY, JSON.stringify({ configOptions: setup.configOptions, availableModels: setup.models?.availableModels ?? this.offered()?.availableModels ?? [] } satisfies Offered));
+  private remember(setup: SessionSetup | undefined): Offered {
+    const offered: Offered = { configOptions: setup?.configOptions ?? [], availableModels: setup?.models?.availableModels ?? (this.accounts.cliOnly ? [] : this.offered()?.availableModels ?? []) };
+    if (this.accounts.cliOnly) this.saveCliChoices(offered);
+    else if (offered.configOptions.length) this.store.setKv(AGY_OPTIONS_KEY, JSON.stringify(offered));
+    return offered;
+  }
+
+  /** Invalidate open pickers when the CLI changes its catalogue, not on every permission-mode change. */
+  private saveCliChoices(offered: Offered): void {
+    const before = this.offered();
+    const catalogue = (o: Offered) => JSON.stringify([o.availableModels, o.configOptions.filter((c) => c.id === AGY_MODEL_OPTION || c.id === AGY_THOUGHT_OPTION).map((c) => [c.id, c.options])]);
+    this.store.setKv(AGY_OPTIONS_KEY, JSON.stringify(offered));
+    if (!before || catalogue(before) !== catalogue(offered)) this.accounts.changed();
   }
 
   /** After a model switch agy answers with its options again (thought_level only for the models that have it). */
-  private rememberOptions(config: ConfigOption[] | undefined): void {
+  private rememberOptions(live: Live, config: ConfigOption[] | undefined): void {
+    if (this.accounts.cliOnly) {
+      if (!Array.isArray(config)) return;
+      live.offered = { ...live.offered, configOptions: config };
+      const current = (id: string) => config.find((c) => c.id === id)?.currentValue;
+      live.applied = { model: current(AGY_MODEL_OPTION), effort: current(AGY_THOUGHT_OPTION), mode: current(AGY_MODE_OPTION) };
+      this.saveCliChoices(live.offered);
+      return;
+    }
     const known = this.offered();
     if (!config?.length || !known) return;
     // The model list stays the one from session/new: the answer to a switch says only which levels the new model has.
@@ -1417,8 +1590,9 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     const trouble = signInTrouble(rawText(err));
     if (trouble) {
       this.noteTrouble(id, trouble);
-      return Object.assign(new Error(troubleText(trouble, this.accounts.labelOf(id))), { code: "bad_request" });
+      return Object.assign(new Error(this.troubleMessage(trouble, id)), { code: "bad_request" });
     }
+    if (this.accounts.cliOnly && err instanceof AcpError) return Object.assign(new Error(`Antigravity CLI 请求失败（ACP ${err.code}），请在设置中检查登录和模型。`), { code: "runtime_error" });
     const data = err instanceof AcpError && err.data && typeof err.data === "object" ? JSON.stringify(err.data).slice(0, 300) : "";
     const message = (err instanceof Error ? err.message : String(err)) + (data && data !== "{}" ? `（${data}）` : "");
     return Object.assign(new Error(message.startsWith("agy") ? message : `agy：${message}`), { code: "runtime_error" });
@@ -1488,10 +1662,17 @@ function currentModel(o: Offered): string | undefined {
 /** The thinking levels of `model`: agy's model list names them as `<model>-<level>` (gemini-3.8-flash-high). */
 export function effortsOf(o: Offered, model: string | undefined): string[] {
   if (!model) return [];
-  const levels = o.configOptions.find((c) => c.id === AGY_THOUGHT_OPTION)?.options?.map((x) => x.value).filter((v): v is string => !!v) ?? ["low", "medium", "high"];
+  const levels = o.configOptions.find((c) => c.id === AGY_THOUGHT_OPTION)?.options?.map((x) => x.value).filter((v): v is string => !!v) ?? [];
   const ids = new Set(o.availableModels.map((m) => m.modelId));
+  // Models without a thought_level (e.g. Claude) can still list the other models' variants.
+  // Only suggest suffixes actually present in ACP, never a made-up list of levels. After a
+  // switch, select() also requires a live thought_level option on the selected model itself.
+  if (!levels.length && model !== currentModel(o) && isGemini(model)) {
+    const bases = new Set(agyOffered(o).map((m) => m.id));
+    return [...ids].filter((id) => !bases.has(id) && id.startsWith(`${model}-`)).map((id) => id.slice(model.length + 1)).filter((level) => /^\w+$/.test(level));
+  }
   const found = levels.filter((l) => ids.has(`${model}-${l}`));
-  return found;
+  return found.length || model !== currentModel(o) ? found : levels;
 }
 
 /**

@@ -25,6 +25,7 @@ export function ClaudeAccountsSection({ link, settings }: { link: HostLink; sett
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState("");
   const local = settings.claudeLocal;
+  const isolated = settings.isolatedModelAccounts;
 
   async function act(key: string, fn: () => Promise<ClaudeAccountsState>, done?: string) {
     setBusy(key);
@@ -42,18 +43,18 @@ export function ClaudeAccountsSection({ link, settings }: { link: HostLink; sett
   const { groups, staying } = useAccountGroups(link, "claude", state.accounts, state.current);
   const [renaming, setRenaming] = useState<string | null>(null);
   const viewOf = (a: ClaudeAccount, twin: boolean): SignInView => {
-    const signedIn = a.signedIn !== false;
+    const signedIn = isolated ? a.signedIn === true : a.signedIn !== false;
     const waiting = a.login?.state === "waiting";
     const login = () => void act(`login:${a.id}`, () => call(link, "POST /api/claude-accounts/:id/login", { id: a.id }));
     return {
       id: a.id,
       label: a.label,
-      withTerminal: a.isDefault,
+      withTerminal: !isolated && a.isDefault,
       dir: a.dir,
       ok: signedIn,
-      state: a.signedIn === null ? "无法检测登录" : signedIn ? "✓ 已登录" : "! 没有登录，或登录过期了",
+      state: a.signedIn === null ? (isolated ? "未检查登录" : "无法检测登录") : signedIn ? "✓ 已登录" : "! 没有登录，或登录过期了",
       sub: [a.email && a.email !== a.label ? a.email : null, a.claudePlan ?? (a.plan ? (PLAN[a.plan] ?? a.plan) : null)].filter(Boolean).join(" · "),
-      signIn: signedIn || waiting ? null : { label: "登录", title: a.isDefault ? "在浏览器里登录；终端里的 claude 也用这份登录" : "在浏览器里登录这个账号", run: login },
+      signIn: signedIn || waiting ? null : { label: isolated ? "登录 Claude" : "登录", title: a.isDefault && !isolated ? "在浏览器里登录；终端里的 claude 也用这份登录" : "在浏览器里登录这个账号", run: login },
       actions: waiting
         ? [{ label: "改名", run: () => setRenaming(a.id) }]
         : [
@@ -61,7 +62,7 @@ export function ClaudeAccountsSection({ link, settings }: { link: HostLink; sett
               label: "重新登录",
               title: "在浏览器里重新登录，可以换成别的账号",
               run: () => {
-                if (!a.isDefault || window.confirm("重新登录和终端共用的这一份？在浏览器里选了别的账号的话，终端里的 claude 也会换成那个账号。")) login();
+                if (isolated || !a.isDefault || window.confirm("重新登录和终端共用的这一份？在浏览器里选了别的账号的话，终端里的 claude 也会换成那个账号。")) login();
               },
             },
             { label: "改名", run: () => setRenaming(a.id) },
@@ -69,18 +70,20 @@ export function ClaudeAccountsSection({ link, settings }: { link: HostLink; sett
               a.id !== state.current && {
                 label: "删除",
                 run: () => {
-                  const what = twin ? "只删 Studio 里添加的这一份登录和它的配置目录，和终端共用的那份不受影响。" : "会删掉它在本机的登录和配置目录。";
-                  if (window.confirm(`删除账号「${a.label}」？${what}对话记录和终端的放在一起，不受影响。`)) void act(`remove:${a.id}`, () => call(link, "DELETE /api/claude-accounts/:id", { id: a.id }), `已删除「${a.label}」`);
+                  const what = isolated ? "只移除 Studio 里的这份登录和配置。" : twin ? "只删 Studio 里添加的这一份登录和它的配置目录，和终端共用的那份不受影响。" : "会删掉它在本机的登录和配置目录。";
+                  if (window.confirm(`删除账号「${a.label}」？${what}对话记录不受影响。`)) void act(`remove:${a.id}`, () => call(link, "DELETE /api/claude-accounts/:id", { id: a.id }), `已删除「${a.label}」`);
                 },
               },
           ],
-      below: a.login && <LoginState link={link} account={a} act={act} />,
+      below: a.login ? <LoginState link={link} account={a} act={act} /> : isolated && (
+        <div><button type="button" className="btn-ghost small" disabled={!!busy} onClick={() => void act(`check:${a.id}`, () => call(link, "POST /api/claude-accounts/:id/refresh", { id: a.id }))}>{busy === `check:${a.id}` ? "检查中…" : "检查登录"}</button></div>
+      ),
     };
   };
   return (
     <div className="claude-login" aria-label="Claude 订阅" data-testid="claude-accounts">
       <span className="settings-hint">
-        用本机 Claude Code 的登录。可以登录多个账号（每个账号一个独立的配置目录，Claude Code 官方的多账号做法），在这里或左下角的额度里切换；Claude 订阅的新消息都用「当前」的那个账号。
+        {isolated ? "用 Claude Code 登录官方账号。已有登录可点「检查登录」，多个官方账号可以单独切换。" : "用本机 Claude Code 的登录。可以登录多个账号（每个账号一个独立的配置目录，Claude Code 官方的多账号做法），在这里或左下角的额度里切换；Claude 订阅的新消息都用「当前」的那个账号。"}
       </span>
       <div className="claude-accounts" role="list">
         {groups.map((g) => {
@@ -131,14 +134,14 @@ export function ClaudeAccountsSection({ link, settings }: { link: HostLink; sett
           {message.text}
         </span>
       )}
-      <ul className="settings-hint claude-login-notes" data-testid="claude-login-notes">
+      {isolated ? <span className="settings-hint">官方账号共用 Studio 的对话目录，不与终端或第三方渠道共用登录。</span> : <ul className="settings-hint claude-login-notes" data-testid="claude-login-notes">
         <li>
           对话记录写进 <code>{local.dir}\projects</code>，和你终端的会话放在一起；添加的账号也用这一份（链接过去），所以切换账号后会话能接着聊，Claude 的记忆也是同一份。
         </li>
         <li>添加的账号沿用和终端共用的那份 CLAUDE.md、settings.json、skills 和插件；MCP 服务器只用 Studio 自己的。</li>
         <li>有会话在跑也能切换：正在跑的在原来的账号上做完这一轮，下一条消息换到新账号。后台命令还在跑的会话留在原来的账号上，命令结束了再换。额度用完不会自动换账号。</li>
         <li>左下角的额度按账号分开显示，各读各的登录（只读）。</li>
-      </ul>
+      </ul>}
     </div>
   );
 }

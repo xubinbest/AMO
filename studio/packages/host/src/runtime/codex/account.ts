@@ -31,11 +31,38 @@ export function toModelOption(m: CodexModel, profile: ModelProfile): ModelOption
     id: m.model,
     label: m.displayName || m.model,
     ...(m.description ? { description: m.description } : {}),
-    efforts: m.supportedReasoningEfforts.map((e) => e.reasoningEffort),
+    efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
     defaultEffort: m.model === profile.model && profile.reasoningEffort ? profile.reasoningEffort : m.defaultReasoningEffort,
     ...((profile.model ? m.model === profile.model : m.isDefault) ? { isDefault: true } : {}),
     ...(fast ? { fast } : {}),
   };
+}
+
+/** A relay can list a reasoning model with just `none`, or no capabilities at all. Keep real CLI
+ * choices (including a restricted list) intact. The fallback is a set of request options, not a
+ * promise that a particular upstream subscription supports every level. */
+function relayEfforts(m: ModelOption, profile: ModelProfile): ModelOption {
+  if (m.efforts.some((e) => e !== "none")) return m;
+  const gpt = /(?:^|\/)gpt-([56])(?:\.\d+)?(?:-(?:astra|sol|terra|luna|codex|mini|nano|fast|latest|\d{4}-\d{2}-\d{2}))*$/i.exec(m.id);
+  if (!gpt) return m;
+  const efforts = [...(m.efforts.includes("none") || m.defaultEffort === "none" ? ["none"] : []), "low", "medium", "high", "xhigh"];
+  if (gpt[1] === "6") efforts.push("max");
+  const preferred = m.id === profile.model ? profile.reasoningEffort : undefined;
+  if (preferred === "minimal" && !efforts.includes(preferred)) efforts.splice(efforts.indexOf("low"), 0, preferred);
+  return { ...m, efforts, ...(preferred && efforts.includes(preferred) ? { defaultEffort: preferred } : {}) };
+}
+
+/** Apply the selection after the CLI cache, so editing an allowlist never requires restarting Codex. */
+export function codexPickerModels(catalog: ModelOption[], profile: ModelProfile): ModelOption[] {
+  const custom = (id: string): ModelOption => ({ id, label: id, efforts: [], ...(id === profile.model ? { isDefault: true } : {}) });
+  let models = catalog;
+  if (profile.selectedModels?.length) {
+    const byId = new Map(catalog.map((m) => [m.id, m]));
+    models = profile.selectedModels.map((id) => byId.get(id) ?? custom(id));
+  } else if (profile.model && !catalog.some((m) => m.id === profile.model)) {
+    models = [custom(profile.model), ...catalog];
+  }
+  return profile.custom ? models.map((m) => relayEfforts(m, profile)) : models;
 }
 
 /** A skill as skills/list describes it (the fields the runtime reads). */

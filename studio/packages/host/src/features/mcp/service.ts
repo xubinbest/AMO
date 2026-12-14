@@ -9,6 +9,7 @@ import {
   type McpApply,
   type McpChoices,
   type McpEntry,
+  type McpClientKind,
   type McpOffer,
   type McpOfferEntry,
   type McpProjectState,
@@ -23,6 +24,10 @@ import {
   type StudioMcpServerPatch,
   type Workspace,
 } from "@amo-studio/protocol";
+import { createHash } from "node:crypto";
+import { McpGateway, clientAuth } from "./gateway.js";
+import { hostNetwork, networkTargets } from "./network.js";
+import { discoverMcp } from "./discover.js";
 import { newId } from "../../store/store.js";
 import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
@@ -69,6 +74,61 @@ interface Candidate {
 const CONFIG_SCOPES = new Set(["user", "project", "local", "sdk", "dynamic"]);
 
 export class McpFeature extends Feature {
+  readonly gateway = new McpGateway(() => this.secretStore(), () => this.publish({ type: "mcp.changed" }));
+
+  private managed(id: string) {
+    const s = this.stored().find((item) => item.id === id);
+    if (!s) throw new HostError("not_found", "这个 MCP 已被删除。");
+    if (clientAuth(s.name, s.spec)) throw new HostError("bad_request", "Figma 由各客户端直接连接和验证。");
+    if (!this.gateway.origin) throw new HostError("conflict", "后台网关尚未启动。");
+    return this.withSecrets(id);
+  }
+
+  networkTargets() {
+    return networkTargets(this.stored());
+  }
+
+  port(id: string, origin: unknown) {
+    const spec = this.stored().find((item) => item.id === id)?.spec;
+    if (spec && spec.type !== "stdio" && spec.url && URL.canParse(spec.url)) {
+      const url = new URL(spec.url);
+      if (["http:", "https:"].includes(url.protocol) && url.origin === origin && url.port !== "0") return hostNetwork(url);
+    }
+    throw new HostError("bad_request", "服务地址已变化，请刷新列表。");
+  }
+
+  check(id: string) {
+    const spec = this.managed(id);
+    return this.gateway.check(id, spec, this.host.commonWorkspace().path);
+  }
+
+  beginOAuth(id: string) {
+    const spec = this.managed(id);
+    if (!spec.url || !URL.canParse(spec.url) || Object.keys(spec.headers ?? {}).some((key) => key.toLowerCase() === "authorization"))
+      throw new HostError("bad_request", "使用 OAuth 前请移除手填的 Authorization 请求头。");
+    return this.gateway.oauth.begin(id, new URL(spec.url).href);
+  }
+
+  clearOAuth(id: string) {
+    this.managed(id);
+    this.gateway.oauth.clear(id);
+    this.gateway.invalidate(id);
+    this.changed({});
+  }
+
+  async finishOAuth(query: URLSearchParams) {
+    const id = await this.gateway.oauth.finish(query);
+    if (!id) return false;
+    this.gateway.credentialsChanged(id);
+    this.changed({});
+    await this.check(id);
+    return true;
+  }
+
+  private connection(id: string, name: string, spec: McpServerSpec, runtime: McpClientKind, cwd?: string) {
+    return this.gateway.origin && !clientAuth(name, spec) ? this.gateway.route(id, runtime, spec, cwd) : spec;
+  }
+
   /** Servers whose plain-text secrets could not be moved into the Credential Manager, and why (R5-13). */
   private readonly plain = new Map<Id, { message: string; detail?: string }>();
 
@@ -78,6 +138,22 @@ export class McpFeature extends Feature {
   }
 
   // ---- 设置 → MCP ------------------------------------------------------------------------------------------------
+
+  discover() {
+    const paths = this.options.extensions;
+    return paths ? discoverMcp(paths.userHome).preview : { servers: [], warnings: [] };
+  }
+
+  importLocal(id: unknown): StudioMcpServer {
+    const paths = this.options.extensions;
+    if (!paths || typeof id !== "string") throw new HostError("bad_request", "请选择要导入的 MCP");
+    const entry = discoverMcp(paths.userHome, id).selected;
+    if (!entry) throw new HostError("conflict", "配置已变化或无法导入，请刷新后重试");
+    const server = this.create({ name: entry.name, spec: entry.spec, on: false, note: "从 " + entry.source + " 导入" });
+    // A past global choice for a connector with the same name would override the Studio checkbox.
+    if (Object.hasOwn(this.global().on ?? {}, entry.name)) this.setGlobal({ choices: { [entry.name]: null } });
+    return server;
+  }
 
   state(): McpState {
     return { loadLocal: this.loadLocal(), servers: this.stored().map((s) => this.shown(s)), entries: this.resolve(this.candidates(null), [this.global().on ?? {}]), claudeConfig: this.claudeConfig() };
@@ -91,6 +167,9 @@ export class McpFeature extends Feature {
       g.loadLocal = body.loadLocal;
     }
     if (body.choices !== undefined) g.on = merge(g.on ?? {}, choices(body.choices));
+    const previous = this.global();
+    for (const server of this.stored()) if ((previous.on?.[server.name] ?? server.on) !== (g.on?.[server.name] ?? server.on)) this.gateway.invalidate(server.id);
+    if (g.loadLocal === false && previous.loadLocal !== false) this.gateway.invalidateExternal();
     this.store.setKv(GLOBAL_KEY, JSON.stringify(g));
     this.changed({});
     return this.state();
@@ -122,6 +201,8 @@ export class McpFeature extends Feature {
     }
     if (p.note !== undefined) next.note = note(p.note);
     if (p.spec !== undefined) this.putSpec(next, spec(p.spec), this.secretsOf(current));
+    if (next.spec.url !== current.spec.url || clientAuth(next.name, next.spec) !== clientAuth(current.name, current.spec)) this.gateway.oauth.clear(id);
+    if (p.spec !== undefined || next.name !== current.name || next.on !== current.on) this.gateway.invalidate(id);
     this.save(all.map((s) => (s.id === id ? next : s)));
     if (!next.secrets) this.plain.delete(id);
     this.moveOutPlain("保存了 MCP");
@@ -131,6 +212,8 @@ export class McpFeature extends Feature {
   remove(id: Id): void {
     const all = this.stored();
     if (!all.some((s) => s.id === id)) throw new HostError("not_found", `没有这个 MCP：${id}`);
+    this.gateway.oauth.clear(id);
+    this.gateway.invalidate(id);
     const store = this.secretStore();
     try {
       store?.remove(secretId(id));
@@ -167,6 +250,8 @@ export class McpFeature extends Feature {
     const candidates = codex ? this.candidates(null).filter((c) => c.source === "studio") : this.candidates(ws ?? null);
     const entries = this.resolve(candidates, levels).map((e) => {
       const now = live?.find((x) => x.name === e.name);
+      const recent = e.gateway?.checks[s.runtime as McpClientKind];
+      if (e.on && recent && !now) return { ...e, status: { status: recent.status, at: recent.at, source: "gateway", ...(recent.status === "connected" ? {} : { error: recent.detail }) } };
       return now ? { ...e, status: { status: now.status, ...(now.error ? { error: now.error } : {}), ...(now.source ? { source: now.source } : {}), at: new Date().toISOString() } } : e;
     });
     // Servers the running process has that no list here knows (a plugin's, a connector) are shown too.
@@ -206,10 +291,8 @@ export class McpFeature extends Feature {
   /** The choices a new session of a task starts with: its latest main session's. */
   inherited(taskId: Id | null): Record<string, boolean> | undefined {
     if (!taskId) return undefined;
-    const latest = this.store
-      .listSessions()
-      .filter((x) => x.taskId === taskId && x.kind === "main" && !x.archivedAt)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    // Store orders by created_at, rowid. Two sessions can start in the same millisecond.
+    const latest = this.store.listSessions({ taskId }).findLast((x) => x.kind === "main" && !x.archivedAt);
     return latest?.options.mcp && Object.keys(latest.options.mcp).length ? { ...latest.options.mcp } : undefined;
   }
 
@@ -264,7 +347,7 @@ export class McpFeature extends Feature {
    * What a session's process gets. `native`: Claude in the person's own config dir, where the CLI reads their servers
    * itself (OAuth, plugins and its own approvals as in a terminal); otherwise Studio passes the ones that are on.
    */
-  launch(target: Id | McpDraft, native: boolean): McpLaunch {
+  launch(target: Id | McpDraft, native: boolean, runtime: McpClientKind = "claude"): McpLaunch {
     const s = typeof target === "string" ? this.store.getSession(target) : null;
     const empty: McpLaunch = { explicit: {}, deny: [], enableJson: [], strict: true };
     if (typeof target === "string" && !s) return empty;
@@ -280,14 +363,19 @@ export class McpFeature extends Feature {
       const c = byName.get(e.name);
       if (!c) continue;
       if (c.source === "studio") {
-        if (e.on && c.serverId) out.explicit[e.name] = this.withSecrets(c.serverId);
+        if (e.on && c.serverId) out.explicit[e.name] = this.connection(c.serverId, e.name, this.withSecrets(c.serverId), runtime, ws?.path);
         continue;
       }
       if (!loadLocal) continue;
-      if (native) {
+      // Override a configured server with the named gateway entry. Native-only connectors
+      // and Figma keep the CLI's own authentication and project approval handling.
+      if (native && (!this.gateway.origin || !c.spec || !e.on || clientAuth(e.name, c.spec))) {
         if (!e.on) out.deny.push(e.name);
         else if (c.source === "project") out.enableJson.push(e.name);
-      } else if (e.on && c.spec) out.explicit[e.name] = expandVars(c.spec);
+      } else if (e.on && c.spec) {
+        const id = "external-" + createHash("sha256").update(JSON.stringify([workspaceId, c.source, c.name])).digest("hex");
+        out.explicit[e.name] = this.connection(id, e.name, expandVars(c.spec), runtime, ws?.path);
+      }
     }
     // Off by default and not known here yet (2026-11-26): a claude.ai connector is listed only once a Claude session
     // reported it, so the first session on a computer would still load it. Denied by name all the same, unless a
@@ -303,7 +391,7 @@ export class McpFeature extends Feature {
   codexServers(): Record<string, McpServerSpec> {
     const on = this.global().on ?? {};
     const out: Record<string, McpServerSpec> = {};
-    for (const s of this.stored()) if (on[s.name] ?? s.on) out[s.name] = this.withSecrets(s.id);
+    for (const s of this.stored()) if (on[s.name] ?? s.on) out[s.name] = this.connection(s.id, s.name, this.withSecrets(s.id), "codex");
     return out;
   }
 
@@ -381,7 +469,12 @@ export class McpFeature extends Feature {
         if (level[c.name] !== undefined) on = level[c.name]!;
       });
       const own = levels[levels.length - 1]?.[c.name];
-      const status = statuses[c.name];
+      const direct = !!c.spec && clientAuth(c.name, c.spec);
+      const gateway = c.serverId && this.gateway.origin && !direct ? this.gateway.state(c.serverId) : undefined;
+      if (gateway && c.serverId && c.spec?.url && URL.canParse(c.spec.url) && !Object.keys(c.spec.headers ?? {}).some((key) => key.toLowerCase() === "authorization")) {
+        gateway.oauth = !!this.gateway.oauth.token(c.serverId, new URL(c.spec.url).href);
+      }
+      const status = this.gateway.origin && c.serverId ? undefined : statuses[c.name];
       return {
         name: c.name,
         source: c.source,
@@ -393,6 +486,8 @@ export class McpFeature extends Feature {
         ...(own !== undefined ? { choice: own } : {}),
         ...(c.note ? { note: c.note } : {}),
         ...(status ? { status } : {}),
+        ...(gateway ? { gateway } : {}),
+        ...(direct ? { clientAuth: true } : {}),
       };
     });
   }
@@ -479,15 +574,16 @@ export class McpFeature extends Feature {
     const has = Object.keys(secrets).length > 0;
     const blob = JSON.stringify(secrets);
     try {
+      if (has && !store && process.platform === "darwin") throw new CredentialError("failed", "无法访问 macOS 钥匙串。");
       if (has) store?.write(secretId(server.id), blob);
       else store?.remove(secretId(server.id));
       if (has && !store) server.secrets = secrets;
     } catch (err) {
-      // No credential store here (not Windows): kept with the server in the data folder, as Claude Code keeps its own.
+      // Only retain the legacy fallback on platforms without a native credential store. Never downgrade on macOS.
       // Any other failure is said and nothing is kept: until R5-13 (2026-12-09) a Windows whose Credential Manager
       // refused the write had these secrets put into the data folder in plain text, unasked.
       if (!(err instanceof CredentialError)) throw err;
-      if (err.kind === "unavailable") {
+      if (err.kind === "unavailable" && process.platform !== "darwin") {
         if (has) server.secrets = secrets;
         return;
       }
@@ -506,6 +602,7 @@ export class McpFeature extends Feature {
    * never a secret. Not undone: the old copy in studio.db's free pages and WAL, and in backups/ (the change note says).
    */
   private moveOutPlain(when: string): void {
+    const vault = process.platform === "darwin" ? "macOS 钥匙串" : "Windows 凭据管理器";
     const all = this.stored();
     const waiting = all.filter((s) => s.secrets && Object.keys(s.secrets).length);
     const store = this.secretStore();
@@ -517,21 +614,21 @@ export class McpFeature extends Feature {
       try {
         store.write(secretId(s.id), blob);
         const back = store.readStored ? store.readStored(secretId(s.id)) : store.read(secretId(s.id));
-        if (back !== blob) throw new CredentialError("refused", "Windows 凭据管理器里读回来的和写进去的不一样。可以把「详情」里的原文发给我们。", `读回 ${back === null ? "没有这一条" : `${Buffer.byteLength(back, "utf8")} 字节`}，写入 ${Buffer.byteLength(blob, "utf8")} 字节`);
+        if (back !== blob) throw new CredentialError("refused", `${vault}里读回来的和写进去的不一样。可以把「详情」里的原文发给我们。`, `读回 ${back === null ? "没有这一条" : `${Buffer.byteLength(back, "utf8")} 字节`}，写入 ${Buffer.byteLength(blob, "utf8")} 字节`);
         delete s.secrets;
         this.plain.delete(s.id);
         moved++;
         said.push(`${s.id} 挪好了`);
       } catch (err) {
         // No Credential Manager here (not Windows): where they are is where they belong.
-        if (err instanceof CredentialError && err.kind === "unavailable") return;
+        if (err instanceof CredentialError && err.kind === "unavailable" && process.platform !== "darwin") return;
         const why =
           err instanceof CredentialError && err.kind === "too_long"
             ? `连同名字有 ${Buffer.byteLength(blob, "utf8")} 字节，超过了 Windows 凭据管理器一条最多 ${CREDENTIAL_MAX_BYTES} 字节`
             : err instanceof CredentialError
               ? err.message
               : String((err as Error | null)?.message ?? err);
-        this.plain.set(s.id, { message: `这个 MCP 的密钥还以明文存在 Studio 的数据目录里，挪进 Windows 凭据管理器没成功：${why}${/[。.]$/.test(why) ? "" : "。"}删掉这个 MCP 就不留明文了。`, ...(err instanceof CredentialError && err.detail ? { detail: err.detail } : {}) });
+        this.plain.set(s.id, { message: `这个 MCP 的密钥还以明文存在 Studio 的数据目录里，挪进 ${vault}没成功：${why}${/[。.]$/.test(why) ? "" : "。"}删掉这个 MCP 就不留明文了。`, ...(err instanceof CredentialError && err.detail ? { detail: err.detail } : {}) });
         const code = /错误码 \d+/.exec(why)?.[0];
         said.push(`${s.id} 没挪成（${err instanceof CredentialError ? err.kind : "error"}${code ? `，${code}` : ""}）`);
       }

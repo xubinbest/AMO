@@ -1,0 +1,1 @@
+- 修复了 macOS 上装好 DeepSeek Harness 仍提示不可用的问题。「设置 → 模型 → DeepSeek」支持桌面版账号、官方 API Key 和多个兼容 Anthropic Messages 的第三方渠道。每个渠道可以从上游勾选型号、手动添加或稍后刷新。

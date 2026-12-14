@@ -3,7 +3,7 @@ import { MAX_QUICK_MODELS, type ModelProfile, type QuickModel, type StudioSettin
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { modelName, useChoicesFor } from "../lib/choices.js";
 import { pickable } from "../lib/profiles.js";
-import { autoPicks, normalPick, samePick, uniquePicks } from "../lib/recents.js";
+import { autoPicks, normalPick, samePick, selectedPick, uniquePicks } from "../lib/recents.js";
 import { Mark } from "../chat/pickers.js";
 
 // 设置 → 模型 → 快速选择 (2026-10-15): the model tiles of the new-task page, Quick Start and the new-session form —
@@ -14,7 +14,7 @@ import { Mark } from "../chat/pickers.js";
 const keyOf = (q: QuickModel) => `${q.profileId}/${q.model ?? ""}`;
 
 export function QuickModelsSection({ link, settings, profiles }: { link: HostLink; settings: StudioSettings | null; profiles: readonly ModelProfile[] }) {
-  const own = uniquePicks(settings?.quickModels ?? []);
+  const own = uniquePicks((settings?.quickModels ?? []).filter((p) => selectedPick(profiles, p)));
   const visible = pickable(profiles);
   const auto = own.length === 0;
   const list: QuickModel[] = auto ? autoPicks(visible) : own;

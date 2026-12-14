@@ -5,12 +5,18 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeTempDir } from "@amo-studio/testkit";
 import type { PermissionRule, PermissionRuleKind, PermissionShell } from "@amo-studio/protocol";
-import { ASK_GROUPS, matchCommand, matchRead, proposalsFor, ruleProblem } from "./match.js";
+import { ASK_GROUPS, matchCommand, matchRead, proposalsFor, ruleProblem, sensitive } from "./match.js";
 import { inProject, projectKey, realKey, remotePath } from "./project.js";
 
 // 审批规则 (R5-3): what the person's rules let through, and — the longer list — what looks like it and must be asked.
 
-const CHECK = "G:/book/scripts/check_chapter.py";
+const win = process.platform === "win32";
+const BOOK = win ? "G:/book" : "/Volumes/Books/book";
+const CHECK = `${BOOK}/scripts/check_chapter.py`;
+it.runIf(process.platform === "darwin")("keeps macOS Keychains and Antigravity storage out of allow rules", () => {
+  for (const path of ["/Users/me/Library/Keychains/login.keychain-db", "--file=/Users/me/.gemini/config", ".gemini-accounts/example"]) expect(sensitive(path), path).toBe(true);
+  expect(sensitive("/Volumes/Data/Projects/gemini/README.md")).toBe(false);
+});
 let n = 0;
 const rule = (kind: PermissionRuleKind, text: string, effect: "allow" | "ask" = "allow"): PermissionRule => ({ id: `r${++n}`, effect, kind, text, project: null, enabled: true, offIn: [], createdAt: "", used: 0 });
 const RULES = [
@@ -23,7 +29,7 @@ const RULES = [
   rule("prefix", "gh release", "ask"),
   rule("exact", "gh --repo x release create"),
 ];
-const PLACE = { cwd: "G:/book", inside: (p: string) => /^g:[\\/]book(?:[\\/]|$)/i.test(p) };
+const PLACE = { cwd: BOOK, inside: (p: string) => win ? /^g:[\\/]book(?:[\\/]|$)/i.test(p) : p === BOOK || p.startsWith(`${BOOK}/`) };
 const run = (command: string, shell: PermissionShell | null, rules = RULES) => matchCommand(command, { shell, rules, groups: new Set(ASK_GROUPS.map((g) => g.id)), ...PLACE });
 
 const B = "bash" as const;
@@ -42,8 +48,8 @@ describe("let through", () => {
     ["Get-ChildItem . |\n  Select-Object Name,Length", P],
     ["rg 'a|b' src", P],
     ["cd sub && git diff", B],
-    ["cd /g/book/sub && git diff", B],
-    ["Set-Location G:\\book\\sub; git diff", P],
+    [win ? "cd /g/book/sub && git diff" : `cd ${BOOK}/sub && git diff`, B],
+    [win ? "Set-Location G:\\book\\sub; git diff" : `Set-Location ${BOOK}/sub; git diff`, P],
     ["npm test", B],
     ["cd sub; npm test", P],
     ['python -c "print(1)"', P],
@@ -52,9 +58,9 @@ describe("let through", () => {
     [`python "${CHECK}" ch1`, null],
     [`python '${CHECK}' ch2 --fix`, P],
     [`python ${CHECK} 3`, B],
-    ['python "G:\\book\\scripts\\check_chapter.py" ch4', P],
-    ["python G:\\book\\scripts\\check_chapter.py ch5", P],
-    ["python.exe /g/book/scripts/check_chapter.py 6", B],
+    [win ? 'python "G:\\book\\scripts\\check_chapter.py" ch4' : `python "${CHECK}" ch4`, P],
+    [win ? "python G:\\book\\scripts\\check_chapter.py ch5" : `python ${CHECK} ch5`, P],
+    [win ? "python.exe /g/book/scripts/check_chapter.py 6" : `python '${CHECK}' 6`, B],
     [`python "${CHECK}" --note 'a b c' -c rm`, P],
     // A cmdlet's wildcard where the command starts, in the project; quoted wildcards in bash are only text.
     ["Get-ChildItem *.md", P], ["Get-ChildItem -Filter *.md -Recurse", P], ["Select-String -Pattern 'TODO.*' -Path src/*.ts", P], ['rg "TODO.*"', B], ["rg 'a*b' src", null], ["git diff HEAD~1", B],
@@ -146,8 +152,9 @@ describe("what can be saved", () => {
     return v.allowed ? [] : proposalsFor(v.missing, v.shell, PLACE).map((p) => p.choices.map((c) => `${c.kind}: ${c.text}`));
   };
   it("suggests the script first, then the command's first words, then the exact command", () => {
-    expect(proposed('python "G:\\book\\scripts\\check_chapter.py" ch1', P)).toEqual([[`script: python "${CHECK}"`, 'exact: python "G:\\book\\scripts\\check_chapter.py" ch1']]);
-    expect(proposed("python /g/book/scripts/check_chapter.py ch1", B)).toEqual([[`script: python "g:/book/scripts/check_chapter.py"`, "exact: python /g/book/scripts/check_chapter.py ch1"]]);
+    const cmd = win ? 'python "G:\\book\\scripts\\check_chapter.py" ch1' : `python "${CHECK}" ch1`;
+    expect(proposed(cmd, P)).toEqual([[`script: python "${CHECK}"`, `exact: ${cmd}`]]);
+    expect(proposed("python /g/book/scripts/check_chapter.py ch1", B)).toEqual([[`script: python "${win ? "g:" : "/g"}/book/scripts/check_chapter.py"`, "exact: python /g/book/scripts/check_chapter.py ch1"]]);
     expect(proposed("git diff --stat | sort", B)).toEqual([["prefix: git diff", "exact: git diff --stat"], ["exact: sort", "prefix: sort"]]);
     expect(proposed("echo x | python -", B)).toEqual([["prefix: echo", "exact: echo x"], ["exact: echo x | python -"]]);
     expect(proposed("git diff --output=x", B)).toEqual([["exact: git diff --output=x"]]);
@@ -188,7 +195,7 @@ describe("projects and folders", () => {
     expect(inProject(join(main, "sub"), key)).toBe(true);
     expect(inProject(join(root, "tree"), key)).toBe(true);
     // A folder inside the repository is a folder of its own as a Studio project: nothing is found by looking upwards.
-    expect(projectKey(join(main, "sub"))).toBe(`dir:${join(main, "sub").replace(/\\/g, "/").toLowerCase()}`);
+    expect(projectKey(join(main, "sub"))).toBe(`dir:${realKey(join(main, "sub"))}`);
     expect(projectKey(join(root, "clone"))).not.toBe(key);
     const forged = join(root, "forged");
     mkdirSync(forged);
@@ -198,12 +205,12 @@ describe("projects and folders", () => {
     const claims = join(root, "claims");
     mkdirSync(claims);
     writeFileSync(join(claims, ".git"), `gitdir: ${join(main, ".git")}\n`);
-    expect(projectKey(claims)).toBe(`dir:${claims.replace(/\\/g, "/").toLowerCase()}`);
+    expect(projectKey(claims)).toBe(`dir:${realKey(claims)}`);
     expect(inProject(claims, key)).toBe(false);
     const plain = join(root, "plain");
     mkdirSync(plain);
     symlinkSync(main, join(plain, "link"), "junction");
-    expect(inProject(join(plain, "link"), `dir:${plain.replace(/\\/g, "/").toLowerCase()}`)).toBe(false);
+    expect(inProject(join(plain, "link"), `dir:${realKey(plain)}`)).toBe(false);
     expect(inProject(join(root, "gone"), key)).toBe(false);
   });
 

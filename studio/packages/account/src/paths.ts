@@ -11,15 +11,20 @@ import { join, resolve } from "node:path";
 
 export type Env = Record<string, string | undefined>;
 
+/** On macOS the shared files and each tool's data live outside the signed application. */
+export const macSupportDir = (name: string) => join(homedir(), "Library", "Application Support", name);
+
 /** %APPDATA%\AMO, or AMO_HOME. */
 export function amoHome(env: Env = process.env): string {
   if (env.AMO_HOME) return resolve(env.AMO_HOME);
+  if (process.platform === "darwin" && !env.APPDATA) return macSupportDir("AMO");
   return join(env.APPDATA || join(homedir(), "AppData", "Roaming"), "AMO");
 }
 
 /** %LOCALAPPDATA%\AMO, or AMO_LOCAL_HOME. */
 export function amoLocalHome(env: Env = process.env): string {
   if (env.AMO_LOCAL_HOME) return resolve(env.AMO_LOCAL_HOME);
+  if (process.platform === "darwin" && !env.LOCALAPPDATA) return macSupportDir("AMO");
   return join(env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "AMO");
 }
 

@@ -37,10 +37,10 @@ export function defaultProfile(all: readonly ModelProfile[]): ModelProfile | und
  * to leave it. 2026-11-03 (问题 #14, the user): the default was chosen once, when the form opened, so hiding Codex left
  * Codex picked on 新建任务 and 新会话 until Studio restarted. An empty pick (profiles not loaded yet) takes the default too.
  */
-export function repick(all: readonly ModelProfile[], id: string): string | null {
+export function repick(all: readonly ModelProfile[], id: string, model?: string | null): string | null {
   if (!all.length) return null;
   const p = all.find((x) => x.id === id);
-  if (p && !p.hidden && !p.unavailable) return null;
+  if (p && !p.hidden && !p.unavailable) return model && p.selectedModels && !p.selectedModels.includes(model) ? id : null;
   const next = defaultProfile(all)?.id ?? "";
   return next !== id ? next : null;
 }

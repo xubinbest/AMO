@@ -49,6 +49,7 @@ describe("remoteButton (the top bar's 远程)", () => {
     expect(remoteButton({ ...state([]), connection: { state: "off", message: null, retryAt: null, since: null } }, now).shown).toBe(false);
     expect(remoteButton(state([]), now)).toEqual({ shown: true, label: "远程", waiting: false });
     expect(remoteButton({ ...state([]), account: null, enabled: false, connection: { state: "no-account", message: null, retryAt: null, since: null } }, now)).toEqual({ shown: true, label: "远程 · 关", waiting: false });
+    expect(remoteButton({ ...state([]), account: null, enabled: false, localTeam: { running: true, local: "http://localhost" } }, now).label).toContain("服务器运行中");
     // Off until turned on (2026-10-30): no count, no dot.
     expect(remoteButton({ ...state([peer(true)]), enabled: false, incoming: [{ id: "pr_1", account: "a", device: "d", name: "A", createdAt: "", expiresAt: "" }], connection: { state: "disabled", message: null, retryAt: null, since: null } }, now)).toEqual({ shown: true, label: "远程 · 关", waiting: false });
     // Paired both ways with one device (two entries), another device away.

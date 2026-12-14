@@ -22,6 +22,11 @@ export function useSlashCommands(input: {
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [list, setList] = useState<{ sessionId: string; at: number; commands: SlashCommand[]; note?: string } | null>(null);
   const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    const reset = () => setList(null);
+    window.addEventListener("amo:skills-changed", reset);
+    return () => window.removeEventListener("amo:skills-changed", reset);
+  }, []);
   const typing = caret === null ? null : slashAt(text, caret);
   const query = typing && dismissed !== text ? typing.query : null;
   const sessionId = session?.id ?? null;

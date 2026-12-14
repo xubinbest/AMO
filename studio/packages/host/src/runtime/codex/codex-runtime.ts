@@ -12,7 +12,7 @@ import { withDelivery } from "../items.js";
 import type { CodexServerHandle } from "./server-manager.js";
 import type { CodexCommand } from "./command.js";
 import { codexAskOnce } from "./ask-once.js";
-import { codexUsage, isTokenExpired, reviewTarget, STANDARD_TIER, toModelOption, type CodexModel, type CodexSkill, type GetAccountRateLimitsResponse } from "./account.js";
+import { codexPickerModels, codexUsage, isTokenExpired, reviewTarget, STANDARD_TIER, toModelOption, type CodexModel, type CodexSkill, type GetAccountRateLimitsResponse } from "./account.js";
 import { CodexAsks } from "./asks.js";
 import { CodexEvents } from "./events.js";
 import { newSessionState, type CodexCore, type SessionState } from "./state.js";
@@ -44,6 +44,7 @@ export interface CodexServers {
 }
 
 export interface CodexRuntimeOptions {
+  isolated?: boolean;
   store: Store;
   servers: CodexServers;
   profiles: readonly ModelProfile[];
@@ -142,7 +143,7 @@ export class CodexRuntime extends RuntimeBase {
   /** Creates a main session in a task and starts its Codex thread; sends `text` as the first turn when given. */
   async startSession(input: { taskId: Id | null; topicId: Id | null; squadId?: Id; profileId: Id; workspace: Workspace; title?: string; text?: string; by?: MessageSender; options?: SessionOptions }): Promise<Session> {
     const profile = this.profile(input.profileId);
-    const handle = await this.handleFor(profile.id);
+    const handle = await this.handleFor(profile.id, true);
     const options = input.options ?? {};
     // thread/start lists the AMO tools before the thread is bound: the token stands for the session until then.
     const token = this.options.identities?.issue({ taskId: input.taskId, topicId: input.topicId, squadId: input.squadId, workspaceId: input.workspace.id, kind: "main", runtime: "codex", tools: options.tools });
@@ -337,7 +338,7 @@ export class CodexRuntime extends RuntimeBase {
     if (profile.provider !== null) return null;
     if (refresh) {
       try {
-        const handle = await this.handleFor(profileId);
+        const handle = await this.handleFor(profileId, true);
         const read = async () => (await handle.client.request("account/rateLimits/read", { excludeResetCreditDetails: true })) as unknown as GetAccountRateLimitsResponse;
         let r: GetAccountRateLimitsResponse;
         try {
@@ -383,6 +384,7 @@ export class CodexRuntime extends RuntimeBase {
     if (!setup) throw Object.assign(new Error("这个 Studio 的 Codex 不能单独提问"), { code: "conflict" });
     let model = req.model;
     const local = this.options.profiles.find((p) => p.runtime === "codex" && !p.provider);
+    if (this.options.isolated && local) await this.handleFor(local.id, true);
     if (!model && local) {
       try {
         model = (await this.choices(local.id)).models.find((m) => /mini/i.test(m.id))?.id ?? null;
@@ -400,8 +402,11 @@ export class CodexRuntime extends RuntimeBase {
     const cached = this.modelCache.get(cacheKey);
     // An older list is answered at once and asked again behind it (2026-10-23: 开始 and 新会话 waited for it).
     if (cached && Date.now() - cached.at >= 10 * 60_000) this.listModels(profile, cacheKey).catch((err: unknown) => this.emit("log", `could not list the models of ${profileId}: ${String(err)}`));
-    const models = cached ? cached.models : await this.listModels(profile, cacheKey);
-    return { profileId, models, permissions: codexPermissions(), defaultPermission: CODEX_DEFAULT_PERMISSION, source: "cli" };
+    const catalog = cached ? cached.models : await this.listModels(profile, cacheKey).catch((err) => {
+      if (!profile.selectedModels?.length) throw err;
+      return null; // Saved model IDs are usable even if the CLI cannot supply descriptions yet.
+    });
+    return { profileId, models: codexPickerModels(catalog ?? [], profile), permissions: codexPermissions(), defaultPermission: CODEX_DEFAULT_PERMISSION, source: catalog ? "cli" : "builtin" };
   }
 
   /** The profile's models from its app-server (`model/list`) into the cache; one ask at a time per key. */
@@ -412,8 +417,6 @@ export class CodexRuntime extends RuntimeBase {
         const handle = await this.handleFor(profile.id);
         const r = (await handle.client.request("model/list", { includeHidden: false })) as unknown as { data: CodexModel[] };
         const models = r.data.map((m) => toModelOption(m, profile));
-        // A profile pinned to a model the list does not show (hidden, or a custom catalog) still offers it.
-        if (profile.model && !models.some((m) => m.id === profile.model)) models.unshift({ id: profile.model, label: profile.model, efforts: [], isDefault: true });
         this.modelCache.set(cacheKey, { at: Date.now(), models });
         return models;
       })().finally(() => this.listingModels.delete(cacheKey));
@@ -451,6 +454,7 @@ export class CodexRuntime extends RuntimeBase {
     const parent = this.requireSession(sessionId);
     if (!parent.runtimeRef) throw new Error(`session ${sessionId} has no thread yet`);
     const profile = this.profile(spec.profileId ?? parent.profileId);
+    if (this.options.isolated && profile.id !== parent.profileId) throw new Error("独立渠道不能跨账号分支，请在目标渠道新建会话。");
     const handle = await this.handleFor(parent.profileId);
     const token = this.options.identities?.issue({ taskId: parent.taskId, topicId: parent.topicId, workspaceId: parent.workspaceId, kind: spec.peer ? "main" : "fork", runtime: "codex", tools: (spec.options ?? parent.options).tools });
     // Its own card for when it is compacted; until then its conversation has the other's (core/role.ts, threadLoaded).
@@ -555,6 +559,10 @@ export class CodexRuntime extends RuntimeBase {
     }
   }
 
+  skillsChanged(): void {
+    this.skillCache.clear();
+  }
+
   private async skills(session: Session): Promise<CodexSkill[]> {
     const cwd = this.store.getWorkspace(session.workspaceId)?.path;
     if (!cwd) return [];
@@ -562,7 +570,7 @@ export class CodexRuntime extends RuntimeBase {
     const cached = this.skillCache.get(key);
     if (cached && Date.now() - cached.at < 60_000) return cached.skills;
     const handle = await this.handleFor(session.profileId);
-    const r = (await handle.client.request("skills/list", { cwds: [cwd] })) as unknown as { data: Array<{ skills: CodexSkill[] }> };
+    const r = (await handle.client.request("skills/list", { cwds: [cwd], ...(this.options.isolated ? { forceReload: true } : {}) })) as unknown as { data: Array<{ skills: CodexSkill[] }> };
     const skills = r.data.flatMap((e) => e.skills).filter((s) => s.enabled !== false);
     this.skillCache.set(key, { at: Date.now(), skills });
     return skills;
@@ -710,7 +718,7 @@ export class CodexRuntime extends RuntimeBase {
   private async resumeThread(handle: CodexServerHandle, s: Session, loaded: Promise<ReadonlySet<string> | null>): Promise<codex.v2.ThreadResumeResponse> {
     const threadId = s.runtimeRef!;
     const developerInstructions = this.options.identities ? this.options.roleInstructions?.({ sessionId: s.id }) : undefined;
-    const r = await handle.client.request("thread/resume", { threadId, excludeTurns: true, ...this.identityConfig(s.id), ...this.permissions(s.options), ...(developerInstructions ? { developerInstructions } : {}) });
+    const r = await handle.client.request("thread/resume", { threadId, excludeTurns: true, ...(this.options.isolated ? { modelProvider: this.profile(s.profileId).provider ?? "openai" } : {}), ...this.identityConfig(s.id), ...this.permissions(s.options), ...(developerInstructions ? { developerInstructions } : {}) });
     const before = developerInstructions ? await loaded : null;
     if (before && !before.has(threadId)) this.options.roleGiven?.(s.id, "resumed");
     return r;
@@ -795,6 +803,7 @@ export class CodexRuntime extends RuntimeBase {
    */
   private threadParams(profile: ModelProfile, token: string | undefined) {
     const base = codexThreadParams(profile);
+    if (this.options.isolated && !profile.provider) base.modelProvider = "openai";
     return { ...base, config: { ...(base.config ?? {}), ...codexAutoCompactConfig(this.store, profile.id), ...(token ? McpIdentities.threadConfig(token) : {}) } };
   }
 
@@ -852,14 +861,19 @@ export class CodexRuntime extends RuntimeBase {
    * need it: they read the thread from disk.
    */
   private async threadReady(session: Session): Promise<CodexServerHandle> {
-    const handle = await this.handleFor(session.profileId);
+    const handle = await this.handleFor(session.profileId, true);
     await this.toResume.get(session.id)?.();
     return handle;
   }
 
-  private async handleFor(profileId: Id): Promise<CodexServerHandle> {
+  private async handleFor(profileId: Id, requireLogin = false): Promise<CodexServerHandle> {
     const handle = await this.options.servers.ensure(profileId);
     this.attach(handle);
+    // A model list does not need a login. A turn on the official channel must never fall back to an API key.
+    if (requireLogin && this.options.isolated && !this.profile(profileId).provider) {
+      const { account } = await handle.client.request("account/read", { refreshToken: false });
+      if (account?.type !== "chatgpt") throw Object.assign(new Error("请在「设置 → 模型 → GPT」登录 ChatGPT，或选择第三方 API 渠道。"), { code: "bad_request" });
+    }
     return handle;
   }
 

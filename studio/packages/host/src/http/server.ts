@@ -6,6 +6,7 @@ import { pipeline } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { HostEvent } from "@amo-studio/protocol";
 import { HostError, type HostService } from "../service.js";
+import { callbackPath } from "../features/mcp/oauth.js";
 import { handleMcpRequest } from "../mcp/amo-mcp.js";
 import { listenInStudioRange, listenOnPort } from "../net.js";
 import { FEATURES } from "../features/index.js";
@@ -164,6 +165,18 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     const method = req.method ?? "GET";
     const { pathname: path, searchParams: query } = url;
     const { authorization } = req.headers;
+    if (path.startsWith("/mcp/gateway/")) {
+      return service.mcp.gateway.handle(path.slice("/mcp/gateway/".length), req, res, async () => {
+        const data = await readRaw(req, 32 * 1024 * 1024);
+        try { return JSON.parse(data.toString("utf8")); }
+        catch { throw new HostError("bad_request", "invalid JSON"); }
+      });
+    }
+    if (path === callbackPath && method === "GET") {
+      const ok = req.headers.host === new URL(service.mcp.gateway.origin).host && await service.mcp.finishOAuth(query).catch(() => false);
+      res.writeHead(ok ? 200 : 400, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+      return res.end(ok ? "授权已完成，请返回 AMO Studio 查看检测结果。" : "授权未完成或请求已过期，请返回 AMO Studio 重试。");
+    }
     if (path === "/mcp") {
       const caller = tellCaller({ authorization });
       if (caller?.kind !== "session" && caller?.kind !== "local") return write(res, unauthorized());
@@ -230,12 +243,14 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
   if (options.port) await listenOnPort(server, options.port);
   else await listenInStudioRange(server);
   const port = (server.address() as AddressInfo).port;
+  service.mcp.gateway.bind(`http://127.0.0.1:${port}`, options.token);
   return {
     port,
     url: `http://127.0.0.1:${port}`,
     dispatch,
     close: () =>
       new Promise<void>((r) => {
+        service.mcp.gateway.invalidate();
         service.off("event", broadcast);
         for (const ws of sockets) ws.terminate();
         wss.close();

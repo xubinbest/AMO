@@ -79,17 +79,28 @@ export function installNotesLink(o: NotesLinkOptions): void {
     // The portable exe runs the program it is asked for (its launcher); in development Electron runs packages/notes.
     // Studio started by AMO 平台: its 便签 leaves the tray to the platform's menu too (2026-10-29).
     const args = [app.isPackaged ? "--amo-app=notes" : appDir, ...(hidden ? ["--hidden"] : []), ...(process.argv.includes("--amo-tray=platform") ? ["--amo-tray=platform"] : [])];
-    if (o.testMode) {
-      child = spawn(process.execPath, args, { env, stdio: "ignore", windowsHide: true });
+    let failed = false;
+    const watch = (p: ChildProcess) => p.once("error", (err) => {
+      failed = true;
+      o.log(`AMO 便签启动失败：${err.message}`);
+    });
+    if (o.testMode || process.platform !== "win32") {
+      // A separate bundle keeps Finder launches of Studio working after only Notes is left.
+      const exe = app.isPackaged && process.platform === "darwin"
+        ? join(process.resourcesPath, "..", "Helpers", "AMO Notes.app", "Contents", "MacOS", "AMO Notes")
+        : process.execPath;
+      const p = watch(spawn(exe, args, { env, stdio: "ignore", windowsHide: true, detached: !o.testMode }));
+      if (o.testMode) child = p;
+      else p.unref();
     } else {
       // Through `start`, so it is not Studio's child: ending Studio (even its whole process tree) leaves it running.
       const quote = (s: string) => `"${s}"`;
       const cmd = ["start", '""', quote(process.execPath), ...args.map(quote)].join(" ");
       const p = spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${cmd}"`], { env, stdio: "ignore", windowsHide: true, detached: true, windowsVerbatimArguments: true });
-      p.unref();
+      watch(p).unref();
     }
     const deadline = Date.now() + START_WAIT_MS;
-    while (Date.now() < deadline) {
+    while (!failed && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 250));
       const link = await running();
       if (link) return link;
@@ -248,7 +259,7 @@ export function installNotesLink(o: NotesLinkOptions): void {
 
   // Studio opening starts it too (in the tray), and hands the pages over the first time. Not in tests: each would
   // start a program; the ones about it press 便签.
-  if (!o.testMode) void ensure(true).then((link) => link && handOver(link));
+  if (!o.testMode) void ensure(true).then((link) => link && handOver(link)).catch((err) => o.log(`AMO 便签：${String(err)}`));
   // Tests stop the program they started; for the person it keeps running when Studio ends.
   if (o.testMode) app.on("will-quit", () => child?.kill());
 }

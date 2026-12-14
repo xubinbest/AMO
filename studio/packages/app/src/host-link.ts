@@ -1,3 +1,4 @@
+import { connectForHost } from "./mac-mcp.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -156,6 +157,7 @@ export async function connectHost(options: HostLinkOptions): Promise<HostConnect
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
+      ...(process.platform === "darwin" ? { AMO_STUDIO_MCP_APP: "1" } : {}),
       AMO_STUDIO_DATA_DIR: options.dataDir,
       ...(options.uiDir ? { AMO_STUDIO_UI_DIR: options.uiDir } : {}),
       ...(options.port !== undefined ? { AMO_STUDIO_PORT: String(options.port) } : {}),
@@ -182,6 +184,7 @@ export async function connectHost(options: HostLinkOptions): Promise<HostConnect
   child.on("message", (msg) => {
     if (isStartFailed(msg)) refusal.message = msg.message;
     else if (isStartStep(msg)) advance(msg.step);
+    else if (process.platform === "darwin") connectForHost(child, msg);
   });
 
   // Waited for as long as it moves on (R3-11, 2026-12-04). A Host whose event loop is held cannot say its next step: the

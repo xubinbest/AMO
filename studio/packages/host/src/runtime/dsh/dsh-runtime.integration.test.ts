@@ -148,6 +148,36 @@ describe("DSH runtime", () => {
     expect(await dsh.backfillStats(0)).toBe(0);
   });
 
+  it.skipIf(process.platform !== "darwin")("Mac: isolates the desktop account, official key and multiple DSH channels from each other and the shell", async () => {
+    const file = join(root, ".credentials.yaml");
+    writeFileSync(file, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n");
+    const host = await boot({ profiles: undefined, dshEnv: { ...process.env, DSH_HOME: root, DEEPSEEK_BASE_URL: "https://wrong.example", DEEPSEEK_API_KEY: "wrong" } });
+    const relay = (name: string) => call<{ id: string }>(host, "POST", "/api/channels", { kind: "dsh", label: name, baseUrl: `https://${name}.example/anthropic`, key: `key-${name}`, models: [`custom/${name}`] });
+    const a = await relay("one");
+    const b = await relay("two");
+    const s = await start(host, "[[endpoint]]");
+    await idle(host, s.id);
+    expect(replies(await items(host, s.id))[0]).toContain("base=https://api.deepseek.com/anthropic key=sk-test");
+    const chat = async (profileId: string, text = "[[endpoint]]") => {
+      const { session } = await call<{ session: Session }>(host, "POST", "/api/tasks", { title: "test", workspaceId: s.workspaceId, firstSession: { profileId, text } });
+      await idle(host, session.id);
+      return replies(await items(host, session.id))[0];
+    };
+    const auth = await call<DshStatus>(host, "PUT", "/api/dsh", { auth: "account" });
+    expect(auth.account.signedIn).toBe(true);
+    expect(await chat("dsh-deepseek", "[[auth]]")).toBe(`AUTH key=no credentials=${file} model=["deepseek-account","deepseek-flash"]`);
+    for (const [channel, name] of [[a, "one"], [b, "two"]] as const) {
+      const choices = await call<ProfileChoices>(host, "GET", `/api/profiles/${channel.id}/choices`);
+      expect(choices.models.map((m) => m.id)).toEqual([`deepseek-official/custom/${name}`]);
+      expect(choices.models[0]?.efforts).toContain("high");
+      expect(await chat(channel.id)).toBe(`ENDPOINT base=https://${name}.example/anthropic key=key-${name} model=["deepseek-official","custom/${name}"]`);
+    }
+    await expect(call(host, "PATCH", `/api/channels/${a.id}`, { baseUrl: "https://other.example" })).rejects.toThrow(/重新填写 Key/);
+    await call(host, "PATCH", `/api/channels/${a.id}`, { key: "" });
+    await expect(chat(a.id)).rejects.toThrow(/还没有 Key/);
+    expect(await chat(b.id)).toContain("base=https://two.example/anthropic key=key-two");
+  });
+
   it("runs a turn: thought, reply, context use; the process gets its own home, the key and the permission mode", async () => {
     const host = await boot();
     const s = await start(host, "你好 [[context: 4321]]");

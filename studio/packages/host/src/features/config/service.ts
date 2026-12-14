@@ -50,6 +50,7 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
       ...(autoCompactUnset(this.store) ? { autoCompactUnset: true } : {}),
       autoCompactProfiles: readAutoCompactProfiles(this.store),
       claudeLocal: { dir, signedIn: localClaudeSignedIn(dir) },
+      ...(this.options.chatGpt ? { isolatedModelAccounts: true } : {}),
       claudeAccounts: this.f.claudeAccounts.state(),
       modelPrefs: readModelPrefs(this.store),
       quotaDisplay: this.quotaDisplay(),

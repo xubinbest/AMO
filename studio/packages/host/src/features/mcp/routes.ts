@@ -5,10 +5,17 @@ import { HostError } from "../../core/shared.js";
 /** The HTTP routes of this feature (see protocol/src/api.ts for each route's request and response). */
 export function mcpRoutes(service: HostService): Route[] {
   return [
+    route("GET /api/mcp/discover", () => service.mcp.discover()),
+    route("POST /api/mcp/import", ({ body }) => service.mcp.importLocal(obj(body).id)),
+    route("GET /api/mcp/network-targets", () => service.mcp.networkTargets()),
     route("GET /api/mcp", () => service.mcp.state()),
     route("PUT /api/mcp", ({ body }) => service.mcp.setGlobal(obj(body))),
     route("POST /api/mcp/servers", ({ body }) => service.mcp.create(obj(body))),
     route("PATCH /api/mcp/servers/:id", ({ params, body }) => service.mcp.update(params.id!, obj(body))),
+    route("POST /api/mcp/servers/:id/port", ({ params, body }) => service.mcp.port(params.id!, obj(body).origin)),
+    route("POST /api/mcp/servers/:id/check", ({ params }) => service.mcp.check(params.id!)),
+    route("POST /api/mcp/servers/:id/oauth", ({ params }) => service.mcp.beginOAuth(params.id!)),
+    route("DELETE /api/mcp/servers/:id/oauth", ({ params }) => (service.mcp.clearOAuth(params.id!), { ok: true })),
     route("DELETE /api/mcp/servers/:id", ({ params }) => (service.mcp.remove(params.id!), { ok: true })),
     route("GET /api/mcp/projects/:id", ({ params }) => service.mcp.project(params.id!)),
     route("PUT /api/mcp/projects/:id", ({ params, body }) => service.mcp.setProject(params.id!, obj(body))),

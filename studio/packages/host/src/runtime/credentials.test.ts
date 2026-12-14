@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CREDENTIAL_MAX_BYTES, CredentialError, StaticCredentialReader, WindowsCredentialReader, tooLongForCredential, writeFailed } from "./credentials.js";
+import { CREDENTIAL_MAX_BYTES, CredentialError, MacKeychainStore, StaticCredentialReader, WindowsCredentialReader, tooLongForCredential, writeFailed } from "./credentials.js";
 
 describe("credentials", () => {
   it("keeps test secrets in memory", () => {
@@ -15,7 +18,7 @@ describe("credentials", () => {
   it("says, before saving, that a secret is too long and how long it is, in bytes", () => {
     expect(tooLongForCredential("x".repeat(CREDENTIAL_MAX_BYTES))).toBeNull();
     expect(tooLongForCredential(` ${"x".repeat(CREDENTIAL_MAX_BYTES)}\n`)).toBeNull();
-    expect(tooLongForCredential("x".repeat(CREDENTIAL_MAX_BYTES + 1), "令牌")).toBe("令牌太长了，存不进 Windows 凭据管理器：一条最多 2560 字节，你粘进来的有 2561 字节。常见原因是粘进了整段配置或多行，这里只要令牌本身。");
+    expect(tooLongForCredential("x".repeat(CREDENTIAL_MAX_BYTES + 1), "令牌")).toBe(`令牌太长了，${process.platform === "darwin" ? "超过 Studio 的长度限制" : "存不进 Windows 凭据管理器"}：一条最多 2560 字节，你粘进来的有 2561 字节。常见原因是粘进了整段配置或多行，这里只要令牌本身。`);
     // 900 Chinese characters are 2700 bytes.
     expect(tooLongForCredential("中".repeat(900))).toContain("你粘进来的有 2700 字节");
     const store = new StaticCredentialReader({});
@@ -36,6 +39,38 @@ describe("credentials", () => {
     expect(policy.message).toContain("PowerShell 出错");
     expect(policy.detail).not.toContain(secret);
     expect(policy.detail).toContain("（Key 已隐去）");
+  });
+
+  it.runIf(process.platform === "darwin")("talks to the Keychain helper over pipes and never treats denial as a missing entry", () => {
+    const dir = mkdtempSync(join(tmpdir(), "amo-keychain-test-"));
+    try {
+      // Test double only: never access the user's login keychain. Reject extra arguments and
+      // simulate an accidental echo on failure to check it isn't logged.
+      const helper = join(dir, "fake helper");
+      writeFileSync(helper, `#!/bin/sh
+set -eu
+[ "$#" = 2 ] && [ "$2" = 'AgentMonitorOverlay/model-provider/probe' ] || exit 2
+case "$1" in
+  write) /bin/cat > "$0.fixture" ;;
+  read) [ -f "$0.fixture" ] || exit 3; /bin/cat "$0.fixture" ;;
+  remove) /bin/rm -f "$0.fixture" ;;
+esac
+`, { mode: 0o700 });
+      const store = new MacKeychainStore(helper);
+      expect(store.read("probe")).toBeNull();
+      const mock = `mock 中文 'quoted' $(false)`;
+      store.write("probe", ` ${mock} `);
+      expect(new MacKeychainStore(helper).read("probe")).toBe(mock);
+      new MacKeychainStore(helper).remove("probe");
+      expect(store.readStored("probe")).toBeNull();
+      expect(() => store.read("bad/name")).toThrow(CredentialError);
+      writeFileSync(helper, "#!/bin/sh\n/bin/cat >&2\nexit 1\n");
+      expect(() => store.write("probe", mock)).toThrow(expect.objectContaining({ kind: "failed", detail: undefined }));
+      expect(() => store.readStored("probe")).toThrow(/钥匙串/);
+      expect(() => new MacKeychainStore(join(dir, "absent")).write("probe", mock)).toThrow(/钥匙串/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // Uses its own entry (AmoStudioTest/...), never AgentMonitorOverlay/model-provider/*.

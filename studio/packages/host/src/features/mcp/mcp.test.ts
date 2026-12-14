@@ -43,7 +43,7 @@ beforeEach(() => {
   store = new Store(join(root, "studio.db"));
   servers = new FakeServers(PROFILES);
   secrets = {};
-  service = new HostService(store, new CodexRuntime({ store, servers, profiles: PROFILES }), PROFILES, { credentials: new StaticCredentialReader(secrets), localClaudeHome: claudeDir, claudeConfigFile: configFile });
+  service = new HostService(store, new CodexRuntime({ store, servers, profiles: PROFILES }), PROFILES, { credentials: new StaticCredentialReader(secrets), extensions: { userHome: root, dataDir: join(root, "studio") }, localClaudeHome: claudeDir, claudeConfigFile: configFile });
 });
 
 afterEach(async () => {
@@ -53,6 +53,43 @@ afterEach(async () => {
 });
 
 const names = (entries: Array<{ name: string; on: boolean }>) => Object.fromEntries(entries.map((e) => [e.name, e.on]));
+
+describe("terminal config discovery", () => {
+  it("shows both sources without secrets, imports only on request and uses Studio's credential store", () => {
+    mkdirSync(join(root, ".codex"));
+    writeFileSync(join(root, ".claude.json"), JSON.stringify({ mcpServers: { design: { command: "node", args: ["local.js"], env: { KEY: "secret-a" } } } }));
+    writeFileSync(join(root, ".codex/config.toml"), '[mcp_servers."design"]\nurl="https://example.org/mcp"\n[mcp_servers.design.http_headers]\nAuthorization="secret-b"\n[mcp_servers.node_repl]\ncommand="/app/cua_node/bin/node_repl"');
+    service.mcp.setGlobal({ loadLocal: false });
+    const preview = service.mcp.discover();
+    expect(preview.servers.map((r) => r.name)).toEqual(["design", "design", "node_repl"]);
+    expect(JSON.stringify(preview)).not.toMatch(/secret-|local\.js/);
+    expect(service.mcp.state().entries).toEqual([]);
+    expect(service.mcp.codexServers()).toEqual({});
+    expect(() => service.mcp.importLocal(preview.servers[2]!.id)).toThrow("无法导入");
+    service.mcp.setGlobal({ choices: { design: true } });
+    const item = service.mcp.importLocal(preview.servers[1]!.id);
+    expect(service.mcp.codexServers()).toEqual({});
+    expect(item.on).toBe(false);
+    expect(item.spec.headers).toEqual({ Authorization: MCP_SECRET_MASK });
+    expect(store.getKv("mcp:servers")?.value).not.toContain("secret-b");
+    expect(() => service.mcp.importLocal(preview.servers[0]!.id)).toThrow("已经有");
+    service.mcp.update(item.id, { on: true });
+    expect(service.mcp.codexServers().design?.headers).toEqual({ Authorization: "secret-b" });
+  });
+
+  it("rejects stale imports, credentials in URLs and unsupported configuration without echoing malformed input", () => {
+    mkdirSync(join(root, ".codex"));
+    writeFileSync(join(root, ".codex/config.toml"), '[mcp_servers.a]\nurl="secret');
+    const file = join(root, ".claude.json");
+    writeFileSync(file, JSON.stringify({ mcpServers: { old: { command: "something" }, web: { url: "https://example.org/?token=secret" } } }));
+    const preview = service.mcp.discover();
+    expect(preview.warnings).toHaveLength(1);
+    expect(preview.servers[1]?.blocked).toBeTruthy();
+    expect(JSON.stringify(preview)).not.toContain("secret");
+    writeFileSync(file, JSON.stringify({ mcpServers: { old: { command: "changed" } } }));
+    expect(() => service.mcp.importLocal(preview.servers[0]!.id)).toThrow("变化");
+  });
+});
 
 describe("the person's Claude Code config", () => {
   it("reads user, local and project servers, with Claude Code's approvals", () => {
@@ -121,7 +158,13 @@ describe("MCP 设置", () => {
       write = vi.spyOn(StaticCredentialReader.prototype, "write").mockImplementation(() => {
         throw new CredentialError("unavailable", "the Credential Manager is only available on Windows");
       });
-      const elsewhere = service.mcp.create({ name: "img3", spec: { command: "npx", env: { IMG_KEY: "sk-3" } } });
+      const add = () => service.mcp.create({ name: "img3", spec: { command: "npx", env: { IMG_KEY: "sk-3" } } });
+      if (process.platform === "darwin") {
+        expect(add).toThrow(expect.objectContaining({ code: "internal" }));
+        expect(store.getKv("mcp:servers")?.value).not.toContain("sk-3");
+        return;
+      }
+      const elsewhere = add();
       expect(store.getKv("mcp:servers")?.value).toContain("sk-3");
       expect(elsewhere.spec.env).toEqual({ IMG_KEY: MCP_SECRET_MASK });
     } finally {
@@ -150,7 +193,7 @@ describe("MCP 设置", () => {
       // a: refused; b: too long. Both stay, and say why.
       expect(store.getKv("mcp:servers")?.value).toContain("sk-plain-a");
       const [a, b] = service.mcp.state().servers;
-      expect(a!.plainSecrets).toEqual({ message: "这个 MCP 的密钥还以明文存在 Studio 的数据目录里，挪进 Windows 凭据管理器没成功：Windows 凭据管理器没存进去（错误码 8）。可以再试一次；还不行，把「详情」里的原文发给我们。删掉这个 MCP 就不留明文了。", detail: "CredWrite failed: 8" });
+      expect(a!.plainSecrets).toEqual({ message: `这个 MCP 的密钥还以明文存在 Studio 的数据目录里，挪进 ${process.platform === "darwin" ? "macOS 钥匙串" : "Windows 凭据管理器"}没成功：Windows 凭据管理器没存进去（错误码 8）。可以再试一次；还不行，把「详情」里的原文发给我们。删掉这个 MCP 就不留明文了。`, detail: "CredWrite failed: 8" });
       expect(b!.plainSecrets?.message).toMatch(/连同名字有 26\d\d 字节，超过了 Windows 凭据管理器一条最多 2560 字节。删掉这个 MCP 就不留明文了。$/);
       expect(a!.spec.env).toEqual({ KEY: MCP_SECRET_MASK });
       expect(lines.at(-1)).toBe("MCP：明文存着的密钥挪进凭据管理器（Host 启动）：2 个，挪好 0 个；mcp-a 没挪成（refused，错误码 8）；mcp-b 没挪成（too_long）");

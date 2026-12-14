@@ -58,6 +58,11 @@ export async function fetchClaudeUsage(baseUrl: string, token: string, timeoutMs
   if (res.status === 403) throw new ClaudeUsageError("这个登录没有读取用量的权限");
   if (!res.ok) throw new ClaudeUsageError(`读不到 Claude 的用量（HTTP ${res.status}）`);
   const body = (await res.json()) as Record<string, unknown>;
+  return quotaWindows(body, extra);
+}
+
+// The SDK's /usage answer and the direct response both use 0–100 percentages, unlike session events.
+export function quotaWindows(body: Record<string, unknown>, extra?: ClaudeUsageExtra): UsageWindow[] {
   const windows: UsageWindow[] = [];
   const percent = (v: unknown) => (typeof v === "number" ? Math.max(0, Math.min(100, Math.round(v))) : null);
   const when = (v: unknown) => (typeof v === "string" && v ? new Date(v).toISOString() : null);

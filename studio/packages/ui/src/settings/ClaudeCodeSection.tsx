@@ -1,3 +1,4 @@
+import { isMac } from "../lib/platform.js";
 import { useEffect, useState } from "react";
 import type { ClaudeCodeStatus } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
@@ -61,7 +62,7 @@ export function ClaudeCodeSection({ link }: { link: HostLink }) {
       )}
       {!status.path && (
         <span className="settings-hint">
-          安装：在 PowerShell 里运行 <code>irm https://claude.ai/install.ps1 | iex</code>（或 <code>npm i -g @anthropic-ai/claude-code</code>），装好后点「重新检测」，不用重启 Studio。
+          安装：{isMac ? <>在终端里运行 <code>npm i -g @anthropic-ai/claude-code</code></> : <>在 PowerShell 里运行 <code>irm https://claude.ai/install.ps1 | iex</code>（或 <code>npm i -g @anthropic-ai/claude-code</code>）</>}，装好后点「重新检测」，不用重启 Studio。
         </span>
       )}
       {status.outdated && (

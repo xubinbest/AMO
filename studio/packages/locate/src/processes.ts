@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 
@@ -65,9 +65,28 @@ export interface ProcessDetail extends ProcessInfo {
   commandLine: string | null;
 }
 
+/** Ask only about the recorded pid. A failed or ambiguous query must not permit killing a process. */
+function macProcess(pid: number, timeout: number): Promise<ProcessDetail | null | undefined> {
+  return new Promise((done) => {
+    const options = { env: { LC_ALL: "C" }, timeout, encoding: "utf8" as const };
+    execFile("/bin/ps", ["-ww", "-p", String(pid), "-o", "lstart=,comm="], options, (err, text) => {
+      if (err) return done(pidAlive(pid) ? undefined : null);
+      const row = /^(.*?\d{2}:\d{2}:\d{2} \d{4})\s+(\/[^\n]+)$/.exec(text.trim());
+      if (!row || !Date.parse(row[1]!)) return done(undefined);
+      const path = row[2]!;
+      execFile("/bin/ps", ["-ww", "-p", String(pid), "-o", "args="], options, (err, args) => {
+        if (err || !args.trim()) return done(undefined);
+        done({ pid, path, name: basename(path), started: Date.parse(row[1]!), commandLine: args.trim() });
+      });
+    });
+  });
+}
+
 /** What has this pid now: null when nothing does, undefined when Windows could not be asked. */
 export async function processDetail(pid: number, timeoutMs = 15_000): Promise<ProcessDetail | null | undefined> {
-  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0) return undefined;
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  if (process.platform === "darwin") return macProcess(pid, timeoutMs);
+  if (process.platform !== "win32") return undefined;
   // `asked` tells "no such process" from an answer that did not come (WMI broken: -ErrorAction Stop ends before it).
   const out = await ask(`try { Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop | ForEach-Object { "${LINE}"; "cmd|$($_.CommandLine -replace '\\s+', ' ')" }; "asked" } catch { }`, timeoutMs);
   if (!out || !/^asked\s*$/m.test(out)) return undefined;

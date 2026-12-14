@@ -9,6 +9,7 @@ import { saveAccount, type Protector } from "@amo-studio/account";
 import { RelayStore, startRelayServer, type DeviceEvent, type RelayServer } from "@amo-studio/relay";
 import { removeTempDir } from "@amo-studio/testkit";
 import { CodexRuntime } from "../../runtime/codex/codex-runtime.js";
+import { StaticCredentialReader } from "../../runtime/credentials.js";
 import { FakeServers } from "../../runtime/codex/fake-servers.test-support.js";
 import { HostService } from "../../service.js";
 import { Store } from "../../store/store.js";
@@ -71,7 +72,7 @@ async function host(name: string, server: string, account: string, key: string, 
   await saveAccount({ server, name: account, key }, { env, protector: fake });
   const store = new Store(join(tempDir(`${name}-data`), "studio.db"));
   const servers = new FakeServers(PROFILES);
-  const service = new HostService(store, new CodexRuntime({ store, servers, profiles: PROFILES }), profiles);
+  const service = new HostService(store, new CodexRuntime({ store, servers, profiles: PROFILES }), profiles, { credentials: new StaticCredentialReader({}) });
   const options = { env, protector: fake, watchMs: 30, backoff: new Backoff({ baseMs: 30, maxMs: 120 }), pingTimeoutMs: 2000 };
   service.remote.start(options);
   // Off until turned on (2026-10-30).

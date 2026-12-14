@@ -81,6 +81,17 @@ export interface McpServerStatusSeen {
   at: Timestamp;
 }
 
+export type McpClientKind = "codex" | "claude" | "agy" | "dsh" | "probe";
+export interface McpCheck {
+  at: Timestamp;
+  status: "connected" | "needs-auth" | "failed";
+  detail: string;
+}
+export interface McpGatewayState {
+  checks: Partial<Record<McpClientKind, McpCheck>>;
+  oauth?: boolean;
+}
+
 /** One server as a level (global, a project, a session) sees it. */
 export interface McpEntry {
   name: string;
@@ -99,6 +110,21 @@ export interface McpEntry {
   /** Why it is off by default, or other things worth knowing (e.g. not approved in Claude Code yet). */
   note?: string;
   status?: McpServerStatusSeen;
+  gateway?: McpGatewayState;
+  clientAuth?: boolean;
+}
+
+/** Read-only preview of terminal configuration. No args, URLs with paths, headers or env values cross this boundary. */
+export interface McpDiscovery {
+  servers: Array<{
+    id: string;
+    name: string;
+    source: "Claude Code" | "Codex";
+    summary: string;
+    disabled: boolean;
+    blocked?: string;
+  }>;
+  warnings: string[];
 }
 
 /** 设置 → MCP. */
@@ -193,10 +219,17 @@ export function mcpSummary(spec: McpServerSpec): string {
 
 /** MCP 设置 (2026-11-04, plans/done/mcp.md). */
 export interface McpRoutes {
+  "GET /api/mcp/discover": { req: void; res: McpDiscovery };
+  "POST /api/mcp/import": { req: { id: string }; res: StudioMcpServer };
+  "GET /api/mcp/network-targets": { req: void; res: import("./mac-access.js").MacAccessTarget[] };
   "GET /api/mcp": { req: void; res: McpState };
   "PUT /api/mcp": { req: { loadLocal?: boolean; choices?: McpChoices }; res: McpState };
   "POST /api/mcp/servers": { req: NewStudioMcpServer; res: StudioMcpServer };
   "PATCH /api/mcp/servers/:id": { req: StudioMcpServerPatch; res: StudioMcpServer };
+  "POST /api/mcp/servers/:id/port": { req: { origin: string }; res: import("./mac-access.js").MacAccessResult };
+  "POST /api/mcp/servers/:id/check": { req: void; res: McpCheck };
+  "POST /api/mcp/servers/:id/oauth": { req: void; res: { url: string } };
+  "DELETE /api/mcp/servers/:id/oauth": { req: void; res: { ok: true } };
   "DELETE /api/mcp/servers/:id": { req: void; res: { ok: true } };
   "GET /api/mcp/projects/:id": { req: void; res: McpProjectState };
   "PUT /api/mcp/projects/:id": { req: { choices: McpChoices }; res: McpProjectState };

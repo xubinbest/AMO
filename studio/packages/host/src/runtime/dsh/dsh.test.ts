@@ -13,6 +13,24 @@ import { DSH_AUTH_KEY, DSH_DESKTOP_PATH_KEY, DSH_PATH_KEY, DSH_SOURCE_KEY, accou
 import { turnEndOf } from "./subagents.js";
 import { describeDshTool } from "./transcript.js";
 
+function makeDesktop(parent: string) {
+  if (process.platform === "darwin") {
+    const app = join(parent, "DeepSeek Harness.app");
+    const bin = join(app, "Contents", "Resources", "runtime", "cli", "bin");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(app, "Contents", "MacOS"));
+    writeFileSync(join(app, "Contents", "MacOS", "DeepSeek Harness"), "", { mode: 0o755 });
+    writeFileSync(join(app, "Contents", "Resources", "app.asar"), "");
+    writeFileSync(join(bin, "dsh"), '#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = --version ] && echo 0.2.2-rc.5\n', { mode: 0o755 });
+    return app;
+  }
+  const app = join(parent, "DeepSeek Harness");
+  mkdirSync(join(app, "resources"), { recursive: true });
+  writeFileSync(join(app, "DeepSeek Harness.exe"), "");
+  writeFileSync(join(app, "resources", "app.asar"), "");
+  return app;
+}
+
 const RETRY = ["    retryPolicy:", "      mode: normal", "      retryableCodes: [EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, STREAM_CLOSED]"];
 
 const CONFIG = [
@@ -152,10 +170,7 @@ describe("DSH clone setting", () => {
 
     // The desktop app's folder (2026-11-02): only one that has the app; null goes back to looking for it.
     await expect(call("PUT", "/api/dsh", { desktopPath: root })).rejects.toThrow(/里没有 DeepSeek Harness 桌面版/);
-    const app = join(root, "elsewhere", "DeepSeek Harness");
-    mkdirSync(join(app, "resources"), { recursive: true });
-    writeFileSync(join(app, "DeepSeek Harness.exe"), "");
-    writeFileSync(join(app, "resources", "app.asar"), "");
+    const app = makeDesktop(join(root, "elsewhere"));
     expect(await call<DshStatus>("PUT", "/api/dsh", { desktopPath: app })).toMatchObject({ desktopChosen: app, desktop: { path: app, from: "chosen" } });
     expect(await call<DshStatus>("PUT", "/api/dsh", { desktopPath: null })).toMatchObject({ desktopChosen: null });
     // 2026-12-04 (自动打包 0.9.112 停在单测): it starts a Host and each PUT of a clone runs `git log` in it (0.3 s
@@ -173,18 +188,16 @@ describe("DSH source (2026-10-26)", () => {
   const kv = (values: Record<string, string>): KvStore => ({ getKv: (k) => (k in values ? { value: values[k]! } : undefined), setKv: () => undefined });
 
   it("runs the desktop app when it is installed, the clone when it is chosen or there is no desktop app", () => {
-    // A stand-in desktop app: its exe and app.asar (the exe cannot tell its version, so that stays unknown).
-    const desktop = join(root, "DeepSeek Harness");
-    mkdirSync(join(desktop, "resources"), { recursive: true });
-    writeFileSync(join(desktop, "DeepSeek Harness.exe"), "");
-    writeFileSync(join(desktop, "resources", "app.asar"), "");
+    const desktop = makeDesktop(root);
     const clone = join(root, "deepseek-harness");
     mkdirSync(join(clone, "apps", "cli", "lib"), { recursive: true });
     writeFileSync(join(clone, "apps", "cli", "package.json"), JSON.stringify({ version: "0.2.1-rc.2" }));
     writeFileSync(join(clone, "apps", "cli", "lib", "bin.js"), "");
     const env = { AMO_STUDIO_DSH_DESKTOP: desktop, AMO_STUDIO_NODE: process.execPath };
 
-    expect(resolveDsh(kv({ [DSH_PATH_KEY]: clone }), env)).toMatchObject({
+    expect(resolveDsh(kv({ [DSH_PATH_KEY]: clone }), env)).toMatchObject(process.platform === "darwin" ? {
+      kind: "desktop", command: join(desktop, "Contents", "Resources", "runtime", "cli", "bin", "dsh"), args: [], env: {}, version: "0.2.2-rc.5",
+    } : {
       kind: "desktop",
       command: join(desktop, "DeepSeek Harness.exe"),
       args: ["--expose-internals", join(desktop, "resources", "app.asar", "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js")],
@@ -197,15 +210,12 @@ describe("DSH source (2026-10-26)", () => {
   });
 
   it("the desktop app in a folder chosen in 设置 (2026-11-02), else the usual one or the registry's", () => {
-    const chosen = join(root, "D", "DeepSeek Harness");
-    mkdirSync(join(chosen, "resources"), { recursive: true });
-    writeFileSync(join(chosen, "DeepSeek Harness.exe"), "");
-    writeFileSync(join(chosen, "resources", "app.asar"), "");
-    const env = { LOCALAPPDATA: join(root, "local"), AMO_STUDIO_DSH_REGISTRY: "0", AMO_STUDIO_NODE: process.execPath };
-    expect(resolveDsh(kv({ [DSH_DESKTOP_PATH_KEY]: chosen }), env)).toMatchObject({ kind: "desktop", command: join(chosen, "DeepSeek Harness.exe") });
+    const chosen = makeDesktop(join(root, "D"));
+    const env = { LOCALAPPDATA: join(root, "local"), AMO_STUDIO_DSH_REGISTRY: "0", AMO_STUDIO_NODE: process.execPath, ...(process.platform === "darwin" ? { AMO_STUDIO_DSH_DESKTOP: "" } : {}) };
+    expect(resolveDsh(kv({ [DSH_DESKTOP_PATH_KEY]: chosen }), env)).toMatchObject({ kind: "desktop", command: process.platform === "darwin" ? join(chosen, "Contents", "Resources", "runtime", "cli", "bin", "dsh") : join(chosen, "DeepSeek Harness.exe") });
     expect(dshStatus(kv({ [DSH_DESKTOP_PATH_KEY]: chosen }), env)).toMatchObject({ desktop: { path: chosen, from: "chosen" }, desktopChosen: chosen });
     expect(resolveDsh(kv({}), env)).toEqual({ error: expect.stringMatching(/没找到/) });
-    expect(locateDshDesktop(env, null, () => [join(root, "nowhere"), chosen])).toMatchObject({ dir: chosen, from: "registry" });
+    if (process.platform !== "darwin") expect(locateDshDesktop(env, null, () => [join(root, "nowhere"), chosen])).toMatchObject({ dir: chosen, from: "registry" });
     // AMO_STUDIO_DSH_DESKTOP set ("" = nowhere): no usual folder, no registry — but the chosen folder still counts.
     expect(locateDshDesktop({ ...env, AMO_STUDIO_DSH_DESKTOP: "" }, null, () => [chosen])).toBeNull();
     expect(locateDshDesktop({ ...env, AMO_STUDIO_DSH_DESKTOP: "" }, chosen, () => [])).toMatchObject({ dir: chosen, from: "chosen" });

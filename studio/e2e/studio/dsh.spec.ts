@@ -176,11 +176,19 @@ test("设置 → 模型: the DSH clone's place, its version and 「检查」 (st
   expect(choices.models.map((m) => m.id)).toEqual(["deepseek-official/deepseek-v4-flash", "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-pro"]);
 
   // The desktop app installed in another folder (2026-11-02): chosen here, then back to looking for it.
-  const app = studio.workspace("D-Apps-DeepSeek Harness");
-  mkdirSync(join(app, "resources"), { recursive: true });
-  writeFileSync(join(app, "DeepSeek Harness.exe"), "");
+  const mac = process.platform === "darwin";
+  const app = studio.workspace(mac ? "DeepSeek Harness.app" : "D-Apps-DeepSeek Harness");
+  const resources = mac ? join(app, "Contents", "Resources") : join(app, "resources");
+  mkdirSync(resources, { recursive: true });
+  if (mac) {
+    const bin = join(resources, "runtime", "cli", "bin");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(app, "Contents", "MacOS"));
+    writeFileSync(join(app, "Contents", "MacOS", "DeepSeek Harness"), "", { mode: 0o755 });
+    writeFileSync(join(bin, "dsh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  } else writeFileSync(join(app, "DeepSeek Harness.exe"), "");
   // A real (empty) archive: the Host runs on Electron, whose fs takes a broken .asar for missing.
-  writeFileSync(join(app, "resources", "app.asar"), emptyAsar());
+  writeFileSync(join(resources, "app.asar"), emptyAsar());
   await section.getByTestId("dsh-desktop-path").fill(join(studio.workspace("nowhere")));
   await section.getByTestId("dsh-desktop-save").click();
   await expect(dialog.getByText(/里没有 DeepSeek Harness 桌面版/)).toBeVisible();

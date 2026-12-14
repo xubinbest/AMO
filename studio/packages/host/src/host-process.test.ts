@@ -68,7 +68,7 @@ describe("Host process", () => {
 
   // R4-11 (2026-12-08): a crashed Host's pid given to another program kept every later start out (「already running」). This
   // test's own process stands in for that program: no Host command, started before or after the lock was written.
-  it.skipIf(process.platform !== "win32")("takes over a lock whose pid is another program's by now; in doubt it does not", async () => {
+  it.skipIf(process.platform !== "win32" && process.platform !== "darwin")("takes over a lock whose pid is another program's by now; in doubt it does not", async () => {
     const { lock, db } = hostPaths(dataDir);
     mkdirSync(dataDir, { recursive: true });
     const stale = (at: number) => {

@@ -37,7 +37,7 @@ export function claudeCommands(list: readonly SdkSlashCommand[], skills: Readonl
       name,
       description,
       ...(c.argumentHint?.trim() ? { argumentHint: c.argumentHint.trim() } : {}),
-      group: skills.has(name) ? "skill" : c.builtin ? "runtime" : "custom",
+      group: skills.has(name) || name.startsWith("amo-studio:") ? "skill" : c.builtin ? "runtime" : "custom",
       ...(c.aliases?.length ? { aliases: c.aliases.filter((a) => !HIDDEN_COMMANDS.has(a)) } : {}),
     });
   }

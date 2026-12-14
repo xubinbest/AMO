@@ -1,3 +1,4 @@
+import { terminalProgram } from "../../terminal/launcher.js";
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,9 +54,9 @@ export class MaintenanceFeature extends Feature {
     if (!launcher) throw new HostError("bad_request", "no terminal launcher configured");
     const exe = cli === "codex" ? codexExe() : claudeExe();
     if (!exe) throw new HostError("bad_request", NOT_FOUND[cli]);
-    const command = `& '${exe.replace(/'/g, "''")}'`;
+    const { command, argv } = terminalProgram(exe);
     const env = Object.fromEntries(Object.entries(process.env).filter(([k, v]) => v !== undefined && !NOT_PASSED_ON.test(k))) as Record<string, string>;
-    launcher.launch({ command, cwd, env, envMode: "replace", title: `AMO Studio 维护 · ${CLI_NAME[cli]}` });
+    launcher.launch({ command, argv, cwd, env, envMode: "replace", title: `AMO Studio 维护 · ${CLI_NAME[cli]}` });
     return { cli, command, cwd };
   }
 

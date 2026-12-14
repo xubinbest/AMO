@@ -26,7 +26,7 @@ let root: string;
 let dataDir: string;
 const running: RunningHost[] = [];
 
-async function boot(extra: { env?: NodeJS.ProcessEnv; agyVersion?: string } = {}): Promise<RunningHost> {
+async function boot(extra: { env?: NodeJS.ProcessEnv; agyVersion?: string; platform?: NodeJS.Platform } = {}): Promise<RunningHost> {
   const servers = new FakeServers(PROFILES.filter((p) => p.runtime === "codex"));
   const host = await startHost({
     dataDir,
@@ -34,7 +34,7 @@ async function boot(extra: { env?: NodeJS.ProcessEnv; agyVersion?: string } = {}
     profiles: PROFILES,
     servers: Object.assign(servers, { stopAll: () => servers.close() }),
     credentials: new StaticCredentialReader({}),
-    agyAgent: { ...fakeAgyAgent(), ...(extra.agyVersion ? { version: extra.agyVersion } : {}) },
+    agyAgent: { ...fakeAgyAgent(), platform: extra.platform ?? "win32", ...(extra.agyVersion ? { version: extra.agyVersion } : {}) },
     // Gemini 多账号: the default account's .gemini and the added accounts' folders are the test's own, never the person's.
     agyGeminiDir: join(root, "agy-home"),
     agyAccountsDir: join(root, "agy-accounts"),
@@ -85,14 +85,133 @@ async function send(host: RunningHost, id: string, text: string): Promise<void> 
 }
 
 beforeEach(() => {
+  vi.stubEnv("AMO_STUDIO_TEST", "1"); // signIn:false must not race an automatic login in the Windows fixtures.
   root = mkdtempSync(join(tmpdir(), "amo-studio-test-agy-"));
   dataDir = join(root, "data");
   mkdirSync(join(root, "ws"));
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const h of running.splice(0)) await h.shutdown();
   removeTempDir(root);
+});
+
+describe("macOS Antigravity via the official CLI protocol", () => {
+  const statusOf = (host: RunningHost) => call<AgyStatus>(host, "GET", "/api/agy");
+  const file = (leaf: string) => join(root, "agy-home", `fake-agy-${leaf}`);
+  const choices = (host: RunningHost) => call<ProfileChoices>(host, "GET", `/api/profiles/${AGY_PROFILE_ID}/choices`);
+
+  it("only authenticates on request, shares the CLI default, and refreshes usage --json once signed in", async () => {
+    const host = await boot({ platform: "darwin", env: { FAKE_AGY_NEEDS_LOGIN: "1" } });
+    const first = await statusOf(host);
+    expect(first.officialCli).toEqual({ source: "automatic", path: null });
+    expect(first.accounts).toHaveLength(1);
+    expect((await choices(host)).models).toEqual([]);
+    await call(host, "GET", "/api/usage?refresh=1");
+    expect((await statusOf(host)).check).toBeNull();
+    expect(existsSync(file("usage-runs"))).toBe(false);
+    expect((await call<AgyStatus>(host, "POST", "/api/agy/check")).check).toMatchObject({ ok: false, needsLogin: true });
+    expect(existsSync(file("authenticate-runs"))).toBe(false);
+    await expect(call(host, "POST", "/api/agy/accounts", { label: "alt" })).rejects.toThrow(/仅使用/);
+    await expect(call(host, "POST", `/api/agy/accounts/${first.current}/logout`)).rejects.toThrow(/agy logout/);
+    await call(host, "POST", "/api/agy/login");
+    const ready = await until(() => statusOf(host), (s) => !s.accounts[0]?.login && !!s.check?.ok);
+    expect(ready.accounts[0]).toMatchObject({ signIn: { state: "signed-in" }, email: null });
+    expect(ready.offered).toHaveLength(3);
+    expect(readFileSync(file("signed-in"), "utf8")).toBe("oauth-personal");
+    await call(host, "GET", "/api/usage?refresh=1");
+    expect(readFileSync(file("usage-runs"), "utf8")).toBe("run usage\n");
+    const saved = JSON.parse(host.service.store.getKv("agy:usage")!.value) as { at: string; rows: unknown[] };
+    host.service.store.setKv("agy:usage", JSON.stringify({ ...saved, at: new Date(Date.now() - 120_000).toISOString() }));
+    await call(host, "GET", "/api/usage");
+    expect(readFileSync(file("usage-runs"), "utf8")).toBe("run usage\n");
+    await call(host, "GET", "/api/usage?refresh=1");
+    expect(readFileSync(file("usage-runs"), "utf8")).toBe("run usage\nrun usage\n");
+    for (const leaf of ["logs", "no-browser"]) expect(existsSync(join(dataDir, "agy", leaf))).toBe(false);
+    expect(existsSync(join(root, "agy-accounts"))).toBe(false);
+    await call(host, "PUT", "/api/agy", { cliPath: null });
+    expect((await statusOf(host)).offered).toEqual([]);
+  });
+
+  it("never falls back to an API key or the legacy print prompt", async () => {
+    const host = await boot({ platform: "darwin", agyVersion: "1.5.16", env: { FAKE_AGY_NO_GOOGLE_LOGIN: "1" } });
+    await call(host, "POST", "/api/agy/login");
+    const failed = await until(() => statusOf(host), (s) => s.accounts[0]?.login?.state === "failed");
+    expect(failed.accounts[0]?.login?.message).toContain("agy login");
+    expect(existsSync(file("authenticate-runs"))).toBe(false);
+    expect((await call<AgyStatus>(host, "POST", "/api/agy/check")).check?.ok).toBe(true);
+    expect(existsSync(file("usage-runs"))).toBe(false);
+  });
+
+  it("uses only offered models and levels, and refuses to send after a CLI rejection", async () => {
+    const host = await boot({ platform: "darwin", env: { FAKE_AGY_REFUSE_VALUE: "medium" } });
+    const s = await start(host, "[[env]]", { model: "gemini-3.8-flash", effort: "low" });
+    await idle(host, s.id);
+    expect(await lastReply(host, s.id, 1)).toContain("thought=low update=true leaked=none");
+    expect((await choices(host)).models).toMatchObject([{ id: "gemini-3.8-flash", efforts: ["low", "medium", "high"] }]);
+    const patch = (body: object) => call(host, "PATCH", `/api/sessions/${s.id}/options`, body);
+    await expect(call(host, "PUT", "/api/agy", { extraModels: ["made-up"] })).rejects.toThrow(/官方 CLI/);
+    await expect(patch({ model: "gemini-made-up" })).rejects.toThrow(/未启用/);
+    await expect(patch({ model: "claude-sonnet-4-6" })).rejects.toThrow(/未启用/);
+    await expect(patch({ effort: "medium" })).rejects.toThrow(/ACP/);
+    await send(host, s.id, "[[env]]");
+    await idle(host, s.id);
+    expect(await lastReply(host, s.id, 2)).toContain("thought=low");
+    await call(host, "PUT", "/api/agy", { extraModels: ["claude-sonnet-4-6"] });
+    await patch({ model: "claude-sonnet-4-6" });
+    await send(host, s.id, "[[env]]");
+    await idle(host, s.id);
+    expect(await lastReply(host, s.id, 3)).toContain("model=claude-sonnet-4-6");
+    expect((await choices(host)).models.find((m) => m.id === "gemini-3.8-flash")?.efforts).toEqual(["low", "medium", "high"]);
+    await call(host, "PUT", "/api/agy", { extraModels: [] });
+    await send(host, s.id, "不能发");
+    const list = await items(host, s.id);
+    expect(list.some((i) => i.type === "user" && i.text === "不能发" && i.delivery === "unsent")).toBe(true);
+    expect(replies(list)).toHaveLength(3);
+  });
+
+  it("checks thinking levels against the live model and stops if ACP withdraws the selected model", async () => {
+    const host = await boot({ platform: "darwin" });
+    const s = await start(host, "开始");
+    await idle(host, s.id);
+    expect(s.options.model).toBe("gemini-3.8-flash");
+    await expect(call(host, "PATCH", `/api/sessions/${s.id}/options`, { effort: "invented" })).rejects.toThrow(/思考强度/);
+    await send(host, s.id, "[[config-update]]");
+    await idle(host, s.id);
+    expect((await choices(host)).models).toEqual([]);
+    await send(host, s.id, "不能自动换模型");
+    const list = await items(host, s.id);
+    expect(list.some((i) => i.type === "user" && i.text === "不能自动换模型" && i.delivery === "unsent")).toBe(true);
+    expect(replies(list)).toHaveLength(2);
+  });
+
+  it("merges streamed chunks, resumes via ACP, passes MCP, reports diffs and stops queued work on quota", async () => {
+    let host = await boot({ platform: "darwin" });
+    const s = await start(host, "[[stream]]");
+    await idle(host, s.id);
+    expect(replies(await items(host, s.id))).toEqual(["第一段和第二段"]);
+    await host.shutdown();
+    running.splice(running.indexOf(host), 1);
+    host = await boot({ platform: "darwin" });
+    await send(host, s.id, "[[mcp-list]]");
+    await idle(host, s.id);
+    expect(await lastReply(host, s.id, 2)).toBe("mcp=amo:http");
+    await send(host, s.id, `[[edit: ${join(root, "ws", "中文 文件.md")}]]`);
+    await idle(host, s.id);
+    expect((await items(host, s.id)).find((i) => i.type === "tool")).toMatchObject({ kind: "edit", status: "completed", files: [{ path: "中文 文件.md" }] });
+    const ask = vi.spyOn(host.service.permissions, "check");
+    await send(host, s.id, "[[ask: ls -la]] [[then-quota]]");
+    const l = await until(() => items(host, s.id), (xs) => xs.some((i) => i.type === "approval"));
+    const card = l.find((i) => i.type === "approval")!;
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ shell: "bash", text: "ls -la" }));
+    await expect(call(host, "PUT", "/api/agy", { cliPath: null })).rejects.toThrow(/会话结束/);
+    await send(host, s.id, "排队");
+    await call(host, "POST", `/api/approvals/${card.approvalId}`, { sessionId: s.id, decision: "accept" });
+    await idle(host, s.id);
+    expect((await state(host)).sessions.find((x) => x.id === s.id)?.wake).toBeFalsy();
+    expect((await items(host, s.id)).some((i) => i.type === "user" && i.text === "排队" && i.delivery === "unsent")).toBe(true);
+  });
 });
 
 describe("agy runtime", () => {
@@ -440,7 +559,7 @@ describe("agy runtime", () => {
     const host = await boot();
     const s = await start(host, "你好");
     await idle(host, s.id);
-    await expect(call(host, "POST", `/api/sessions/${s.id}/fork`, {})).rejects.toThrow(/Gemini 会话不能分支/);
+    await expect(call(host, "POST", `/api/sessions/${s.id}/fork`, {})).rejects.toThrow(/Antigravity 会话不能分支/);
   });
 
   it("「检查」 says when agy needs a sign-in, and 「登录」 signs it in", async () => {

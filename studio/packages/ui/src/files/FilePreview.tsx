@@ -1,3 +1,4 @@
+import { revealLabel } from "../lib/platform.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { PREVIEW_IMAGE_TYPES, type FileDiff, type TextFile } from "@amo-studio/protocol";
 import { copyText, HostApiError, type HostLink } from "../host/client.js";
@@ -228,7 +229,7 @@ export function FilePreview({ link, file, line, endLine, column, diff, sessionId
           </button>
         )}
         <button type="button" className="btn-ghost small" onClick={() => revealInExplorer(link, file).catch(fail)}>
-          在资源管理器中显示
+          {revealLabel}
         </button>
         <button
           type="button"

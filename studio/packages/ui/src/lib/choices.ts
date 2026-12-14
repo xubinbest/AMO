@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ModelOption, ProfileChoices, SessionOptions } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { onHostEvent } from "../host/events.js";
-import { readStoredJson, writeStoredJson } from "./stored.js";
+import { readStoredJson, writeStored, writeStoredJson } from "./stored.js";
 
 // Models, reasoning efforts and permissions a profile offers (asked from its CLI by the Host), shared by the new-task
 // page, the new-session form, the composer and the presets in 设置.
@@ -21,7 +21,10 @@ const dropChoices = () => {
   window.dispatchEvent(new Event(CHANGED));
 };
 onHostEvent((e) => {
-  if (e.type === "profiles.updated") return dropChoices();
+  if (e.type === "profiles.updated") {
+    for (const p of e.profiles) if (p.selectedModels) writeStored(storedKey(p.id), null);
+    return dropChoices();
+  }
   if (e.type !== "settings.updated") return;
   const prefs = JSON.stringify(e.settings.modelPrefs ?? {});
   if (prefs === prefsSeen) return;
@@ -42,7 +45,7 @@ export function loadChoices(link: HostLink, profileId: string): Promise<ProfileC
   let p = cache.get(profileId);
   if (!p) {
     p = call(link, "GET /api/profiles/:id/choices", { id: profileId });
-    p.then((c) => writeStoredJson(storedKey(profileId), c), () => cache.delete(profileId));
+    p.then((c) => { if (cache.get(profileId) === p) writeStoredJson(storedKey(profileId), c); }, () => { if (cache.get(profileId) === p) cache.delete(profileId); });
     cache.set(profileId, p);
   }
   return p;

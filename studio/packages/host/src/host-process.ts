@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { homedir } from "node:os";
 import { pidAlive } from "@amo-studio/locate/processes";
 import { clearHostLock, hostAnswers, lookAtHost, readHostLock, removeHostOwner, writeHostOwner } from "@amo-studio/locate/studio-host";
 import { HOST_DEFAULT_PORT, inTurn, type HostStartStep, type ModelProfile, type PermissionRuleRef } from "@amo-studio/protocol";
@@ -12,10 +13,10 @@ import { ClaudeAccounts } from "./runtime/claude/accounts.js";
 import { CLAUDE_CODE_MISSING, findClaudeCode } from "./runtime/claude/executable.js";
 import { DshRuntime } from "./runtime/dsh/dsh-runtime.js";
 import type { FolderAccess } from "./runtime/dsh/folder-access.js";
-import { dshUnavailable } from "./runtime/dsh/install.js";
+import { dshAccountFile, dshUnavailable } from "./runtime/dsh/install.js";
 import { AgyRuntime } from "./runtime/agy/agy-runtime.js";
 import { AgyAccounts } from "./runtime/agy/accounts.js";
-import { agyUnavailable } from "./runtime/agy/install.js";
+import { agyLaunchEnv, agyUnavailable } from "./runtime/agy/install.js";
 import { localClaudeHome as localClaudeHomeOf } from "./runtime/claude/claude-login.js";
 import { RuntimeRouter } from "./runtime/runtime.js";
 import { personClaudeConfig } from "./features/mcp/local.js";
@@ -30,7 +31,7 @@ import { asksLeadFirst } from "./core/squads.js";
 import { recordRole, roleCard, roleCardFor } from "./features/guide/role.js";
 import { McpIdentities } from "./mcp/identity.js";
 import { CodexServerManager } from "./runtime/codex/server-manager.js";
-import { WindowsCredentialReader, type CredentialReader } from "./runtime/credentials.js";
+import { MacKeychainStore, StaticCredentialReader, WindowsCredentialReader, type CredentialReader } from "./runtime/credentials.js";
 import { BUILTIN_BALANCES, BUILTIN_PROFILES, CODEX_PROVIDERS, type CodexProviderDef } from "./runtime/profiles.js";
 import { ChannelRegistry } from "./runtime/channels.js";
 import { HostService } from "./service.js";
@@ -38,6 +39,7 @@ import type { RemoteOptions } from "./features/remote/service.js";
 import type { TeamLinkOptions } from "./core/teamlink.js";
 import { backupBeforeUpgrade, migrationFailed, pendingUpgrade, pruneBackups } from "./store/backup.js";
 import { Store } from "./store/store.js";
+import { MacTerminalLauncher } from "./terminal/mac.js";
 import { WindowsTerminalLauncher, type TerminalLauncher } from "./terminal/launcher.js";
 
 // The resident Host: one per data dir, guarded by a lock file. It writes host.json (url, port, pid) so the Electron
@@ -87,7 +89,7 @@ export interface StartHostOptions {
   stopGraceMs?: number;
   dshAutoStallMs?: number;
   /** Tests: the ACP agent Gemini (agy) sessions run (a fake one) instead of the agy found on this computer. */
-  agyAgent?: { command: string; args: readonly string[]; version?: string };
+  agyAgent?: { command: string; args: readonly string[]; version?: string; platform?: NodeJS.Platform };
   /** Variables agy processes start from (default: process.env). */
   agyEnv?: NodeJS.ProcessEnv;
   /** Gemini 多账号: where added accounts' folders go (default ~/.gemini-accounts), and agy's own `.gemini` (default ~/.gemini). Tests: their own. */
@@ -260,10 +262,19 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
     pruning.unref();
     await step("credentials");
     // One reader for everything, so a token saved in 设置 is what the next Claude session reads.
-    const credentials = options.credentials ?? new WindowsCredentialReader();
+    const credentials = options.credentials ?? (process.platform !== "darwin" ? new WindowsCredentialReader()
+      : process.env.AMO_STUDIO_TEST === "1" || process.env.VITEST ? new StaticCredentialReader({}) : new MacKeychainStore());
     // All saved keys in one run that does not hold up the event loop, before anything reads one.
     if (credentials instanceof WindowsCredentialReader) await credentials.preload();
     await step("channels");
+    // A CC Switch selection rewrites the user's CLI homes. The Mac app keeps its own logins and routes;
+    // never adopt an old shared app-server (including after an upgrade). Explicit test harnesses own their homes.
+    const mac = process.platform === "darwin";
+    const isolated = mac && !options.profiles;
+    const extensions = mac ? {
+      dataDir: options.dataDir,
+      userHome: options.profiles || process.env.AMO_STUDIO_TEST === "1" || process.env.VITEST ? join(options.dataDir, "test-extensions-home") : homedir(),
+    } : undefined;
     // The built-in profiles plus the person's own channels (设置 → 模型). The list and the provider tables are changed
     // in place when a channel is added or edited, so every runtime below sees it at once.
     const channels = new ChannelRegistry({
@@ -273,16 +284,17 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
       codexProviders: { ...(options.providers ?? CODEX_PROVIDERS) },
       claudeProviders: { ...(options.claudeProviders ?? BUILTIN_CLAUDE_PROVIDERS) },
       dshProviders: {},
+      dshAccountFile: dshAccountFile(options.dshEnv),
       ...(options.profiles ? {} : { builtinBalance: BUILTIN_BALANCES }),
       // DSH sessions need a built clone (设置 → 模型), Claude sessions a Claude Code (the portable build ships none); until
       // then the profile stays out of the pickers.
       unavailable: (p) =>
         p.runtime === "dsh" && !options.dshAgent
-          ? (dshUnavailable(liveKv) ?? undefined)
+          ? (dshUnavailable(liveKv, options.dshEnv) ?? undefined)
           : p.runtime === "claude" && !findClaudeCode()
             ? CLAUDE_CODE_MISSING
             : p.runtime === "agy" && !options.agyAgent
-              ? (agyUnavailable(options.agyEnv) ?? undefined)
+              ? (agyUnavailable(agyLaunchEnv(liveKv, options.agyEnv)) ?? undefined)
               : undefined,
     });
     const profiles = channels.profiles;
@@ -290,7 +302,8 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
     manager = options.servers
       ? undefined
       : new CodexServerManager({
-          dataDir: paths.codex,
+          dataDir: isolated ? join(paths.codex, "isolated") : paths.codex,
+          isolated,
           profiles,
           credentials,
           cwd: options.dataDir,
@@ -322,6 +335,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
       }
     };
     const codex = new CodexRuntime({
+      isolated,
       store,
       servers,
       profiles,
@@ -353,27 +367,33 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
     await step("claude");
     // Managed Claude sessions keep their transcripts in Studio's own config dir, unless the person chose the local login
     // (设置 → 模型): then sessions started with it use their Claude Code login and ~/.claude.
-    const localClaudeHome = options.localClaudeHome ?? localClaudeHomeOf(options.claudeBaseEnv ?? process.env);
+    const claudeBaseEnv = isolated ? Object.fromEntries(Object.entries(options.claudeBaseEnv ?? process.env).filter(([k]) => !/^(OPENAI_|CODEX_API_KEY|AMO_CH_|DEEPSEEK_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)/i.test(k))) : options.claudeBaseEnv;
+    const localClaudeHome = options.localClaudeHome ?? (isolated ? join(options.dataDir, "claude-official") : localClaudeHomeOf(claudeBaseEnv ?? process.env));
+    const explicitClaude = isolated || !!options.localClaudeHome || !!(options.claudeBaseEnv ?? process.env).CLAUDE_CONFIG_DIR?.trim();
+    if (isolated) mkdirSync(localClaudeHome, { recursive: true, mode: 0o700 });
     // Claude 多账号 (2026-11-03): the subscription's accounts, shared by the runtime (where sessions run) and 设置.
     const claudeAccounts = new ClaudeAccounts(store, {
       defaultDir: localClaudeHome,
-      defaultExplicit: !!options.localClaudeHome || !!(options.claudeBaseEnv ?? process.env).CLAUDE_CONFIG_DIR?.trim(),
+      defaultExplicit: explicitClaude,
+      ...(isolated ? { isolated: true, root: join(options.dataDir, "claude-official-accounts") } : {}),
       ...(options.claudeAccountsDir ? { root: options.claudeAccountsDir } : {}),
-      ...(options.claudeBaseEnv ? { baseEnv: options.claudeBaseEnv } : {}),
+      ...(claudeBaseEnv ? { baseEnv: claudeBaseEnv } : {}),
     });
     claude = new ClaudeRuntime({
+      isolated,
+      skillPlugin: isolated ? join(options.dataDir, "extensions", "amo-studio") : undefined,
       store,
       profiles,
       providers: channels.claudeProviders,
       credentials,
       claudeHome: paths.claudeHome,
-      ...(options.claudeBaseEnv ? { baseEnv: options.claudeBaseEnv } : {}),
+      ...(claudeBaseEnv ? { baseEnv: claudeBaseEnv } : {}),
       // Only an explicit dir is passed down: otherwise the CLI is left to find ~/.claude (and ~/.claude.json) itself.
-      ...(options.localClaudeHome ? { localClaudeHome: options.localClaudeHome } : {}),
+      ...(explicitClaude ? { localClaudeHome } : {}),
       accounts: claudeAccounts,
       askGate: (sessionId): string | null => asksLeadFirst(service.store, sessionId),
       approvalRules: (ask): PermissionRuleRef[] | null => service.permissions.check(ask),
-      mcp: { launch: (target, native): McpLaunch => service.mcp.launch(target, native), noteStatus: (sessionId, list): void => service.mcp.noteStatus(sessionId, list) },
+      mcp: { launch: (target, native): McpLaunch => service.mcp.launch(target, native, "claude"), noteStatus: (sessionId, list): void => service.mcp.noteStatus(sessionId, list) },
       // AMO MCP 瘦身 (plans/mcp-size.md): listed, the session's groups; allowed and noted, every tool it may call.
       mcpTools: (sessionId): AmoTool[] => listedTools(service, { sessionId }),
       amoCallable: (sessionId): AmoTool[] => amoToolsFor(service, { sessionId }),
@@ -390,6 +410,7 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
     });
     await step("dsh");
     dsh = new DshRuntime({
+      isolated,
       store,
       approvalRules: (ask): PermissionRuleRef[] | null => service.permissions.check(ask),
       profiles,
@@ -398,7 +419,7 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
       dir: paths.dsh,
       mcp: () => mcp,
       firstMessage,
-      mcpServers: { launch: (target, native): McpLaunch => service.mcp.launch(target, native) },
+      mcpServers: { launch: (target, native): McpLaunch => service.mcp.launch(target, native, "dsh") },
       identities,
       amoToolsStale: (sessionId): boolean => amoToolsStale(service, sessionId),
       ...(options.dshAgent ? { agent: options.dshAgent } : {}),
@@ -415,12 +436,12 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
       profiles,
       dir: paths.agy,
       mcp: () => mcp,
-      mcpServers: { launch: (target, native): McpLaunch => service.mcp.launch(target, native) },
+      mcpServers: { launch: (target, native): McpLaunch => service.mcp.launch(target, native, "agy") },
       identities,
       amoToolsStale: (sessionId): boolean => amoToolsStale(service, sessionId),
       ...(options.agyAgent ? { agent: options.agyAgent } : {}),
       ...(options.agyEnv ? { env: options.agyEnv } : {}),
-      accounts: new AgyAccounts(store, { ...(options.agyAccountsDir ? { root: options.agyAccountsDir } : {}), ...(options.agyGeminiDir ? { defaultGeminiDir: options.agyGeminiDir } : {}) }),
+      accounts: new AgyAccounts(store, { cliOnly: (options.agyAgent?.platform ?? process.platform) === "darwin", ...(options.agyAccountsDir ? { root: options.agyAccountsDir } : {}), ...(options.agyGeminiDir ? { defaultGeminiDir: options.agyGeminiDir } : {}) }),
       ...(options.stopGraceMs !== undefined ? { stopGraceMs: options.stopGraceMs } : {}),
       ...(options.agyAgentsPollMs ? { agentsPollMs: options.agyAgentsPollMs } : {}),
     });
@@ -428,11 +449,14 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
     const liveStore = store;
     await step("features");
     const service = new HostService(store, runtime, profiles, {
-      launcher: options.launcher ?? new WindowsTerminalLauncher(),
+      launcher: options.launcher ?? (process.platform === "darwin" ? new MacTerminalLauncher() : new WindowsTerminalLauncher()),
       credentials,
       localClaudeHome,
       claudeHome: paths.claudeHome,
-      claudeConfigFile: options.claudeConfigFile ?? personClaudeConfig(localClaudeHome, !!options.localClaudeHome || !!(options.claudeBaseEnv ?? process.env).CLAUDE_CONFIG_DIR?.trim()),
+      extensions: extensions && { ...extensions, changed: () => { codex.skillsChanged(); claude?.skillsChanged(); } },
+      claudeConfigFile: options.claudeConfigFile ?? personClaudeConfig(localClaudeHome, explicitClaude),
+      ...(mac ? { switchFile: process.env.AMO_STUDIO_TEST === "1" || process.env.VITEST ? join(options.dataDir, "test-cc-switch.db") : join(homedir(), ".cc-switch", "cc-switch.db") } : {}),
+      ...(isolated && manager ? { chatGpt: (action: "check" | "login") => manager!.chatGpt(action) } : {}),
       ...(options.codexEnv?.CODEX_HOME ? { codexHome: options.codexEnv.CODEX_HOME } : {}),
       claudeAccounts,
       channels,
@@ -528,7 +552,7 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
         service.retention.stop();
         service.pending.stop();
         service.teamRelay.stop();
-        service.remote.stop();
+        await service.remote.stop();
         service.teamLink.stop();
         await finalHttp.close();
         await service.desk.services.pause();

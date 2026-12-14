@@ -13,6 +13,7 @@ describe("parseInlinePath", () => {
     expect(parseInlinePath("a.ts#L7")).toEqual({ path: "a.ts", line: 7 });
     expect(parseInlinePath("Foo.cs(12,3)")).toEqual({ path: "Foo.cs", line: 12, column: 3 });
     expect(parseInlinePath("G:\\PROJECT\\My Game\\Assets\\Player.cs:3")).toEqual({ path: "G:\\PROJECT\\My Game\\Assets\\Player.cs", line: 3 });
+    expect(parseInlinePath("file:///Volumes/Data/My%20Project/项目.ts:7")).toEqual({ path: "/Volumes/Data/My Project/项目.ts", line: 7 });
     expect(parseInlinePath("file:///G:/a%20b/c.md")).toEqual({ path: "G:/a b/c.md" });
     expect(parseInlinePath(" ./README.md ")).toEqual({ path: "./README.md" });
     expect(parseInlinePath(".gitignore")).toEqual({ path: ".gitignore" });

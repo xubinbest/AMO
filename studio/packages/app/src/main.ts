@@ -1,4 +1,5 @@
-import { crashDumpsChoice, listCrashDumps, platformChannel, startCrashDumps } from "@amo-studio/account";
+import { setOverlayShape, setOverlayThrough } from "./overlay-shape.js";
+import { macSupportDir, crashDumpsChoice, listCrashDumps, platformChannel, startCrashDumps } from "@amo-studio/account";
 import { app, BrowserWindow, clipboard, crashReporter, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerSaveBlocker, screen, shell, Tray } from "electron";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,11 +10,12 @@ import { centreIn, displayFor } from "./placement.js";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { platformDataDir, removeStudioRunning, resolveDataDir, staleSetupProfiles, writeStudioRunning } from "./paths.js";
+import { macTempDir, platformDataDir, removeStudioRunning, resolveDataDir, staleSetupProfiles, writeStudioRunning } from "./paths.js";
 import { runSetup, SETUP_TEMP_PROFILE } from "./setup.js";
 import { StartWindow, type HostStanding } from "./start-window.js";
 import { endHost, hostEndText, hostLookText, lookAtHost } from "@amo-studio/locate/studio-host";
 import { installNotesLink } from "./notes-link.js";
+import { installMacAccess } from "./mac-access.js";
 import { findRelayExe, openInRelay } from "./relay-link.js";
 import { installCopyImage, installSaveFile, installWindowControls, sendMaximized, setupReviewWindows, setupViewerWindows } from "@amo-studio/reviewer";
 import { TrayMenu, type MenuEntry } from "@amo-studio/traymenu";
@@ -48,9 +50,19 @@ const APP_ICON = join(here, "..", "assets", "icon.png");
 /** Studio's version, handed to the Host it starts (its /api/health says it, for the AMO platform); "dev" from the sources. */
 const STUDIO_VERSION = app.isPackaged ? app.getVersion() : "dev";
 // The portable build is Electron itself with Studio in resources/app; the exe's folder is the portable root.
-const portableDir = process.env.AMO_STUDIO_PORTABLE_DIR ?? (app.isPackaged ? dirname(process.execPath) : null);
-const dataChoice = resolveDataDir({ env: process.env, portableDir, studioRoot, platformDataDir: app.isPackaged ? platformDataDir(app.getAppPath(), process.env) : null });
+const mac = process.platform === "darwin";
+const portableDir = process.env.AMO_STUDIO_PORTABLE_DIR ?? (app.isPackaged && !mac ? dirname(process.execPath) : null);
+const applicationSupport = mac ? macSupportDir(app.isPackaged ? "AMO Studio" : "AMO Studio Dev") : undefined;
+if (applicationSupport && !testMode) process.env.AMO_STUDIO_HOME ??= process.env.AMO_STUDIO_DATA_DIR || applicationSupport;
+const dataChoice = resolveDataDir({ env: process.env, portableDir, studioRoot, applicationSupport, platformDataDir: app.isPackaged ? platformDataDir(app.getAppPath(), process.env) : null });
 const dataDir = dataChoice.dataDir;
+if (mac && !testMode) {
+  const temp = macTempDir(dataDir);
+  if (temp) {
+    app.setPath("temp", temp);
+    Object.assign(process.env, { TMPDIR: temp, TMP: temp, TEMP: temp });
+  }
+}
 
 // Experiments for the resize flicker (2026-10-15; off unless set when starting the app): use the GPU even when
 // Chromium's blocklist says not to, and the system title bar instead of the page-drawn one.
@@ -374,6 +386,7 @@ const quitAsked = (argv: readonly string[]) => argv.includes("--amo-quit");
 if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
   app.quit();
 } else {
+  if (mac && !testMode) app.on("activate", showMain);
   app.on("second-instance", (_event, argv) => {
     if (quitAsked(argv)) return void quitCompletely();
     // A user launched Studio again: bring the existing window forward, also out of the tray (never happens in tests).
@@ -381,6 +394,7 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
   });
 
   ipcMain.handle("amo:host", () => (host ? { url: host.url, token: host.token } : null));
+  if (mac) installMacAccess(() => mainWindow, () => host);
   // The pages draw the title bar and its window buttons (minimise, maximise / restore, close), each for its own window
   // (2026-10-29: 书签, the 画布小窗, Git Review, the viewer and the setup too). The workbench's × only hides it: its
   // close handler (createMainWindow) does that.
@@ -480,7 +494,7 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
     if (!ok.length) return;
     // The page reports its own (zoomed) CSS pixels; the window's shape is in screen points.
     const z = focusWindow.webContents.getZoomFactor() || 1;
-    focusWindow.setShape(z === 1 ? ok : ok.map((r) => ({ x: Math.round(r.x * z), y: Math.round(r.y * z), width: Math.max(1, Math.round(r.width * z)), height: Math.max(1, Math.round(r.height * z)) })));
+    setOverlayShape(focusWindow, z === 1 ? ok : ok.map((r) => ({ x: Math.round(r.x * z), y: Math.round(r.y * z), width: Math.max(1, Math.round(r.width * z)), height: Math.max(1, Math.round(r.height * z)) })));
     trace?.note("focus", "focus-shape", ok.map((r) => `${r.width}×${r.height}@${r.x},${r.y}`).join(" ") + (z === 1 ? "" : ` zoom=${z}`));
     if (testMode) (globalThis as { __amoFocusShape?: unknown }).__amoFocusShape = ok;
   });
@@ -505,7 +519,7 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
     focusMouseSet.set(event.sender, ignore === true);
     if (ignore === true !== focusIgnoring) trace?.note("focus", ignore === true ? "ignore-mouse on" : "ignore-mouse off");
     focusIgnoring = ignore === true;
-    focusWindow.setIgnoreMouseEvents(ignore === true, { forward: true });
+    setOverlayThrough(focusWindow, ignore === true);
     if (testMode) (globalThis as { __amoFocusIgnore?: boolean }).__amoFocusIgnore = ignore === true;
   });
   // 移动位置 (10-22): while it lasts, Focus may activate. A press on a window that cannot activate may come with
@@ -585,7 +599,17 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
     bringForward(mainWindow);
   });
   // Studio's own folder picker lists, makes and renames folders through these (folders.ts, 2026-10-25).
-  installFolderIpc();
+  if (!mac) installFolderIpc();
+  if (mac) ipcMain.handle("amo:pick-agy", async () => {
+    if (testMode) return null;
+    const bin = join(app.getPath("home"), ".local", "bin");
+    const result = await dialog.showOpenDialog({
+      title: "选择 Google 官方 Antigravity CLI（agy）",
+      defaultPath: existsSync(bin) ? bin : app.getPath("home"),
+      properties: ["openFile", "showHiddenFiles"],
+    });
+    return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
   // The system dialog: only where Studio's own picker is not (every picker before 2026-10-25). From 设置 → 项目与目录 → 默认路径
   // (2026-10-17) when set. Tests read what it would start at and pick for it.
   ipcMain.handle("amo:pick-directory", async (_e, start?: unknown) => {
@@ -596,7 +620,7 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
       g.__amoPickDirectory.started.push(defaultPath ?? null);
       return g.__amoPickDirectory.answer;
     }
-    const options = { title: "选择工作区文件夹", properties: ["openDirectory" as const], ...(defaultPath ? { defaultPath } : {}) };
+    const options = { title: "选择工作区文件夹", properties: ["openDirectory" as const, ...(mac ? ["createDirectory" as const] : [])], ...(defaultPath ? { defaultPath } : {}) };
     // Not modal to the main window: when an Explorer extension hangs the dialog, Studio stays usable (2026-10-25).
     const result = await dialog.showOpenDialog(options);
     return result.canceled ? null : (result.filePaths[0] ?? null);
@@ -907,7 +931,11 @@ function safeList(dir: string): string[] {
 
 function createMainWindow(conn: HostConnection): BrowserWindow {
   // No menu bar (File / Edit / View…): everything lives in the page. Reload and DevTools stay on their keys below.
-  Menu.setApplicationMenu(null);
+  // Cmd+C/V etc. require a native Edit menu. Cmd+Q takes the same guarded exit as the tray.
+  Menu.setApplicationMenu(mac ? Menu.buildFromTemplate([
+    { label: "AMO Studio", submenu: [{ label: "打开工作台", click: showMain }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { label: "完全退出 AMO Studio", accelerator: "Command+Q", click: () => void quitCompletely() }] },
+    { role: "editMenu" }, { role: "windowMenu", submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }, { role: "front" }] },
+  ]) : null);
   // Remembered bounds, pulled back onto a display if that display is gone (tests always sit off-screen).
   const saved = testMode ? null : prefs.main();
   const bounds = testMode ? { width: 1440, height: 900 } : mainBounds(saved?.bounds ?? null, { width: 1440, height: 900 });
@@ -919,9 +947,8 @@ function createMainWindow(conn: HostConnection): BrowserWindow {
     icon: APP_ICON,
     // Before the page paints: the light (editorial) theme is the default.
     backgroundColor: "#efede8",
-    // No system title bar: the page's top bar is the title bar and draws the window buttons in its own style
-    // (AMO_STUDIO_NATIVE_FRAME=1 keeps the system's, to compare the resize flicker).
-    ...(nativeFrame ? {} : { titleBarStyle: "hidden" as const }),
+    // Keep macOS window controls over the draggable top bar. Other platforms draw their own buttons.
+    ...(nativeFrame ? {} : { titleBarStyle: "hidden" as const, ...(mac ? { trafficLightPosition: { x: 15, y: 19 } } : {}) }),
     // Test windows sit off-screen, out of the taskbar, and are shown without activation so they keep painting for
     // capturePage but never take focus (LOOP_RULES red line 7).
     show: false,
@@ -963,13 +990,14 @@ function createMainWindow(conn: HostConnection): BrowserWindow {
   win.webContents.on("before-input-event", (event, input) => {
     if (input.type !== "keyDown") return;
     const key = input.key.toLowerCase();
-    if (key === "f5" || (input.control && !input.shift && key === "r")) {
+    const shortcut = input.control || (mac && input.meta);
+    if (key === "f5" || (shortcut && !input.shift && key === "r")) {
       event.preventDefault();
       win.webContents.reload();
-    } else if (key === "f12" || (input.control && input.shift && key === "i")) {
+    } else if (key === "f12" || (shortcut && input.shift && key === "i")) {
       event.preventDefault();
       win.webContents.toggleDevTools();
-    } else if (input.control && !input.alt && (key === "=" || key === "+" || key === "-" || key === "0")) {
+    } else if (shortcut && !input.alt && (key === "=" || key === "+" || key === "-" || key === "0")) {
       event.preventDefault();
       stepUiScaleRef(key === "0" ? 0 : key === "-" ? -1 : 1);
     }
@@ -981,8 +1009,10 @@ function createMainWindow(conn: HostConnection): BrowserWindow {
     if (new URL(url).origin !== allowedOrigin) event.preventDefault();
   });
   win.once("ready-to-show", () => {
-    if (testMode) win.showInactive();
-    else {
+    if (testMode) {
+      // AppKit can move offscreen windows back onto the desktop. Hidden windows still paint for capturePage.
+      if (!mac) win.showInactive();
+    } else {
       if (saved?.maximized) win.maximize();
       win.show();
     }

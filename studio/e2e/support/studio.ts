@@ -266,7 +266,7 @@ export function windowState(app: ElectronApplication, which: WindowKind = "main"
     const kindOf = (url: string) => (url.endsWith("#focus") ? "focus" : url.endsWith("#scratchpad") ? "scratchpad" : url.includes("#review") ? "review" : url.includes("#marks") ? "marks" : url.includes("#viewer") ? "viewer" : url.includes("#canvas-mini") ? "canvas-mini" : url.includes("#plan") ? "plan" : url.includes("#round") ? "round" : url.includes("#cowork-start") ? "cowork-start" : url.includes("#desk-win") ? "desk-win" : "main");
     const win = BrowserWindow.getAllWindows().find((w) => kindOf(w.webContents.getURL()) === kind)!;
     const b = win.getBounds();
-    const onScreen = screen.getAllDisplays().some((d) => {
+    const onScreen = win.isVisible() && screen.getAllDisplays().some((d) => {
       const a = d.bounds;
       return b.x < a.x + a.width && b.x + b.width > a.x && b.y < a.y + a.height && b.y + b.height > a.y;
     });

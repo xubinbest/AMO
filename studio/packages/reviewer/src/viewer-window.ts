@@ -91,7 +91,7 @@ function createViewerWindow(url: string, { preload, icon, testMode }: ViewerWind
     icon,
     backgroundColor: "#efede8",
     // No system title bar (2026-10-29): the page's head is the title bar, with its own window buttons.
-    titleBarStyle: "hidden",
+    ...(process.platform === "darwin" ? { frame: false } : { titleBarStyle: "hidden" as const }),
     // Tests: off-screen, out of the taskbar, never focused (LOOP_RULES red line 7), as the workbench.
     show: false,
     ...(testMode ? { x: -32000, y: -32000, skipTaskbar: true, focusable: false } : {}),

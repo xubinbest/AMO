@@ -1,3 +1,4 @@
+import { setOverlayShape } from "./overlay-shape.js";
 import { BrowserWindow, screen, type WebContents } from "electron";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -46,6 +47,7 @@ export function createFocusWindow({ url, preload, testMode, scale, saved, base, 
     ...size,
     title: "AMO Focus",
     frame: false,
+    ...(process.platform === "darwin" ? { type: "panel" as const, acceptFirstMouse: true } : {}),
     transparent: true,
     backgroundColor: "#00000000",
     hasShadow: false,
@@ -63,9 +65,10 @@ export function createFocusWindow({ url, preload, testMode, scale, saved, base, 
     // person. Its own work is a few small renders per Host event.
     webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
+  if (process.platform === "darwin") win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   win.setAlwaysOnTop(true, "floating");
   // Until the page reports its parts: only a strip at the bottom, where the panel's head will be.
-  win.setShape([{ x: 10, y: size.height - 60 * scale, width: size.width - 20 * scale, height: 50 * scale }].map(roundRect));
+  setOverlayShape(win, [{ x: 10, y: size.height - 60 * scale, width: size.width - 20 * scale, height: 50 * scale }].map(roundRect));
   const origin = new URL(url).origin;
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, target) => {

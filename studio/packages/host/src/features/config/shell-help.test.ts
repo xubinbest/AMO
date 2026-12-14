@@ -35,7 +35,14 @@ afterEach(async () => {
 });
 
 describe("命令行适配", () => {
-  it("is on by default: the variables go under the agents and the instructions carry the Windows lines", () => {
+  it.runIf(process.platform === "darwin")("does not give Windows-specific advice to macOS sessions", () => {
+    service.config.updateSettings({ shellHelp: true });
+    expect(service.config.settings().shellHelp).toBe(false);
+    expect(shellHelpEnv(store)).toEqual({});
+    expect(amoInstructions(service)).toBe(AMO_MCP_INSTRUCTIONS);
+  });
+
+  it.skipIf(process.platform === "darwin")("is on by default: the variables go under the agents and the instructions carry the Windows lines", () => {
     expect(service.config.settings().shellHelp).toBe(true);
     expect(shellHelpEnv(store)).toEqual({ PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" });
     expect(amoInstructions(service)).toBe(`${AMO_MCP_INSTRUCTIONS}\n\n${SHELL_HELP_INSTRUCTIONS}`);
@@ -43,7 +50,7 @@ describe("命令行适配", () => {
     expect(SHELL_HELP_INSTRUCTIONS).toContain("`\\\\` in a path");
   });
 
-  it("turned off, neither: no variables and the shared instructions only; on again brings both back", () => {
+  it.skipIf(process.platform === "darwin")("turned off, neither: no variables and the shared instructions only; on again brings both back", () => {
     service.config.updateSettings({ shellHelp: false });
     expect(service.config.settings().shellHelp).toBe(false);
     expect(shellHelpEnv(store)).toEqual({});

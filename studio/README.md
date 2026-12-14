@@ -1,11 +1,13 @@
 # AMO Studio
 
+> **macOS**：请看[独立版启动、数据位置和构建说明](README-macOS.md)。下文的 Portable 和团队平台安装方式仅适用于 Windows。
+
 由人主导、agent 也能参与的项目推进工作台。看板管任务，画布看全局，每个任务下面是若干个和模型的会话（Codex、Claude、DeepSeek），你在工作台里对话、审阅、批注，需要时一键交给原版终端。
 
 - 愿景与架构：[../docs/next-gen-vision-architecture-2026-10.md](../docs/next-gen-vision-architecture-2026-10.md)；实际实现：[design/architecture.md](design/architecture.md)
 - 已确认的交互：[design/interaction-notes.md](design/interaction-notes.md)
 
-## 安装与首次启动（Portable）
+## 安装与首次启动（Windows Portable）
 
 发布时有三个下载，都是解压即用，不需要安装（开发者用 `npm run package:portable` 生成在 `studio/release/`，`npm run smoke:portable` 把三个都解压跑一遍）：
 

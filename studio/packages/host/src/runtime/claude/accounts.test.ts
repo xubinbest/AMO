@@ -79,17 +79,40 @@ describe("removeAccountDir", () => {
 });
 
 describe("ClaudeAccounts", () => {
+  it.skipIf(process.platform !== "darwin")("uses only the independent Claude.ai account and the CLI status, never the terminal's key", async () => {
+    const exe = join(root, "fake-claude");
+    const dir = join(root, "official");
+    mkdirSync(dir);
+    const cli = (method: string) => writeFileSync(exe, `#!/bin/sh\n[ "$*" = 'auth status --json' ] && [ -z "$ANTHROPIC_AUTH_TOKEN" ] && [ . -ef "$CLAUDE_CONFIG_DIR" ] || exit 1\necho '{"loggedIn":true,"authMethod":"${method}","email":"mock@example.com"}'\n`, { mode: 0o700 });
+    const old = new ClaudeAccounts(store, { defaultDir: mine, defaultExplicit: true, root: join(root, "accounts") });
+    old.add("Old", { signIn: false });
+    const accounts = new ClaudeAccounts(store, { isolated: true, defaultDir: dir, defaultExplicit: true, root: join(root, "official-accounts"), exe: () => exe, baseEnv: { ANTHROPIC_AUTH_TOKEN: "inherited" } });
+    expect(accounts.state().accounts).toHaveLength(1);
+    expect(accounts.state().accounts[0]!.signedIn).toBeNull();
+    cli("api_key");
+    await expect(accounts.requireOfficial()).rejects.toThrow(/登录 Claude/);
+    expect(accounts.state().accounts[0]!.signedIn).toBe(false);
+    cli("claude.ai");
+    await accounts.requireOfficial();
+    expect(accounts.state().accounts[0]).toMatchObject({ email: "mock@example.com", signedIn: true });
+    expect(old.state().accounts).toHaveLength(2);
+    expect(old.state().accounts[0]!.email).toBeNull();
+  });
+
   it("starts with the person's own dir only; added accounts sign in before they can be switched to", async () => {
     signIn(mine);
     const accounts = new ClaudeAccounts(store, { defaultDir: mine, defaultExplicit: true, root: join(root, "accounts") });
-    expect(accounts.state()).toMatchObject({ current: "default", accounts: [{ id: "default", isDefault: true, label: "本机账号", dir: mine, signedIn: true }], switchBlocked: null });
+    expect(accounts.state()).toMatchObject({ current: "default", accounts: [{ id: "default", isDefault: true, label: "本机账号", dir: mine, signedIn: process.platform === "win32" ? true : null }], switchBlocked: null });
     expect(accounts.currentHome()).toEqual({ id: "default", dir: mine, explicit: true });
 
     const id = accounts.add("工作", { signIn: false });
     const dir = join(root, "accounts", id);
+    // macOS does not store its login in .credentials.json; supply the CLI's signed-out / signed-in results.
+    if (process.platform !== "win32") accounts.noteStatus(id, false);
     expect(accounts.state().accounts[1]).toMatchObject({ id, label: "工作", dir, isDefault: false, signedIn: false, login: null });
     await expect(accounts.switchTo(id)).rejects.toThrow(/还没登录/);
     signIn(dir);
+    if (process.platform !== "win32") accounts.noteStatus(id, true);
 
     // The runtime is told once the switch is made (R4-9: sessions at work do not stop it), and the answer waits for it.
     const told: string[] = [];
@@ -128,9 +151,11 @@ describe("ClaudeAccounts", () => {
     const keys = () => accounts.signIns().map((a) => a.key);
     expect(keys()[1]).toBeNull();
     who(dir, "mei@example.com", "u-1");
+    if (process.platform !== "win32") accounts.noteStatus(id, false);
     // Named, but not signed in (any more): not taken for the same.
     expect(keys()[1]).toBeNull();
     signIn(dir);
+    if (process.platform !== "win32") accounts.noteStatus(id, true);
     expect(keys()[0]).toBe(keys()[1]);
     // The same person in another organization has another quota.
     who(dir, "mei@example.com", "u-1", "org-2");

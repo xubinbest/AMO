@@ -10,6 +10,20 @@ export function remoteRoutes(service: HostService): Route[] {
   };
   return [
     route("GET /api/remote", () => service.remote.state()),
+    route("GET /api/remote/relay", () => service.remote.embedded().state()),
+    route("PUT /api/remote/relay", async ({ body }) => {
+      const state = await service.remote.embedded().toggle(obj(body).running);
+      if (state.running && service.teamLink.account?.server === state.local) service.remote.reconnect();
+      return state;
+    }),
+    route("POST /api/remote/relay/invite", () => ({ passphrase: service.remote.embedded().invite() })),
+    route("POST /api/remote/platform/check", ({ body }) => service.remote.embedded().check(obj(body).server)),
+    route("POST /api/remote/platform/login", ({ body }) => service.remote.embedded().authenticate(obj(body))),
+    route("POST /api/remote/platform/logout", async () => {
+      const team = service.remote.embedded();
+      await service.remote.setEnabled(false);
+      return team.authenticate(null);
+    }),
     route("PUT /api/remote/device", ({ body }) => service.remote.rename(str(obj(body).name, "name"))),
     route("PUT /api/remote/enabled", ({ body }) => {
       const enabled = obj(body).enabled;

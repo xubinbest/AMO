@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MAX_TEXT_FILE_BYTES, REMOTE_FILE_CHUNK, REMOTE_FILE_MAX_BYTES, remoteFileKind, withFileRefs, type SessionItem } from "@amo-studio/protocol";
@@ -58,6 +59,8 @@ describe("remote files on A (step 3)", () => {
     expect(resolveAsked(roots, "docs\\a.md")).toBe(join(root, "docs", "a.md"));
     expect(resolveAsked(roots, "a.md", "任务文件夹\\docs")).toBe(join(root, "docs", "a.md"));
     expect(resolveAsked(roots, join(root, "docs", "a.md"))).toBe(join(root, "docs", "a.md"));
+    expect(resolveAsked(roots, "a.md", "任务文件夹\\docs\\sub")).toBe(join(root, "docs", "sub", "a.md"));
+    expect(resolveAsked(roots, pathToFileURL(join(root, "docs", "a b.md")).href)).toBe(join(root, "docs", "a b.md"));
     expect(resolveAsked(roots, "附件/att-1.png")).toBe(join(attachments, "att-1.png"));
     expect(() => resolveAsked(roots, "  ")).toThrow("没有给出文件");
   });

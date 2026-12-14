@@ -1,3 +1,4 @@
+import { revealLabel } from "../lib/platform.js";
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { showToast } from "../lib/toast.js";
 import { isCommon, lineLabel, lineSuffix, type Bookmark, type ChatMark, type FileMark, type Session, type StateSnapshot, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
@@ -655,7 +656,7 @@ function FileRow({ mark, folder, link, topics, vscode, focus }: { mark: FileMark
             </button>
           )}
           <button type="button" className="mk-link" disabled={!mark.exists} onClick={() => void revealInExplorer(link, { path: mark.path }).catch(fail)}>
-            在资源管理器中显示
+            {revealLabel}
           </button>
           <DeleteLink link={link} id={mark.id} />
         </div>

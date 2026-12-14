@@ -58,15 +58,19 @@ function makeProject(): string {
 }
 
 describe("open in", () => {
+  it.runIf(process.platform === "darwin")("preserves absolute file URLs and spaces on macOS volumes", () => {
+    expect(service.openIn.resolve("file:///Volumes/Data/Test%20Project/README.md", null)).toBe("/Volumes/Data/Test Project/README.md");
+  });
+
   it("opens project files in Explorer and the default program (recorded in test mode)", async () => {
     const ws = (await api<Workspace>("POST", "/api/workspaces", { path: makeProject() })).data;
     const r = await api<OpenInResult>("POST", "/api/open-in", { path: "Assets/Player.cs", workspaceId: ws.id, app: "explorer" });
     expect(r.status).toBe(200);
     expect(r.data).toEqual({ app: "explorer", path: join(ws.path, "Assets", "Player.cs"), dryRun: true });
-    expect(service.openIn.launches.at(-1)).toEqual({ command: "explorer.exe", args: [`/select,"${join(ws.path, "Assets", "Player.cs")}"`] });
+    expect(service.openIn.launches.at(-1)).toEqual(process.platform === "darwin" ? { command: "/usr/bin/open", args: ["-R", join(ws.path, "Assets", "Player.cs")] } : { command: "explorer.exe", args: [`/select,"${join(ws.path, "Assets", "Player.cs")}"`] });
 
     await api("POST", "/api/open-in", { path: join(ws.path, "Assets"), app: "default" });
-    expect(service.openIn.launches.at(-1)!.args).toEqual([`"${join(ws.path, "Assets")}"`]);
+    expect(service.openIn.launches.at(-1)!.args).toEqual(process.platform === "darwin" ? [join(ws.path, "Assets")] : [`"${join(ws.path, "Assets")}"`]);
   });
 
   it("refuses missing files, unknown apps and relative paths without a project", async () => {

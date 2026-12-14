@@ -1,3 +1,4 @@
+import { isMac, vaultLabel } from "../lib/platform.js";
 import { useEffect, useState } from "react";
 import type { DshStatus } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
@@ -129,13 +130,13 @@ export function DshSection({ link, credentialId }: { link: HostLink; credentialI
           DSH 桌面版的账号
         </button>
         <button type="button" className="chip small" aria-pressed={status?.auth === "key"} disabled={!status || !!busy} onClick={() => status?.auth !== "key" && void put({ auth: "key" }, () => null)} data-testid="dsh-auth-key">
-          API Key
+          {isMac ? "官方 API Key" : "API Key"}
         </button>
       </div>
       {status?.auth === "account" &&
         (status.account.signedIn ? (
           <span className="settings-hint" data-testid="dsh-account">
-            ✓ 桌面版已登录 DeepSeek 账号。DeepSeek 会话用这个账号，不用 Key，用量和余额也算在它上面；在桌面版里退出或换账号，这里跟着变。读的是 <code>{status.account.file}</code>
+            ✓ 桌面版已登录 DeepSeek 账号。官方渠道用这个账号，不用 Key，用量和余额也算在它上面；在桌面版里退出或换账号，这里跟着变。读的是 <code>{status.account.file}</code>
           </span>
         ) : (
           <div className="settings-row" data-testid="dsh-account">
@@ -174,7 +175,7 @@ export function DshSection({ link, credentialId }: { link: HostLink; credentialI
               </button>
             )}
           </div>
-          <span className="settings-hint">Key 存在 Windows 凭据管理器里，只在启动 DSH 时交给它。</span>
+          <span className="settings-hint">Key 存在 {vaultLabel}里，只在启动 DSH 时交给它。</span>
         </>
       )}
       <div className="settings-row" role="group" aria-label="DSH 来源">
@@ -190,6 +191,7 @@ export function DshSection({ link, credentialId }: { link: HostLink; credentialI
         <span className={status.desktop ? "settings-hint" : "form-error"} data-testid="dsh-desktop">
           {status.desktop
             ? `✓ 用 DeepSeek Harness 桌面版${status.desktop.version ? ` ${status.desktop.version}` : ""}（${status.desktop.path}${DESKTOP_FROM[status.desktop.from]}）。桌面版会自己更新，之后新开或恢复的 DSH 会话用新版本。`
+            : isMac ? "没找到 DeepSeek Harness 桌面版。自动查找的位置是 /Applications 和 ~/Applications，也可选择包含 DeepSeek Harness.app 的文件夹。"
             : `没找到 DeepSeek Harness 桌面版（在 ${status.desktopDir ?? "%LOCALAPPDATA%\\Programs\\DeepSeek Harness"} 和安装记录里找过）。装在别的文件夹的话，在下面选它的文件夹；装好桌面版后回到这里就会用上；也可以改用下面的源码克隆${status.path ? "，现在先用它" : ""}。`}
         </span>
       )}
@@ -206,7 +208,7 @@ export function DshSection({ link, credentialId }: { link: HostLink; credentialI
             <input
               className="field"
               aria-label="DeepSeek Harness 桌面版的文件夹"
-              placeholder="桌面版装在哪个文件夹，例如 D:\Apps\DeepSeek Harness"
+              placeholder={isMac ? "例如 /Applications/DeepSeek Harness.app" : "桌面版装在哪个文件夹，例如 D:\\Apps\\DeepSeek Harness"}
               value={desktopText}
               disabled={!!busy}
               onChange={(e) => setDesktopText(e.target.value)}
@@ -237,7 +239,7 @@ export function DshSection({ link, credentialId }: { link: HostLink; credentialI
             <input
               className="field"
               aria-label="DSH 源码位置"
-              placeholder="例如 G:\PROJECT\deepseek-harness"
+              placeholder={isMac ? "例如 /Users/me/Projects/deepseek-harness" : "例如 G:\\PROJECT\\deepseek-harness"}
               value={text}
               disabled={!!busy}
               onChange={(e) => setText(e.target.value)}

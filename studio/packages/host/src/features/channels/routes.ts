@@ -6,6 +6,10 @@ import { route, type Route, obj } from "../../http/route.js";
 export function channelsRoutes(service: HostService): Route[] {
   return [
     route("GET /api/channels", () => service.channels.list()),
+    route("GET /api/channels/cc-switch", () => service.channels.previewSwitch()),
+    route("POST /api/channels/cc-switch", ({ body }) => service.channels.importSwitch(obj(body).ids, obj(body).models)),
+    route("POST /api/channels/cc-switch/models", ({ body }) => service.channels.switchModels(obj(body).id)),
+    route("POST /api/channels/chatgpt", ({ body }) => service.channels.chatGpt(obj(body).action)),
     route("GET /api/claude-code", () => service.channels.claudeCode()),
     route("POST /api/claude-code/check", () => service.channels.checkClaudeCode()),
     route("POST /api/channels", ({ body }) => service.channels.create(obj(body) as ChannelInput)),

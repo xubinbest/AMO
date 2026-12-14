@@ -126,7 +126,7 @@ function createRoundWindow(url: string, { preload, icon, testMode, mainWindow, p
     // Owned by the workbench: always above it, never under it, not above other programs; it goes when the workbench does.
     parent: mainWindow,
     // No system title bar (AMO's style): the page's head drags the window; its edges size it.
-    titleBarStyle: "hidden",
+    ...(process.platform === "darwin" ? { frame: false } : { titleBarStyle: "hidden" as const }),
     // Tests: off-screen, out of the taskbar, never focused (LOOP_RULES red line 7), as the workbench.
     show: false,
     ...(testMode ? { x: -32000, y: -32000, skipTaskbar: true, focusable: false } : {}),

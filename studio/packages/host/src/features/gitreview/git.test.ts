@@ -45,9 +45,9 @@ describe("git output parsing", () => {
   });
 
   it("keeps paths inside the project", () => {
-    expect(() => insidePath("C:\\p", "../x")).toThrow();
-    expect(() => insidePath("C:\\p", "C:\\other\\x")).toThrow();
-    expect(insidePath("C:\\p", "src/a.ts")).toMatch(/src[\\/]a\.ts$/);
+    expect(() => insidePath(join(tmpdir(), "p"), "../x")).toThrow();
+    expect(() => insidePath(join(tmpdir(), "p"), join(tmpdir(), "other", "x"))).toThrow();
+    expect(insidePath(join(tmpdir(), "p"), "src/a.ts")).toMatch(/src[\\/]a\.ts$/);
   });
 
   it("groups changes into hunks with three lines of context", () => {

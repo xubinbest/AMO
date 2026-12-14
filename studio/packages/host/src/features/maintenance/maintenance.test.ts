@@ -21,6 +21,8 @@ const PROFILES: ModelProfile[] = [
   { id: "p-hidden", label: "Hidden", runtime: "codex", provider: "amo-ds", model: "ds-model", hidden: true },
   { id: "p-dsh", label: "DSH", runtime: "dsh", provider: "deepseek-official", model: null },
 ];
+const mac = process.platform === "darwin";
+const codexBin = mac ? "codex" : "codex.cmd";
 const TOKEN = "test-host-token";
 
 let root: string;
@@ -63,7 +65,7 @@ describe("maintenance", () => {
     expect(existsSync(join(data.source!.repoRoot, ".git"))).toBe(true);
     expect(existsSync(join(data.source!.repoRoot, "studio", "package.json"))).toBe(true);
     expect(data.source!.commit).toMatch(/^[0-9a-f]{7,}$/);
-    expect(data.claude).toMatch(/claude\.(exe|cmd)$/);
+    expect(data.claude).toMatch(mac ? /\/claude$/ : /claude\.(exe|cmd)$/);
   });
 
   it("opens the person's own claude at the repo, as a terminal of their own: nothing of Studio's or of a Claude that started it", async () => {
@@ -85,7 +87,7 @@ describe("maintenance", () => {
     expect(launcher.launches).toHaveLength(1);
     const launch = launcher.launches[0]!;
     expect(launch).toMatchObject({ command: data.command, cwd: data.cwd, envMode: "replace" });
-    expect(data.command).toMatch(/^& '.*claude\.(exe|cmd)'$/);
+    expect(data.command).toMatch(mac ? /^'.*\/claude'$/ : /^& '.*claude\.(exe|cmd)'$/);
     expect(existsSync(join(launch.cwd, ".git"))).toBe(true);
     expect(Object.keys(launch.env).filter((k) => /^(CLAUDE|ANTHROPIC_|ELECTRON_RUN_AS_NODE|AMO_STUDIO_)/i.test(k))).toEqual([]);
     expect(Object.keys(launch.env).filter((k) => /^(NO_COLOR|COLOR|FORCE_COLOR|TERM)$/i.test(k))).toEqual([]);
@@ -95,7 +97,7 @@ describe("maintenance", () => {
   it("opens the person's own codex from PATH instead when asked, with the same environment as the Claude one (2026-10-28)", async () => {
     const bin = join(root, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "codex.cmd"), "");
+    writeFileSync(join(bin, codexBin), "", { mode: 0o755 });
     vi.stubEnv("PATH", [join(root, "nothing-here"), bin, process.env.PATH ?? ""].join(delimiter));
     vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
     vi.stubEnv("AMO_STUDIO_DATA_DIR", "D:\\data");
@@ -103,10 +105,10 @@ describe("maintenance", () => {
     vi.stubEnv("ANTHROPIC_BASE_URL", "https://elsewhere.example/");
     vi.stubEnv("NO_COLOR", "1");
     vi.stubEnv("AMO_TEST_KEPT", "kept");
-    expect((await api<MaintenanceInfo>("GET", "/api/maintenance")).data.codex).toBe(join(bin, "codex.cmd"));
+    expect((await api<MaintenanceInfo>("GET", "/api/maintenance")).data.codex).toBe(join(bin, codexBin));
     const { status, data } = await api<MaintenanceTerminalResult>("POST", "/api/maintenance/terminal", { cli: "codex" });
     expect(status).toBe(200);
-    expect(data).toMatchObject({ cli: "codex", command: `& '${join(bin, "codex.cmd")}'` });
+    expect(data).toMatchObject({ cli: "codex", command: `${mac ? "" : "& "}'${join(bin, codexBin)}'` });
     const launch = launcher.launches[0]!;
     expect(launch).toMatchObject({ command: data.command, cwd: data.cwd, envMode: "replace", title: "AMO Studio 维护 · Codex" });
     expect(existsSync(join(launch.cwd, ".git"))).toBe(true);
@@ -131,10 +133,10 @@ describe("Claude CLI for the terminal", () => {
     const npm = join(root, "npm");
     const native = join(root, "native");
     for (const d of [empty, npm, native]) mkdirSync(d);
-    writeFileSync(join(npm, "claude.cmd"), "");
-    writeFileSync(join(native, "claude.exe"), "");
-    expect(installedClaudeExe({ PATH: [empty, native, npm].join(delimiter) })).toBe(join(native, "claude.exe"));
-    expect(installedClaudeExe({ Path: [empty, npm, native].join(delimiter) })).toBe(join(npm, "claude.cmd"));
+    writeFileSync(join(npm, mac ? "claude" : "claude.cmd"), "", { mode: 0o755 });
+    writeFileSync(join(native, mac ? "claude" : "claude.exe"), "", { mode: 0o755 });
+    expect(installedClaudeExe({ PATH: [empty, native, npm].join(delimiter) })).toBe(join(native, mac ? "claude" : "claude.exe"));
+    expect(installedClaudeExe({ Path: [empty, npm, native].join(delimiter) })).toBe(join(npm, mac ? "claude" : "claude.cmd"));
     expect(installedClaudeExe({ PATH: empty })).toBeNull();
   });
 });

@@ -1,3 +1,7 @@
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { firstOnPath } from "@amo-studio/locate";
+import { withoutHostEnv } from "../../runtime/agent-env.js";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -58,6 +62,8 @@ export class OpenInFeature extends Feature {
       const column = positive(input.column);
       const target = isDir ? [path] : line ? ["--goto", `${path}:${line}${column ? `:${column}` : ""}`] : [path];
       launch = code.cli ? { command: code.exe, args: [code.cli, ...target], env: { ELECTRON_RUN_AS_NODE: "1" } } : { command: code.exe, args: target };
+    } else if (process.platform === "darwin") {
+      launch = { command: "/usr/bin/open", args: app === "explorer" && !isDir ? ["-R", path] : [path] };
     } else if (app === "explorer") {
       // Explorer reads `/select,"path"` itself; a Windows path cannot contain a quote, so the verbatim form is safe.
       launch = { command: "explorer.exe", args: isDir ? [`"${path}"`] : [`/select,"${path}"`] };
@@ -106,10 +112,11 @@ export class OpenInFeature extends Feature {
       .filter((p): p is string => !!p && inside(real, p))
       .sort((a, b) => b.length - a.length)[0];
     const root = project ?? dirname(real);
-    let key = this.pageKeyOf.get(root.toLowerCase());
+    const rootKey = process.platform === "darwin" ? root : root.toLowerCase();
+    let key = this.pageKeyOf.get(rootKey);
     if (!key) {
       key = randomBytes(16).toString("hex");
-      this.pageKeyOf.set(root.toLowerCase(), key);
+      this.pageKeyOf.set(rootKey, key);
       this.pageRoots.set(key, root);
     }
     const dir = relative(root, dirname(real)).split(sep).filter(Boolean);
@@ -134,7 +141,7 @@ export class OpenInFeature extends Feature {
   resolve(pathIn: unknown, workspaceId: unknown): string {
     if (typeof pathIn !== "string" || !pathIn.trim()) throw new HostError("bad_request", "path is required");
     let p = pathIn.trim();
-    if (/^file:\/\//i.test(p)) p = decodeURIComponent(p.replace(/^file:\/\/\/?/i, ""));
+    if (/^file:\/\//i.test(p)) p = process.platform === "darwin" ? fileURLToPath(p) : decodeURIComponent(p.replace(/^file:\/\/\/?/i, ""));
     if (isAbsolute(p)) return normalize(p);
     if (typeof workspaceId !== "string" || !workspaceId) throw new HostError("bad_request", "a relative path needs workspaceId");
     return normalize(join(this.requireWorkspace(workspaceId as Id).path, p));
@@ -150,7 +157,7 @@ export class OpenInFeature extends Feature {
       stdio: "ignore",
       windowsHide: false,
       windowsVerbatimArguments: verbatim,
-      env: { ...process.env, ...l.env },
+      env: { ...(process.platform === "darwin" ? withoutHostEnv(process.env) : process.env), ...l.env },
     });
     child.on("error", () => undefined); // a missing program was checked before; nothing to tell the caller afterwards
     child.unref();
@@ -175,7 +182,7 @@ const realOrNull = (p: string): string | null => {
 
 /** Is `p` the folder `root` or under it (both resolved; Windows paths compare without case)? */
 const inside = (p: string, root: string): boolean => {
-  const r = relative(root.toLowerCase(), p.toLowerCase());
+  const r = process.platform === "darwin" ? relative(root, p) : relative(root.toLowerCase(), p.toLowerCase());
   return r === "" || (!r.startsWith("..") && !isAbsolute(r));
 };
 
@@ -194,6 +201,10 @@ export function decode(data: Buffer): string | null {
 
 /** Windows: App Paths (user, then machine), the usual install folders, then `code` on PATH. */
 async function locateVsCode(): Promise<VsCode | null> {
+  if (process.platform === "darwin") {
+    const exe = firstOnPath(["code"]) ?? ["/Applications", join(homedir(), "Applications")].map((dir) => join(dir, "Visual Studio Code.app", "Contents", "Resources", "app", "bin", "code")).find((p) => existsSync(p));
+    return exe ? { exe, cli: null } : null;
+  }
   if (process.platform !== "win32") return null;
   const candidates: string[] = [];
   for (const hive of ["HKCU", "HKLM"]) {
@@ -215,7 +226,7 @@ export function cliScript(exe: string): string | null {
     const cmd = readFileSync(join(root, "bin", "code.cmd"), "utf8");
     const m = /%~dp0\.\.\\([^"\r\n]*cli\.js)/i.exec(cmd);
     if (m) {
-      const cli = join(root, m[1]!);
+      const cli = join(root, ...m[1]!.split("\\"));
       if (existsSync(cli)) return cli;
     }
   } catch {

@@ -48,10 +48,16 @@ export function setQuickModels(list: readonly ModelPick[] | undefined): void {
 /** How many tiles the row shows: the chosen ones, else four. */
 export const tileCount = () => (quick.length ? quick.length : 4);
 
+/** Keep saved shortcuts intact, but never offer a model removed from a channel's selection. */
+export function selectedPick(profiles: readonly ModelProfile[], pick: ModelPick): boolean {
+  const names = profiles.find((p) => p.id === pick.profileId)?.selectedModels;
+  return !pick.model || !names || names.includes(pick.model);
+}
+
 /** Up to `count` tiles: the chosen 快速选择 if any, else the automatic ones (autoPicks). */
 export function commonPicks(profiles: readonly ModelProfile[], count = tileCount()): ModelPick[] {
   const known = new Set(profiles.map((p) => p.id));
-  const chosen = uniquePicks(quick.filter((p) => known.has(p.profileId)));
+  const chosen = uniquePicks(quick.filter((p) => known.has(p.profileId) && selectedPick(profiles, p)));
   if (chosen.length) return chosen.slice(0, count);
   return autoPicks(profiles, count);
 }
@@ -61,6 +67,7 @@ export function autoPicks(profiles: readonly ModelProfile[], count = 4): ModelPi
   const known = new Set(profiles.map((p) => p.id));
   const out: ModelPick[] = [];
   for (const p of [...read(), ...profiles.map((x) => ({ profileId: x.id, model: null }))]) {
+    if (!selectedPick(profiles, p)) continue;
     const n = normalPick(p);
     if (out.length < count && known.has(n.profileId) && !out.some((x) => samePick(x, n))) out.push(n);
   }

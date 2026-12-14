@@ -19,6 +19,17 @@ temp/
 .env.*
 !.env.example
 
+# Local code signing identities, private keys and keychains
+*.p12
+*.pfx
+*.p8
+*.key
+*.pem
+*.keychain
+*.keychain-db
+*.mobileprovision
+*.provisionprofile
+
 # Editor and OS files
 .vscode/
 .idea/

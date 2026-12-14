@@ -1,3 +1,4 @@
+import { fileManager, revealLabel } from "../lib/platform.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { REMOTE_ATTACHMENTS_FOLDER, REMOTE_TASK_FOLDER, type StateSnapshot, type Workspace } from "@amo-studio/protocol";
 import { copyText, HostApiError, type HostLink } from "../host/client.js";
@@ -253,8 +254,8 @@ function ViewerPage({ link, state, target, remote }: { link: HostLink; state: St
                 </button>
               )}
               {!remote && (
-                <button type="button" className="btn-ghost small" onClick={() => revealInExplorer(link, file).catch(fail)} aria-label="在资源管理器中显示" data-testid="viewer-reveal">
-                  <span><span className="vw-long">在</span>资源管理器<span className="vw-long">中显示</span></span>
+                <button type="button" className="btn-ghost small" onClick={() => revealInExplorer(link, file).catch(fail)} aria-label={revealLabel} data-testid="viewer-reveal">
+                  <span><span className="vw-long">在</span>{fileManager}<span className="vw-long">中显示</span></span>
                 </button>
               )}
               <button

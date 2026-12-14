@@ -70,7 +70,30 @@ export function parseSlashCommand(text: string): { name: string; args: string } 
 // ---- Host routes (declared here, part of api.ts's HostRoutes) --------------------------------------------------
 
 /** CLI features in the conversation (stage 12, S12-E): / commands, compaction, background commands. */
+export type SkillSource = "enabled" | "disabled" | "system" | "codex" | "claude" | "agents";
+export interface SkillEntry {
+  folder: string;
+  source: SkillSource;
+  name: string;
+  description: string;
+  revision: string;
+  problem?: string;
+}
+export interface SkillLibraryState {
+  targets: Array<{ id: string; label: string }>;
+  target: string;
+  entries: SkillEntry[];
+  warnings: string[];
+}
+export type SkillRef = Pick<SkillEntry, "folder" | "source" | "revision"> & { target: string };
+export type SkillChange =
+  | { action: "install"; target: string; path: string }
+  | (SkillRef & ({ action: "copy" | "enable" | "disable" | "remove" } | { action: "edit"; text: string }));
+
 export interface CliRoutes {
+  "GET /api/skills": { req: void; res: SkillLibraryState };
+  "POST /api/skills/read": { req: SkillRef; res: { text: string } };
+  "POST /api/skills/change": { req: SkillChange; res: SkillLibraryState };
   /** The `/` menu for a session: Studio's commands, the runtime's (Claude Code's list, Codex review), its skills. */
   "GET /api/sessions/:id/commands": { req: void; res: SlashCommandList };
   /**

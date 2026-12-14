@@ -13,6 +13,8 @@ export type ServerRequest = codex.ServerRequest;
 /** Responses for the methods the Host uses. Others resolve to `unknown`. */
 export interface ResponseMap {
   initialize: codex.InitializeResponse;
+  "account/read": codex.v2.GetAccountResponse;
+  "account/login/start": codex.v2.LoginAccountResponse;
   "thread/start": codex.v2.ThreadStartResponse;
   "thread/resume": codex.v2.ThreadResumeResponse;
   "thread/fork": codex.v2.ThreadForkResponse;

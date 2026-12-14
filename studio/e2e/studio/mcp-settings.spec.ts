@@ -61,7 +61,7 @@ test("MCP: settings page, a project's .mcp.json, a session's own choice", async 
   // A DSH session gets amo, Studio's and the person's servers; not the unapproved .mcp.json one.
   const { session } = await studio.api<{ task: Task; session: Session }>("POST", "/api/tasks", { title: "MCP 任务", workspaceId: ws.id, firstSession: { profileId: "dsh-mock", text: "[[mcp-list]]" } });
   await page.getByTestId("task-card").filter({ hasText: "MCP 任务" }).click();
-  await expect(page.getByTestId("msg-agent").last()).toContainText("MCP-LIST amo:http,figma:http,img:stdio", { timeout: 30_000 });
+  await expect(page.getByTestId("msg-agent").last()).toContainText("MCP-LIST amo:http,figma:http,img:http", { timeout: 30_000 });
 
   // 编辑项目: the project's .mcp.json, not approved in Claude Code, turned on for this project.
   await page.getByTestId("scope-ws-alpha").click({ button: "right" });
@@ -85,7 +85,7 @@ test("MCP: settings page, a project's .mcp.json, a session's own choice", async 
   const composer = page.getByLabel("输入消息");
   await composer.fill("[[mcp-list]]");
   await composer.press("Enter");
-  await expect(page.getByTestId("msg-agent").last()).toContainText("MCP-LIST amo:http,img:stdio,shared-new:stdio", { timeout: 30_000 });
+  await expect(page.getByTestId("msg-agent").last()).toContainText("MCP-LIST amo:http,img:http,shared-new:http", { timeout: 30_000 });
   expect((await studio.api<StateSnapshot>("GET", "/api/state")).sessions.find((x) => x.id === session.id)?.options.mcp).toEqual({ figma: false });
 
   // 管理 MCP… opens 设置 on its MCP page.

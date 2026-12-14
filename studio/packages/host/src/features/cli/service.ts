@@ -3,6 +3,7 @@ import { BACKGROUND_OUTPUT_LIMIT, type BackgroundOutput, type ChatSettings, type
 import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
 import { readChatSettings, writeChatSettings } from "../../runtime/chat-settings.js";
+import { SkillLibrary } from "./skills.js";
 import { PERSON } from "../../runtime/runtime.js";
 
 /** Studio's own `/` commands, offered for every session (before the runtime's). */
@@ -16,6 +17,8 @@ const REVIEW_COMMAND: SlashCommand = { name: "review", description: "打开这�
  * command, background commands (stop, output) and the conversation settings.
  */
 export class CliFeature extends Feature<"gitReview"> {
+  readonly skills = new SkillLibrary(() => this.options.extensions, () => this.profiles);
+
   async listCommands(sessionId: Id): Promise<SlashCommandList> {
     const session = this.requireSession(sessionId);
     const [runtime, repo] = await Promise.all([

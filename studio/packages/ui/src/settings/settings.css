@@ -46,6 +46,13 @@
 .settings-tab[aria-selected="true"] { background: var(--selected); color: var(--text); font-weight: 600; }
 .settings-page { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding-right: 4px; }
 .settings-page > .settings-section:first-child { border-top: none; padding-top: 0; }
+.mac-access-path { overflow-wrap: anywhere; user-select: text; }
+.mac-access-result { border-left: 3px solid var(--border); background: var(--panel-raised); padding: 8px 10px; border-radius: var(--r-s); overflow-wrap: anywhere; user-select: text; }
+.mac-access-result strong { color: var(--text); margin-right: 8px; }
+.mac-access-result[data-status="ok"] { border-color: var(--running-text); }
+.mac-access-result[data-status="ok"] strong { color: var(--running-text); }
+.mac-access-result[data-status="error"] { border-color: var(--error); }
+.mac-access-result[data-status="error"] strong { color: var(--error); }
 /* 设置 → 模型 → Claude 订阅: its own Claude Code login (the only way since 2026-10-27), with what that means. */
 .claude-login-notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .login-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-code); font-size: 12px; color: var(--text-dim); }
@@ -68,7 +75,7 @@
 .model-order-row[data-over="before"]::before { top: -4px; }
 .model-order-row[data-over="after"]::after { bottom: -4px; }
 .model-grip { flex: none; color: var(--text-faint); letter-spacing: -2px; }
-.model-order-name { flex: none; font-size: var(--fs-sm); font-weight: 600; }
+.model-order-name { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-sm); font-weight: 600; }
 .model-order-desc { flex: 1; min-width: 0; font-size: var(--fs-cap); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-default { flex: none; margin-left: auto; height: var(--ctl-s); padding: 0 8px; border: 1px solid var(--border-strong); border-radius: var(--r-btn); background: transparent; color: var(--text-dim); font: inherit; font-size: var(--fs-cap); cursor: pointer; }
 .model-default:hover { color: var(--text); }
@@ -133,6 +140,8 @@
 .channel-extra { border-top: 1px solid var(--border); padding-top: 10px; }
 .claude-login { display: flex; flex-direction: column; gap: 8px; }
 .dsh-section { display: flex; flex-direction: column; gap: 8px; }
+.agy-section { overflow-wrap: anywhere; }
+.agy-section .settings-row > .settings-hint { min-width: 0; }
 .claude-code-section { display: flex; flex-direction: column; gap: 8px; }
 .claude-code-section code { font-family: var(--font-mono, monospace); font-size: 0.92em; }
 .channel-extra .claude-code-section + .claude-login { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 10px; }
@@ -141,7 +150,7 @@
 /* 添加渠道 / 编辑 */
 .channel-modal { width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; display: flex; flex-direction: column; gap: 12px; }
 .channel-modal > * { flex-shrink: 0; }
-.kind-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.kind-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr)); gap: 8px; }
 .kind-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: var(--r-l); background: var(--panel); color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .kind-choice[aria-checked="true"] { border-color: var(--primary); background: var(--tint); }
 .kind-sub { font-size: 12px; font-weight: 400; color: var(--text-dim); }
@@ -160,7 +169,7 @@
 .channel-site-models .chip[aria-pressed="true"] { border-color: var(--primary); color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
 /* Which of those names take pictures (2026-11-11): each one lit (✓) or not. */
 .channel-images { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.channel-images .chip.mono { font-family: var(--font-code); font-size: 12px; }
+.channel-images .chip.mono { font-family: var(--font-code); font-size: 12px; white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
 .channel-images .chip[aria-pressed="true"] { border-color: var(--primary); color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
 .channel-paths { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding-left: 104px; }
 @media (max-width: 560px) {
@@ -321,3 +330,33 @@
 .nav-sections-row[data-dragging] { opacity: 0.5; }
 .nav-sections-row .settings-hint { font-size: 12px; }
 .nav-sections-grip { color: var(--text-faint); letter-spacing: -2px; }
+
+/* One-time CC Switch import on Mac. Show the full destination before copying a key. */
+.confirm-backdrop:has(> .channel-modal) { padding: 20px 0; align-items: center; }
+.channel-modal .settings-hint { overflow-wrap: anywhere; }
+.channel-picker { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-m); background: var(--panel); font-size: 13px; }
+.channel-picker-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.channel-picker-bar .field { flex: 1; min-width: 100px; font-size: 12.5px; }
+.channel-picker-bar button { margin-left: auto; }
+.channel-picker-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(228px, 100%), 1fr)); gap: 4px; max-height: 226px; overflow: auto; overscroll-behavior: contain; }
+.channel-picker-item { display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: var(--r-btn); font: 12.5px var(--font-code); overflow-wrap: anywhere; cursor: pointer; }
+.channel-picker-item input { flex: none; accent-color: var(--primary); }
+.channel-picker-item small { flex: none; font: 11px var(--font-sans, sans-serif); color: var(--text-dim); margin-left: auto; }
+.channel-picker-item:has(:checked) { color: var(--primary); background: var(--tint); }
+.channel-picker-item:hover { background: var(--selected); }
+.switch-entry:has(.channel-picker) .switch-provider { border-radius: var(--r-m) var(--r-m) 0 0; }
+.switch-entry .channel-picker { border-top: 0; border-radius: 0 0 var(--r-m) var(--r-m); }
+.switch-entry .channel-picker-list { max-height: 154px; }
+.switch-import .switch-actions { position: sticky; bottom: -20px; margin-bottom: -20px; padding-bottom: 16px; background: var(--panel); }
+.switch-open { flex: none; margin: 0 2px 4px; }
+.switch-family { display: flex; flex-direction: column; gap: 5px; }
+.switch-family-name { color: var(--text-dim); font-size: 12px; font-weight: 600; }
+.switch-provider { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-m); cursor: pointer; }
+.switch-provider:has(:checked) { background: var(--selected); }
+.switch-provider[aria-disabled=true] { cursor: default; color: var(--text-dim); }
+.switch-provider input { flex: none; accent-color: var(--primary); }
+.switch-details { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.switch-label, .switch-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.switch-label { font-weight: 500; }
+.switch-actions { border-top: 1px solid var(--border); padding-top: 12px; }
+.switch-actions .spacer { flex: 1; }

@@ -19,5 +19,6 @@ export const packedApp = process.env.AMO_E2E_APP ? resolve(process.env.AMO_E2E_A
 export function programLaunch(program: keyof typeof PACKED, devMain: string): { executablePath: string; args: string[] } {
   if (!packedApp) return { executablePath: electronPath, args: [devMain] };
   const name = PACKED[program];
+  if (process.platform === "darwin" && program === "app") return { executablePath: join(packedApp, `${name}.app`, "Contents", "MacOS", name), args: [] };
   return { executablePath: join(packedApp, name, `${name}.exe`), args: [] };
 }

@@ -1,3 +1,4 @@
+import { revealLabel } from "../lib/platform.js";
 import { useState, type ReactNode } from "react";
 import type { Session } from "@amo-studio/protocol";
 import { call, copyText, HostApiError, type HostLink } from "../host/client.js";
@@ -269,8 +270,8 @@ ${dir}` : ""}` : `在公共目录里运行${dir ? `：${dir}` : ""}`} data-testi
             </button>
           )}
           {dir && (
-            <button type="button" role="menuitem" title={`在资源管理器中显示：${dir}`} onClick={pick(() => void revealInExplorer(link, { path: dir }).catch(fail))} data-testid="session-explorer">
-              在资源管理器中显示
+            <button type="button" role="menuitem" title={`${revealLabel}：${dir}`} onClick={pick(() => void revealInExplorer(link, { path: dir }).catch(fail))} data-testid="session-explorer">
+              {revealLabel}
             </button>
           )}
           {terminal && (

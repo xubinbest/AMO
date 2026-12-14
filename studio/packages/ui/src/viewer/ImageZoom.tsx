@@ -1,3 +1,4 @@
+import { revealLabel } from "../lib/platform.js";
 import { useEffect, useRef } from "react";
 import { ImageView } from "./ImageView.js";
 
@@ -46,7 +47,7 @@ export function ImageZoom({ image, onClose }: { image: ZoomedImage; onClose: () 
         )}
         {image.reveal && (
           <button type="button" className="btn-ghost small" onClick={image.reveal} data-testid="image-zoom-reveal">
-            在资源管理器中显示
+            {revealLabel}
           </button>
         )}
         <button type="button" className="btn-ghost small iz-x" aria-label="关闭" title="关闭（Esc）" onClick={onClose} data-testid="image-zoom-close">

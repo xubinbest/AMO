@@ -4,12 +4,21 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { agyCandidates, olderVersion, versionIn } from "@amo-studio/locate";
 import type { AgyCheck } from "@amo-studio/protocol";
+import { checkMacAgy } from "./mac-cli.js";
 
 // Where the Gemini sessions' agy comes from and what Studio keeps about it (plans/agy.md, 2026-11-24). agy is the
 // person's own install (AMO 平台's 环境 page, Google's installer or winget); Studio never installs or updates it, and
 // starts it with its own updater off (AGY_CLI_DISABLE_AUTO_UPDATE: updates are the platform's, AGENTS.md 第 3 条).
 
 export const AGY_CHECK_KEY = "agy:check";
+export const AGY_PATH_KEY = "settings:agy-mac-path";
+
+/** The same selection for channel availability, Settings, login and every new ACP process. */
+export function agyLaunchEnv(kv: { getKv(key: string): { value: string } | undefined }, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  if (process.platform !== "darwin" || env.AMO_STUDIO_AGY?.trim()) return env;
+  const chosen = kv.getKv(AGY_PATH_KEY)?.value;
+  return chosen ? { ...env, AMO_STUDIO_AGY: chosen } : env;
+}
 /** The model, thinking level and mode options agy offered last (session/new, 「检查」), for the pickers. */
 export const AGY_OPTIONS_KEY = "agy:config-options";
 /** Models besides Gemini the person turned on in 设置 (2026-11-24: off by default). */
@@ -47,7 +56,9 @@ export const AGY_REJECT = "reject_once";
  */
 export const AGY_MIN_VERSION = "1.5.0";
 
-export const AGY_MISSING = "没有找到 Antigravity CLI（agy）：在 AMO 平台的环境页安装，或者运行 winget install Google.AntigravityCLI，装好后在 设置 → 模型 → Antigravity 点「检查」";
+export const AGY_MISSING = process.platform === "darwin"
+  ? "未找到 Google 官方 Antigravity CLI（agy）。请按官方说明安装独立 CLI，再点「重新检测」。只装桌面版还不够。"
+  : "没有找到 Antigravity CLI（agy）：在 AMO 平台的环境页安装，或者运行 winget install Google.AntigravityCLI，装好后在 设置 → 模型 → Antigravity 点「检查」";
 
 /**
  * The environment agy runs in: its updater off, and what the Host's own environment says about Google accounts left
@@ -59,6 +70,7 @@ export function agyEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   for (const [k, v] of Object.entries(base)) {
     const u = k.toUpperCase();
     if (u.startsWith("GEMINI_") || u.startsWith("GOOGLE_")) continue;
+    if (process.platform === "darwin" && /^(?:AGY_|ANTIGRAVITY_|DYLD_|CLOUDSDK_|AMO_STUDIO_AGY$|BROWSER$|SSH_(?:CLIENT|CONNECTION|TTY)$)/.test(u)) continue;
     env[k] = v;
   }
   // "true", not "1" (R5-15, 2026-12-09, tried on agy 1.5.27): agy takes only "true". With "1" each `usage --json` 15
@@ -71,7 +83,7 @@ export function agyEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 const versions = new Map<string, { mtimeMs: number; version: string | null }>();
 
 /** `agy --version` ("1.5.16"), null when it does not start; remembered until the exe changes. */
-export function agyVersion(path: string): string | null {
+function agyVersion(path: string): string | null {
   let mtimeMs = 0;
   try {
     mtimeMs = statSync(path).mtimeMs;
@@ -93,6 +105,15 @@ export function agyVersion(path: string): string | null {
 /** The agy sessions run on: the first candidate that says its version. */
 export function resolveAgy(env: NodeJS.ProcessEnv = process.env): { path: string; version: string } | { error: string } {
   const candidates = agyCandidates(env);
+  if (process.platform === "darwin") {
+    let error: string | undefined;
+    for (const path of candidates) {
+      const result = checkMacAgy(path, agyEnv(env), AGY_MIN_VERSION);
+      if (!("error" in result)) return result;
+      error ??= result.error;
+    }
+    return { error: error ?? AGY_MISSING };
+  }
   for (const path of candidates) {
     const version = agyVersion(path);
     if (!version) continue;
@@ -102,7 +123,7 @@ export function resolveAgy(env: NodeJS.ProcessEnv = process.env): { path: string
   return { error: candidates.length ? `找到了 agy（${candidates[0]}），但它运行不起来` : AGY_MISSING };
 }
 
-/** Why the Gemini profile cannot start sessions now, or null. Passive: nothing but `--version` is started. */
+/** Availability only: version and (on macOS) signature and ACP help. Never log in or create a session here. */
 export function agyUnavailable(env: NodeJS.ProcessEnv = process.env): string | null {
   const r = resolveAgy(env);
   return "error" in r ? r.error : null;

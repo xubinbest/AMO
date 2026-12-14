@@ -1,3 +1,4 @@
+import { isMac } from "../lib/platform.js";
 import { useEffect, useState } from "react";
 import type { ExperimentalFeature, StateSnapshot, StudioSettings } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
@@ -16,8 +17,10 @@ import { StatsPage } from "./StatsPage.js";
 import { useDialogSize } from "./dialogSize.js";
 import { MaintenancePage } from "./MaintenancePage.js";
 import { DutyPage } from "./DutyPage.js";
+import { SkillsPage } from "./SkillsPage.js";
 import { McpPage } from "./McpPage.js";
 import { PermissionsPage } from "./PermissionsPage.js";
+import { MacAccessPage } from "./MacAccessPage.js";
 import { FolderAccessSection } from "./FolderAccessSection.js";
 import { setScrollOnSend, setTranscriptView, TRANSCRIPT_VIEW_HINTS, TRANSCRIPT_VIEW_LABELS, useScrollOnSend, useTranscriptView, type TranscriptView } from "../chat/prefs.js";
 import { useChatSettings } from "../chat/cli/chatSettings.js";
@@ -55,8 +58,10 @@ const GROUPS = [
     pages: [
       { id: "features", label: "功能" },
       { id: "mcp", label: "MCP" },
+      ...(isMac ? [{ id: "skills", label: "Skills" }] as const : []),
       // R5-3 (2026-12-09): which commands models may run without asking.
       { id: "permissions", label: "审批规则" },
+      ...(isMac && typeof window !== "undefined" && window.amo?.macAccess ? [{ id: "mac-access", label: "系统权限" }] as const : []),
       { id: "duty", label: "值守" },
       { id: "data", label: "数据管理" },
       { id: "maintenance", label: "维护" },
@@ -79,6 +84,10 @@ let lastPage: SettingsPage = "ui";
  */
 export function SettingsDialog({ link, state, settings, page: startPage, onClose, onOpenRemote }: { link: HostLink; /** The window's live snapshot (值守's forms offer its tasks, projects and models). */ state: StateSnapshot; settings: StudioSettings | null; /** Opens on this page. */ page?: SettingsPage; onClose(): void; /** 远程 left 设置 for a page of its own (2026-10-29): the line on 界面 opens it. */ onOpenRemote?: () => void }) {
   const [page, setPage] = useState<SettingsPage>(startPage ?? lastPage);
+  const [skillDirty, setSkillDirty] = useState(false);
+  function closeSettings() {
+    if (!skillDirty || window.confirm("放弃对 SKILL.md 的修改并关闭设置？")) onClose();
+  }
   const [theme, setTheme] = useState<ThemePref>(themePref);
   const view = useTranscriptView();
   const jumpOnSend = useScrollOnSend();
@@ -104,10 +113,10 @@ export function SettingsDialog({ link, state, settings, page: startPage, onClose
 
   useEffect(() => setDir(settings?.commonWorkspace?.path ?? ""), [settings?.commonWorkspace?.path]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeSettings();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, skillDirty]);
 
   async function saveCommon(value: string) {
     setBusy(true);
@@ -128,6 +137,10 @@ export function SettingsDialog({ link, state, settings, page: startPage, onClose
   }
 
   function open(next: SettingsPage) {
+    if (next !== page && skillDirty) {
+      if (!window.confirm("放弃对 SKILL.md 的修改并切换页面？")) return;
+      setSkillDirty(false);
+    }
     lastPage = next;
     setPage(next);
     setMessage(null);
@@ -135,12 +148,12 @@ export function SettingsDialog({ link, state, settings, page: startPage, onClose
   }
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
       <div className="modal settings-modal" role="dialog" aria-modal="true" aria-label="设置" style={size.style}>
         <div className="modal-head">
           <span className="modal-title">设置</span>
           <span className="spacer" />
-          <button type="button" className="link-btn" onClick={onClose} aria-label="关闭设置">
+          <button type="button" className="link-btn" onClick={closeSettings} aria-label="关闭设置">
             关闭
           </button>
         </div>
@@ -296,7 +309,7 @@ export function SettingsDialog({ link, state, settings, page: startPage, onClose
                 <span className="settings-heading">公共目录</span>
                 <span className="settings-hint">没有指定项目的任务、调度 agent，以及没选项目的专题会话都在这个文件夹里运行。默认是数据目录下的 common 文件夹。</span>
                 <div className="settings-row">
-                  <input className="field" value={dir} onChange={(e) => setDir(e.target.value)} placeholder="例如 D:\AMO\common" aria-label="公共目录" />
+                  <input className="field" value={dir} onChange={(e) => setDir(e.target.value)} placeholder={isMac ? "例如 /Users/me/AMO/common" : "例如 D:\\AMO\\common"} aria-label="公共目录" />
                   {window.amo?.pickDirectory && (
                     <button type="button" className="btn-ghost small" onClick={() => void pick()} disabled={busy}>
                       选择…
@@ -332,8 +345,10 @@ export function SettingsDialog({ link, state, settings, page: startPage, onClose
             {page === "data" && <RetentionSection link={link} />}
             {page === "data" && <DataPage link={link} state={state} settings={settings} />}
             {page === "duty" && <DutyPage link={link} state={state} />}
-            {page === "mcp" && <McpPage link={link} />}
+            {page === "mcp" && <McpPage link={link} workspaces={state.workspaces} />}
+            {page === "skills" && <SkillsPage link={link} onDirty={setSkillDirty} />}
             {page === "permissions" && <PermissionsPage link={link} />}
+            {page === "mac-access" && window.amo?.macAccess && <MacAccessPage api={window.amo.macAccess} workspaces={state.workspaces} openMcp={() => open("mcp")} />}
             {page === "maintenance" && (
               <>
                 <MaintenancePage link={link} />
@@ -366,7 +381,7 @@ function DefaultFolderSection() {
       <span className="settings-heading">默认路径</span>
       <span className="settings-hint">添加项目时点「选择文件夹」，从这个文件夹开始选（比如放所有工程的目录）。不填就从系统默认的位置开始。只存在这台电脑上。</span>
       <div className="settings-row">
-        <input className="field" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save(path)} placeholder="例如 G:\PROJECT" aria-label="默认路径" />
+        <input className="field" value={path} onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save(path)} placeholder={isMac ? "例如 /Users/me/Projects" : "例如 G:\\PROJECT"} aria-label="默认路径" />
         {window.amo?.pickDirectory && (
           <button type="button" className="btn-ghost small" onClick={() => void browse()}>
             选择…

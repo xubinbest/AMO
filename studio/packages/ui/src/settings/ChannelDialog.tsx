@@ -1,9 +1,11 @@
+import { isMac, vaultLabel } from "../lib/platform.js";
 import { useEffect, useRef, useState } from "react";
 import { AMO_CHANNEL_KEYS, BALANCE_TEMPLATES, CHANNEL_KIND_LABEL, DSH_IMAGE_MODEL_NAMES, type BalanceConfig, type BalanceTemplate, type ChannelBalance, type ChannelInput, type ChannelKind, type ModelChannel } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
 import { FormError, formErr, type FormErr } from "./FormError.js";
 import { balanceText } from "../lib/balance.js";
 import { Modal } from "../lib/Modal.js";
+import { ChannelModelPicker } from "./ChannelModels.js";
 
 // 设置 → 模型 → 添加渠道 / 编辑: a third-party Claude (Anthropic-compatible, run by Claude Code) or Codex (Responses API,
 // run by Codex) endpoint — its name, address, key and model — and how to ask its site for the balance (CC Switch's
@@ -98,12 +100,40 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
   const [error, setError] = useState<FormErr | null>(null);
   const [test, setTest] = useState<ChannelBalance | null>(null);
   const [siteModels, setSiteModels] = useState<string[] | null>(null);
+  const [selection, setSelection] = useState<string[] | null>(() => isMac ? channel?.models ?? (d.kind === "dsh" ? [] : null) : null);
+  const [fetchOnOpen, setFetchOnOpen] = useState(false);
+  const [sourceRevision, setSourceRevision] = useState(0);
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => first.current?.focus(), []);
-  const set = (patch: Partial<Draft>) => setD((cur) => ({ ...cur, ...patch }));
+  const set = (patch: Partial<Draft>) => {
+    if (patch.baseUrl !== undefined || patch.key !== undefined || patch.claudeAuth !== undefined || patch.kind !== undefined) {
+      // Discard results (including pending responses) for the previous address or credential.
+      setSourceRevision((v) => v + 1);
+      setFetchOnOpen(false);
+    }
+    if (patch.kind && patch.kind !== d.kind) {
+      setSelection(isMac && patch.kind === "dsh" ? [] : null);
+      patch.model = "";
+      patch.models = "";
+      patch.images = {};
+      if (isMac && patch.kind === "dsh" && d.template === "deepseek") patch.template = "none";
+      setSiteModels(null);
+    }
+    setD((cur) => ({ ...cur, ...patch }));
+  };
   const editing = !!channel;
-  const amoKeys = AMO_CHANNEL_KEYS.filter((k) => k.kind === d.kind);
+  const amoKeys = AMO_CHANNEL_KEYS.filter((k) => k.kind === d.kind && (!isMac || channel?.keyFrom === k.id));
   const keyFromLabel = AMO_CHANNEL_KEYS.find((k) => k.id === d.keyFrom)?.label;
+  const changedAddress = !!channel && channel.baseUrl !== d.baseUrl.trim().replace(/\/+$/, "");
+  const canFetch = !!d.baseUrl.trim() && !!(d.key.trim() || (channel?.keySaved && !changedAddress));
+  const typed = d.kind === "dsh" && selection ? selection : modelLines(d.models);
+  // Changing the key or label of an older channel is not a request to narrow its model list.
+  const single = d.model.trim();
+  const chosen = selection ?? (isMac && d.kind !== "dsh" && single && single !== channel?.model ? [single] : undefined);
+  function choose(fetch: boolean) {
+    setSelection(single ? [single] : []);
+    setFetchOnOpen(fetch);
+  }
 
   async function save() {
     setBusy(true);
@@ -113,7 +143,8 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       baseUrl: d.baseUrl,
       // DSH: the list's first name is the default; empty = DSH's built-in models.
       model: d.kind === "dsh" ? null : d.model.trim() || null,
-      ...(d.kind === "dsh" ? { models: modelLines(d.models), imageModels: modelLines(d.models).filter((m) => imageChecked(m, d.images, channel)) } : {}),
+      ...(chosen ? { models: chosen } : {}),
+      ...(d.kind === "dsh" ? { models: typed, imageModels: typed.filter((m) => imageChecked(m, d.images, channel)) } : {}),
       balance: balanceOf(d),
       ...(d.kind === "claude" ? { smallModel: d.smallModel.trim() || null, claudeAuth: d.claudeAuth } : {}),
       ...(d.key.trim() ? { key: d.key.trim() } : { keyFrom: d.keyFrom }),
@@ -139,6 +170,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
     try {
       setTest(
         await call(link, "POST /api/channels/balance-test", {}, {
+          kind: d.kind,
           ...(channel ? { id: channel.id } : {}),
           baseUrl: d.baseUrl,
           balance,
@@ -172,7 +204,6 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       setBusy(false);
     }
   }
-  const typed = modelLines(d.models);
   const toggleModel = (m: string) => set({ models: (typed.includes(m) ? typed.filter((x) => x !== m) : [...typed, m]).join("\n") });
 
   const tpl = BALANCE_TEMPLATES.find((t) => t.id === d.template);
@@ -185,7 +216,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
         <div className="kind-choices" role="radiogroup" aria-label="渠道类型">
           {(["claude", "codex", "dsh"] as const).map((k) => (
             <button key={k} type="button" role="radio" aria-checked={d.kind === k} className="kind-choice" onClick={() => set({ kind: k, keyFrom: null })} data-testid={`channel-kind-${k}`}>
-              {CHANNEL_KIND_LABEL[k]}
+              {isMac && k === "codex" ? "第三方 GPT" : CHANNEL_KIND_LABEL[k]}
               <span className="kind-sub">{k === "claude" ? "用 Claude Code 跑" : k === "codex" ? "用 Codex 跑" : "用 DSH 跑"}</span>
             </button>
           ))}
@@ -210,7 +241,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
               spellCheck={false}
               value={d.key}
               onChange={(e) => set({ key: e.target.value })}
-              placeholder={keyFromLabel ? `正在用${keyFromLabel}；粘贴新 Key 改用它` : channel?.keySaved ? "已保存；粘贴新 Key 以替换" : "sk-…"}
+              placeholder={changedAddress && isMac && d.kind === "dsh" ? "网址已更改，请重新填写 Key" : keyFromLabel ? `正在用${keyFromLabel}；粘贴新 Key 改用它` : channel?.keySaved ? "已保存；粘贴新 Key 以替换" : "sk-…"}
               aria-label="API Key"
               data-testid="channel-key"
             />
@@ -228,15 +259,27 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
             ))}
           </span>
         </label>
-        {d.kind !== "dsh" && (
-          <label className="channel-field">
+        {isMac && d.kind === "dsh" && (
+          <span className="settings-hint" data-testid="channel-dsh-hint">请填支持 Anthropic Messages 的根地址，不是 OpenAI 的 /v1 地址。只保存勾选的型号，首个为默认；支持图片的型号请在下方点亮。</span>
+        )}
+        {selection ? (
+          <ChannelModelPicker key={sourceRevision} value={selection} onChange={setSelection} disabled={busy} fetchDisabled={!canFetch} fetchOnOpen={fetchOnOpen}
+            load={() => call(link, "POST /api/channels/models-test", {}, { id: channel?.id, kind: d.kind, baseUrl: d.baseUrl, key: d.key, claudeAuth: d.claudeAuth })} />
+        ) : d.kind !== "dsh" && (
+          <div className="channel-field">
             <span>模型</span>
-            <input className="field mono" value={d.model} spellCheck={false} onChange={(e) => set({ model: e.target.value })} placeholder={d.kind === "claude" ? "留空用 Claude Code 自己的；例如 claude-opus-5-5" : "留空用 Codex 默认的；例如 gpt-5.6-sol"} aria-label="模型" data-testid="channel-model" />
-          </label>
+            <div className="settings-row">
+              <input className="field mono" value={d.model} spellCheck={false} onChange={(e) => set({ model: e.target.value })} placeholder={isMac ? "填写型号 ID 或从上游选择" : d.kind === "claude" ? "留空用 Claude Code 自己的；例如 claude-opus-5-5" : "留空用 Codex 默认的；例如 gpt-5.6-sol"} aria-label="模型" data-testid="channel-model" />
+              {isMac && <>
+                <button type="button" className="btn-ghost small" disabled={busy} onClick={() => choose(false)}>多选</button>
+                <button type="button" className="btn-ghost small" disabled={busy || !canFetch} onClick={() => choose(true)}>从上游获取模型</button>
+              </>}
+            </div>
+          </div>
         )}
         {d.kind === "dsh" && (
           <>
-            <div className="channel-field">
+            {!isMac && <div className="channel-field">
               <span>模型</span>
               <span className="channel-models">
                 <textarea
@@ -253,7 +296,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
                   从网址读取
                 </button>
               </span>
-            </div>
+            </div>}
             {siteModels && siteModels.length > 0 && (
               <div className="channel-site-models" role="group" aria-label="网址上的模型" data-testid="channel-site-models">
                 {siteModels.map((m) => (
@@ -279,9 +322,9 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
                 </span>
               </div>
             )}
-            <span className="settings-hint" data-testid="channel-dsh-hint">
+            {!isMac && <span className="settings-hint" data-testid="channel-dsh-hint">
               DSH 用 Anthropic 接口连 DeepSeek：网址要填第三方的 Anthropic 兼容地址（不是 /v1 的 OpenAI 接口）。第三方的模型名和官方不一样时（比如 deepseek/deepseek-v4-pro），在上面列出来，DSH 就按这些名字发请求。「能看图」里点亮的型号才能在会话里发图片：DeepSeek 能看图的是 DeepSeek-V4.1-Flash（官方名 deepseek-flash，填进来会自动点亮），第三方给它起了别的名字时自己点亮。
-            </span>
+            </span>}
           </>
         )}
         {d.kind === "claude" && (
@@ -312,7 +355,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       <div className="channel-balance">
         <span className="settings-label">余额查询</span>
         <div className="settings-row" role="radiogroup" aria-label="余额查询方式">
-          {[{ id: "none" as const, label: "不查", hint: "不查询余额" }, ...BALANCE_TEMPLATES].map((t) => (
+          {[{ id: "none" as const, label: "不查", hint: "不查询余额" }, ...BALANCE_TEMPLATES].filter((t) => !isMac || d.kind !== "dsh" || t.id !== "deepseek").map((t) => (
             <button key={t.id} type="button" role="radio" className="chip small" aria-checked={d.template === t.id} aria-pressed={d.template === t.id} title={t.hint} onClick={() => set({ template: t.id })} data-testid={`balance-${t.id}`}>
               {t.label}
             </button>
@@ -367,12 +410,12 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       </div>
 
       {error && <FormError error={error} testId="channel-error" />}
-      <span className="settings-hint">Key 和令牌只存进 Windows 凭据管理器；Studio 启动会话时放进它的环境变量，不写任何文件。</span>
+      <span className="settings-hint">Key 和令牌只存进 {vaultLabel}；Studio 启动会话时放进它的环境变量，不写任何文件。</span>
       <div className="settings-row end">
         <button type="button" className="btn-ghost small" onClick={onClose}>
           取消
         </button>
-        <button type="button" className="btn-primary small" disabled={busy || !d.label.trim() || !d.baseUrl.trim()} onClick={() => void save()} data-testid="channel-save">
+        <button type="button" className="btn-primary small" disabled={busy || !d.label.trim() || !d.baseUrl.trim() || (isMac && (!editing || !!selection) && !chosen?.length) || (isMac && d.kind === "dsh" && !canFetch)} onClick={() => void save()} data-testid="channel-save">
           {editing ? "保存" : "添加"}
         </button>
       </div>

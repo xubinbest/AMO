@@ -49,12 +49,12 @@ test("a third-party Codex channel: added in 设置 with its balance, runs a sess
   const card = dialog.getByTestId("channel-page");
   await expect(card.getByTestId("channel-title")).toHaveText("中转 GPT");
   await expect(card).toContainText("Key 已保存");
-  await expect(card).toContainText("Codex 方案");
+  await expect(card).toContainText(process.platform === "darwin" ? "第三方 API" : "Codex 方案");
   await expect(card.getByTestId("channel-balance")).toHaveText("余额 $12.50");
   const [channel] = await studio.api<ModelChannel[]>("GET", "/api/channels");
   const nav = dialog.locator(`[data-testid="channel-nav"][data-id="${channel!.id}"]`);
   await expect(nav).toHaveAttribute("aria-current", "page");
-  await expect(nav).toContainText("Codex 方案");
+  await expect(nav).toContainText(process.platform === "darwin" ? "第三方 API" : "Codex 方案");
   await screenshot(app, "stage-18", "S18-models-third-party", page);
 
   expect(channel).toMatchObject({ kind: "codex", label: "中转 GPT", model: "mock-model", keySaved: true, balance: { template: "general" } });
@@ -217,6 +217,7 @@ test("设置 → 模型 → a channel's 自动压缩点: 272k by default, its ow
 });
 
 test("a third-party DeepSeek channel run by DSH: its address, its own key and the site's model names reach DSH (2026-10-19)", async () => {
+  test.skip(process.platform === "darwin", "Mac 的型号多选和实际 DSH 启动由 mac-channel-import.spec.ts 覆盖");
   // The relay's model listing (GET /v1/models), as Sub2API answers it; only this key may read it.
   const relay = createServer((req, res) => {
     const ok = req.url === "/v1/models" && req.headers.authorization === "Bearer sk-relay-ds";

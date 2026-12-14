@@ -6,6 +6,7 @@ import type { ModelProfile, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { CodexRuntime } from "../../runtime/codex/codex-runtime.js";
 import { FakeServers } from "../../runtime/codex/fake-servers.test-support.js";
+import { StaticCredentialReader } from "../../runtime/credentials.js";
 import { HostService } from "../../service.js";
 import { Store } from "../../store/store.js";
 import { ReadModel } from "../../mcp/read-model.js";
@@ -16,6 +17,7 @@ import { ReadModel } from "../../mcp/read-model.js";
 const PROFILES: ModelProfile[] = [
   { id: "p", label: "P", runtime: "codex", provider: "amo-ds", model: "ds-model" },
   { id: "c", label: "C", runtime: "claude", provider: null, model: null },
+  { id: "relay", label: "Relay", runtime: "codex", provider: "relay", custom: true, model: "one", selectedModels: ["one", "two"] },
 ];
 
 let root: string;
@@ -32,7 +34,7 @@ beforeEach(() => {
   // Sessions on "c" (a Claude model, whose MCP is picked per session) run on the fake Codex server as "p" with what they were given.
   const start = runtime.startSession.bind(runtime);
   runtime.startSession = (input) => start({ ...input, profileId: input.profileId === "c" ? "p" : input.profileId });
-  service = new HostService(store, runtime, PROFILES, { commonDir: join(root, "common") });
+  service = new HostService(store, runtime, PROFILES, { commonDir: join(root, "common"), credentials: new StaticCredentialReader({}) });
   mkdirSync(join(root, "alpha"));
   alpha = store.addWorkspace({ path: join(root, "alpha"), name: "alpha" });
   service.mcp.create({ name: "figma", spec: { type: "stdio", command: "npx", args: ["figma-mcp"], env: { FIGMA_KEY: "sk-secret" } }, note: "设计稿" });
@@ -110,6 +112,16 @@ describe("拖拽排序 (2026-11-17)", () => {
 });
 
 describe("新会话 (2026-11-17)", () => {
+  it("pins the selected channel default and rejects a stale model before opening a session", async () => {
+    const { task } = await service.tasks.createTask({ workspaceId: alpha.id, title: "任务" });
+    const first = await service.tasks.addSession(task.id, { profileId: "relay" });
+    expect(first.options.model).toBe("one");
+    const second = await service.tasks.addSession(task.id, { profileId: "relay", options: { model: "two" } });
+    expect(second.options.model).toBe("two");
+    await expect(service.tasks.addSession(task.id, { profileId: "relay", options: { model: "removed" } })).rejects.toThrow(/重新选择型号/);
+    expect(store.listSessions({ taskId: task.id })).toHaveLength(2);
+  });
+
   it("takes the name given (trimmed); blank or none, the session is named as before", async () => {
     const { task } = await service.tasks.createTask({ workspaceId: alpha.id, title: "任务" });
     const named = await service.tasks.addSession(task.id, { profileId: "p", title: "  查日志  " });

@@ -5,6 +5,7 @@ import { ConfirmDialog } from "../lib/ConfirmDialog.js";
 import { relativeTime } from "../lib/status.js";
 import { copyStatus, useRemote } from "./remote.js";
 import { AskRows, IncomingTaskRequests } from "./RemoteRequests.js";
+import { TeamPanel } from "./TeamPanel.js";
 import { PairDialog } from "./PairDialog.js";
 import { Modal } from "../lib/Modal.js";
 
@@ -122,6 +123,7 @@ export function RemoteDialog({
   const [pings, setPings] = useState<Record<string, RemotePingResult | "busy">>({});
   const [unpairing, setUnpairing] = useState<RemotePeer | null>(null);
   const [pairing, setPairing] = useState(false);
+  const [teamOpen, setTeamOpen] = useState<boolean | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [filter, setFilter] = useState("");
   // 刚失联 turns into 离线 by the clock alone; the next retry counts down while offline.
@@ -166,6 +168,9 @@ export function RemoteDialog({
   if (!remote) return shell(<div className="placeholder">读取中…</div>);
 
   const { connection } = remote;
+  if (remote.localTeam && (!remote.account || !remote.enabled)) {
+    return shell(<div className="remote-body"><TeamPanel link={link} remote={remote} /></div>);
+  }
   // 2026-10-30 (the user: 远程默认关闭，手动开启后才开；只开 Studio 未登录时关闭且无法开启): off until turned on here,
   // and it cannot be turned on without the AMO platform's login.
   if (!remote.account || connection.state === "off" || !remote.enabled) {
@@ -201,6 +206,7 @@ export function RemoteDialog({
     );
   }
 
+  const showTeam = teamOpen ?? (!!remote.localTeam && !remote.localTeam.running && remote.account.server === remote.localTeam.local);
   const devices = devicesOf(remote.peers);
   const copies = tasks.filter((t) => t.remote && !t.archivedAt);
   const waiting = remote.incoming.length + remote.taskRequests.length;
@@ -220,6 +226,7 @@ export function RemoteDialog({
     <>
       {shell(
         <div className="remote-body">
+          {remote.localTeam && showTeam && <TeamPanel link={link} remote={remote} />}
           <div className="remote-self" data-testid="remote-self">
             <span className="remote-self-line">
               <span data-testid="remote-account">{remote.account.name}</span>
@@ -447,9 +454,16 @@ export function RemoteDialog({
             })}
           </section>
         </div>,
-        <button type="button" className="btn-ghost small" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)} data-testid="remote-settings-open">
-          远程设置
-        </button>,
+        <>
+          {remote.localTeam && (
+            <button type="button" className="btn-ghost small" aria-expanded={showTeam} onClick={() => setTeamOpen(!showTeam)} data-testid="team-open">
+              {showTeam ? "收起服务器与账号" : "服务器与账号"}
+            </button>
+          )}
+          <button type="button" className="btn-ghost small" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)} data-testid="remote-settings-open">
+            远程设置
+          </button>
+        </>,
       )}
 
       {settingsOpen && (
@@ -475,7 +489,7 @@ export function RemoteDialog({
               <span className="settings-hint" data-testid="remote-awake-note">
                 有任务授权给在线的设备时，这台电脑不会自动睡眠（屏幕照常会关），免得那边用到一半断掉；设备都断开或授权都收回后恢复。托盘「完全退出」前也会先提醒。
               </span>
-              <span className="settings-hint">这台电脑主动连出到团队服务器，不对局域网开端口。</span>
+              <span className="settings-hint">{remote.localTeam ? "远程功能主动连接团队服务器。只有另外启动本机服务器时，才会监听局域网端口。" : "这台电脑主动连出到团队服务器，不对局域网开端口。"}</span>
             </div>
             <div className="remote-subsection" aria-label="远程功能" data-testid="remote-switch">
               <span className="remote-subheading">远程功能</span>

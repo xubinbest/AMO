@@ -234,7 +234,7 @@ export class StartWindow {
       icon: this.options.icon,
       // Like the first-run setup: the system's light or dark (the person's 主题 is the Host's to say), AMO's colours.
       backgroundColor: nativeTheme.shouldUseDarkColors ? "#111316" : "#efede8",
-      titleBarStyle: "hidden",
+      ...(process.platform === "darwin" ? { frame: false } : { titleBarStyle: "hidden" as const }),
       resizable: false,
       maximizable: false,
       fullscreenable: false,

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { DSH_DESKTOP_ARGS, dshDesktopDir, locateDshDesktop, type DshDesktopFound } from "@amo-studio/locate";
+import { dshDesktopCommand, dshDesktopDir, locateDshDesktop, type DshDesktopFound } from "@amo-studio/locate";
 import { DSH_IMAGE_MODEL_NAMES, type DshCheck, type DshStatus } from "@amo-studio/protocol";
 
 // Everything Studio relies on in DeepSeek Harness (stage 17, plans/done/stage-17-dsh.md; spikes s17-00/01): the desktop app
@@ -255,7 +255,6 @@ export function accountPatchYaml(file: string, model: string): string {
 // Where the app installs, its exe and its own command line: in @amo-studio/locate since 2026-10-28 (AMO 平台's 环境 page
 // looks for the app the same way).
 export { dshDesktopDir as desktopDir };
-const DESKTOP_ARGS = DSH_DESKTOP_ARGS;
 
 export interface DshDesktop {
   dir: string;
@@ -288,7 +287,8 @@ export function findDesktopDsh(env: NodeJS.ProcessEnv = process.env, chosen: str
   let version = known?.mtime === mtime ? known.version : null;
   if (known?.mtime !== mtime && askVersion) {
     try {
-      version = execFileSync(exe, [...DESKTOP_ARGS, cli, "--version"], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...env, ELECTRON_RUN_AS_NODE: "1" }, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+      const bin = dshDesktopCommand(app);
+      version = execFileSync(bin.command, [...bin.args, "--version"], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...env, ...bin.env }, stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
     } catch {
       version = null;
     }
@@ -317,7 +317,7 @@ export function resolveDsh(kv: KvStore, env: NodeJS.ProcessEnv = process.env, as
   const source = readDshSource(kv);
   if (source === "auto") {
     const desktop = findDesktopDsh(env, readDshDesktopPath(kv), askVersion);
-    if (desktop) return { kind: "desktop", path: desktop.dir, command: desktop.exe, args: [...DESKTOP_ARGS, desktop.cli], env: { ELECTRON_RUN_AS_NODE: "1" }, version: desktop.version, commit: null };
+    if (desktop) return { kind: "desktop", path: desktop.dir, ...dshDesktopCommand(desktop), version: desktop.version, commit: null };
   }
   const path = readDshPath(kv);
   if (!path) {

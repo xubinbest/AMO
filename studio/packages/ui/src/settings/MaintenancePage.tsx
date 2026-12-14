@@ -1,3 +1,4 @@
+import { isMac } from "../lib/platform.js";
 import { useEffect, useState } from "react";
 import type { MaintenanceCli, MaintenanceInfo } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
@@ -77,7 +78,7 @@ export function MaintenancePage({ link }: { link: HostLink }) {
         <section className="settings-section" aria-label="维护终端">
           <span className="settings-heading">维护终端</span>
           <span className="settings-hint">
-            在工程目录开一个 PowerShell 窗口，运行你自己的 Claude Code 或 Codex，和你平时在终端里开的一样：用你自己的登录、记忆和设置（~/.claude、~/.codex），不带 Studio 的模型、端点和密钥。
+            在工程目录打开{isMac ? "终端" : " PowerShell 窗口"}，运行你自己的 Claude Code 或 Codex，和你平时在终端里开的一样：用你自己的登录、记忆和设置（~/.claude、~/.codex），不带 Studio 的模型、端点和密钥。
           </span>
           {(["claude", "codex"] as const).map((cli) => {
             const exe = info ? info[cli] : null;

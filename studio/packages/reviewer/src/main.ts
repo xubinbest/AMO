@@ -100,7 +100,7 @@ function readTheme(): Theme {
 }
 
 async function start(): Promise<void> {
-  Menu.setApplicationMenu(null);
+  if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   mkdirSync(dataDir, { recursive: true });
   nativeTheme.themeSource = readTheme();
   ipcMain.handle("amo:theme", () => nativeTheme.themeSource);

@@ -28,6 +28,7 @@ import type { SignInEntry } from "../account-rows.js";
 // 2026-12-08): those finish their turn on the account their process was started on (runtime/account-moves.ts).
 
 const KEY = "settings:claude-accounts";
+const OFFICIAL_KEY = "settings:claude-official-accounts";
 const PLAN: Record<string, string> = { max: "Max", pro: "Pro", team: "Team", enterprise: "Enterprise", free: "Free" };
 export const DEFAULT_ACCOUNT = "default";
 
@@ -60,6 +61,8 @@ export interface AccountHome {
 }
 
 export interface ClaudeAccountsOptions {
+  /** Do not reuse an account directory linked to the terminal's settings.json. */
+  isolated?: boolean;
   /** The person's own Claude Code dir (~/.claude or their CLAUDE_CONFIG_DIR). */
   defaultDir: string;
   /** Whether they set CLAUDE_CONFIG_DIR themselves (otherwise the CLI is left to find ~/.claude and ~/.claude.json). */
@@ -87,6 +90,7 @@ export class ClaudeAccounts {
   private readonly listeners = new Set<() => void>();
   /** Accounts whose dir holds a login `claude auth status` says is none (asked when one was expired); told by noteStatus. */
   private readonly loggedOutIds = new Set<Id>();
+  private readonly confirmed = new Set<Id>();
   private processes: AccountProcesses | null = null;
 
   constructor(
@@ -134,7 +138,7 @@ export class ClaudeAccounts {
   private read(): Saved {
     let saved: Partial<Saved> = {};
     try {
-      saved = JSON.parse(this.store.getKv(KEY)?.value ?? "{}") as Partial<Saved>;
+      saved = JSON.parse(this.store.getKv(this.options.isolated ? OFFICIAL_KEY : KEY)?.value ?? "{}") as Partial<Saved>;
     } catch {
       saved = {};
     }
@@ -147,7 +151,7 @@ export class ClaudeAccounts {
   }
 
   private write(saved: Saved): void {
-    this.store.setKv(KEY, JSON.stringify(saved));
+    this.store.setKv(this.options.isolated ? OFFICIAL_KEY : KEY, JSON.stringify(saved));
   }
 
   currentId(): Id {
@@ -157,7 +161,7 @@ export class ClaudeAccounts {
   /** An account's name and the email `auth status` last gave (for host.log), or null when there is no such account. */
   describe(id: Id): { label: string; email: string | null } | null {
     const a = this.read().accounts.find((x) => x.id === id);
-    return a ? { label: labelOf(a, this.profileOf(a).email), email: this.profileOf(a).email ?? a.email ?? null } : null;
+    return a ? { label: labelOf(a, this.profileOf(a).email, this.options.isolated), email: this.profileOf(a).email ?? a.email ?? null } : null;
   }
 
   /** How many accounts there are (one: everything looks as before multi-account). */
@@ -173,12 +177,12 @@ export class ClaudeAccounts {
   }
 
   /** Every signed-in or not account's home, for reading quotas (no linking: nothing runs there). */
-  homes(): Array<AccountHome & { label: string; current: boolean; name: string | null; email: string | null; plan: string | null }> {
+  homes(): Array<AccountHome & { identity: string | null; signedOut: boolean; label: string; current: boolean; name: string | null; email: string | null; plan: string | null }> {
     const saved = this.read();
     return saved.accounts.map((a) => {
       const explicit = a.id !== DEFAULT_ACCOUNT || this.options.defaultExplicit;
       const claude = this.profileOf(a);
-      return { id: a.id, dir: a.dir, explicit, label: labelOf(a, claude.email), current: a.id === saved.current, name: claude.name, email: claude.email ?? a.email ?? null, plan: claude.plan ?? a.plan ?? null };
+      return { id: a.id, dir: a.dir, explicit, identity: claude.key ?? a.email ?? null, signedOut: this.loggedOut(a), label: labelOf(a, claude.email, this.options.isolated), current: a.id === saved.current, name: claude.name, email: claude.email ?? a.email ?? null, plan: claude.plan ?? a.plan ?? null };
     });
   }
 
@@ -188,7 +192,15 @@ export class ClaudeAccounts {
   }
 
   private signedOut(a: SavedAccount): boolean {
+    if (this.options.isolated) return this.loggedOut(a);
     return localClaudeSignedIn(a.dir) === false || this.loggedOut(a);
+  }
+
+  /** Let the CLI check its own macOS login once per Host run. Never substitute a key from settings. */
+  async requireOfficial(id = this.currentId()): Promise<void> {
+    if (!this.options.isolated || this.confirmed.has(id)) return;
+    await this.refresh(id);
+    if (!this.confirmed.has(id)) throw Object.assign(new Error("请在「设置 → 模型 → Claude」登录 Claude，或选择第三方 API 渠道。"), { code: "bad_request" });
   }
 
   /**
@@ -196,7 +208,7 @@ export class ClaudeAccounts {
    * 2026-12-09): someone on a third-party address only never signed in to an account, and their CLI works.
    */
   private loggedOut(a: SavedAccount): boolean {
-    return this.loggedOutIds.has(a.id) && !settingsHaveKey(a.dir);
+    return this.loggedOutIds.has(a.id) && (this.options.isolated || !settingsHaveKey(a.dir));
   }
 
   /** What `claude auth status` said of the account's login. */
@@ -214,9 +226,9 @@ export class ClaudeAccounts {
       const out = this.signedOut(a);
       return {
         id: a.id,
-        label: labelOf(a, claude.email),
+        label: labelOf(a, claude.email, this.options.isolated),
         named: !!a.label,
-        withTerminal: a.id === DEFAULT_ACCOUNT,
+        withTerminal: !this.options.isolated && a.id === DEFAULT_ACCOUNT,
         signIn: out ? "signed-out" : "ok",
         name: claude.name,
         email: claude.email ?? a.email ?? null,
@@ -243,10 +255,10 @@ export class ClaudeAccounts {
       const claude = this.profileOf(a);
       return {
         id: a.id,
-        label: labelOf(a, claude.email),
+        label: labelOf(a, claude.email, this.options.isolated),
         dir: a.dir,
         isDefault: a.id === DEFAULT_ACCOUNT,
-        signedIn: this.loggedOut(a) ? false : localClaudeSignedIn(a.dir),
+        signedIn: this.loggedOut(a) ? false : this.options.isolated ? (this.confirmed.has(a.id) ? true : null) : localClaudeSignedIn(a.dir),
         email: claude.email ?? a.email ?? null,
         plan: a.plan ?? null,
         claudeName: claude.name,
@@ -283,10 +295,11 @@ export class ClaudeAccounts {
 
   /** 切换: at once, whatever runs (R4-9); a signed-out account is refused. The answer waits for the idle processes to close. */
   async switchTo(id: Id): Promise<void> {
+    if (this.options.isolated) await this.requireOfficial(id);
     const saved = this.read();
     const a = this.require(saved, id);
     if (saved.current === id) return;
-    if (this.signedOut(a)) throw Object.assign(new Error(`账号「${labelOf(a, this.profileOf(a).email)}」还没登录，先登录再切换`), { code: "conflict" });
+    if (this.signedOut(a)) throw Object.assign(new Error(`账号「${labelOf(a, this.profileOf(a).email, this.options.isolated)}」还没登录，先登录再切换`), { code: "conflict" });
     const from = saved.current;
     saved.current = id;
     this.write(saved);
@@ -298,7 +311,7 @@ export class ClaudeAccounts {
   remove(id: Id): void {
     const saved = this.read();
     const a = this.require(saved, id);
-    if (a.id === DEFAULT_ACCOUNT) throw Object.assign(new Error("和终端共用的账号不能删除"), { code: "bad_request" });
+    if (a.id === DEFAULT_ACCOUNT) throw Object.assign(new Error(this.options.isolated ? "默认账号不能删除" : "和终端共用的账号不能删除"), { code: "bad_request" });
     if (saved.current === id) throw Object.assign(new Error("正在使用的账号不能删除：先切换到别的账号"), { code: "conflict" });
     const inUse = inUseText(this.processes?.on(id) ?? 0, "删除");
     if (inUse) throw Object.assign(new Error(inUse), { code: "conflict" });
@@ -335,7 +348,7 @@ export class ClaudeAccounts {
     if (this.logins.has(id)) return;
     const home = a.id === DEFAULT_ACCOUNT ? { id, dir: a.dir, explicit: this.options.defaultExplicit } : this.homeOf(a);
     const exe = (this.options.exe ?? requireClaudeCode)();
-    const child = spawn(exe, ["auth", "login"], { env: this.env(home), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(exe, ["auth", "login", ...(this.options.isolated ? ["--claudeai"] : [])], { ...(this.options.isolated ? { cwd: home.dir } : {}), env: this.env(home), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     const state: ClaudeAccountLogin = { state: "waiting", url: null, error: null };
     let output = "";
     const onData = (d: Buffer) => {
@@ -361,12 +374,13 @@ export class ClaudeAccounts {
       const signedIn = localClaudeSignedIn(a.dir) !== false;
       if (code === 0 && signedIn) {
         this.logins.delete(id);
+        if (!this.options.isolated) this.confirmed.add(id);
         this.loggedOutIds.delete(id);
         this.changed();
-        void this.refresh(id);
+        void this.refresh(id).catch(() => { /* The login succeeded. The person can check the account again later. */ });
         return;
       }
-      const last = output.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Paste code/i.test(l)).pop();
+      const last = this.options.isolated ? undefined : output.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Paste code/i.test(l)).pop();
       entry.state = { state: "failed", url: null, error: state.error ?? (err ? `启动 Claude Code 失败：${err.message}` : last ? `登录没有完成：${last}` : `登录没有完成（退出码 ${code ?? "无"}）`) };
       this.changed();
     };
@@ -404,13 +418,19 @@ export class ClaudeAccounts {
     const saved = this.read();
     const a = this.require(saved, id);
     const home = a.id === DEFAULT_ACCOUNT ? { id, dir: a.dir, explicit: this.options.defaultExplicit } : this.homeOf(a);
-    const status = await authStatus((this.options.exe ?? requireClaudeCode)(), this.env(home));
-    if (!status) return;
+    const status = await authStatus((this.options.exe ?? requireClaudeCode)(), this.env(home), 20_000, this.options.isolated ? { dir: home.dir, subscriptionOnly: true } : undefined);
+    if (!status) {
+      if (this.options.isolated) throw Object.assign(new Error("Claude Code 未返回登录状态，请稍后重试。"), { code: "bad_request" });
+      return;
+    }
     const now = this.read();
     const b = now.accounts.find((x) => x.id === id);
     if (!b) return;
+    if (this.options.isolated && settingsHaveKey(home.dir)) status.loggedIn = false;
     b.email = status.loggedIn ? (status.email ?? null) : null;
     b.plan = status.loggedIn ? (status.subscriptionType ?? null) : null;
+    if (status.loggedIn) this.confirmed.add(id);
+    else this.confirmed.delete(id);
     this.write(now);
     if (status.loggedIn) this.loggedOutIds.delete(id);
     else this.loggedOutIds.add(id);
@@ -455,17 +475,17 @@ export function claudeProfileOf(dir: string, explicit: boolean): ClaudeProfile {
 }
 
 /** The person's name for it, else who it is signed in as now (the email kept from an earlier sign-in only when that is not known). */
-function labelOf(a: SavedAccount, email: string | null): string {
-  return a.label || email || a.email || (a.id === DEFAULT_ACCOUNT ? "本机账号" : "新账号");
+function labelOf(a: SavedAccount, email: string | null, isolated = false): string {
+  return a.label || email || a.email || (a.id === DEFAULT_ACCOUNT ? (isolated ? "默认账号" : "本机账号") : "新账号");
 }
 
 /** `claude auth status --json` (CLI 2.1.268+): { loggedIn, email, subscriptionType, … }; null when it did not answer. */
-export function authStatus(exe: string, env: Record<string, string>, timeoutMs = 20_000): Promise<{ loggedIn: boolean; email?: string; subscriptionType?: string } | null> {
+export function authStatus(exe: string, env: Record<string, string>, timeoutMs = 20_000, options?: { dir: string; subscriptionOnly: boolean }): Promise<{ loggedIn: boolean; email?: string; subscriptionType?: string } | null> {
   return new Promise((resolveStatus) => {
     let out = "";
     let child: ChildProcess;
     try {
-      child = spawn(exe, ["auth", "status", "--json"], { env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+      child = spawn(exe, ["auth", "status", "--json"], { env, cwd: options?.dir, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     } catch {
       return resolveStatus(null);
     }
@@ -477,8 +497,9 @@ export function authStatus(exe: string, env: Record<string, string>, timeoutMs =
     child.on("close", () => {
       clearTimeout(timer);
       try {
-        const v = JSON.parse(out.slice(out.indexOf("{"))) as { loggedIn?: unknown; email?: unknown; subscriptionType?: unknown };
-        resolveStatus({ loggedIn: v.loggedIn === true, ...(typeof v.email === "string" ? { email: v.email } : {}), ...(typeof v.subscriptionType === "string" ? { subscriptionType: v.subscriptionType } : {}) });
+        const v = JSON.parse(out.slice(out.indexOf("{"))) as { loggedIn?: unknown; authMethod?: unknown; email?: unknown; subscriptionType?: unknown };
+        const loggedIn = v.loggedIn === true && (!options?.subscriptionOnly || !v.authMethod || v.authMethod === "claude.ai" || v.authMethod === "oauth");
+        resolveStatus({ loggedIn, ...(typeof v.email === "string" ? { email: v.email } : {}), ...(typeof v.subscriptionType === "string" ? { subscriptionType: v.subscriptionType } : {}) });
       } catch {
         resolveStatus(null);
       }

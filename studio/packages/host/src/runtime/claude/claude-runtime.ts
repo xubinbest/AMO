@@ -1,3 +1,4 @@
+import { terminalProgram } from "../../terminal/launcher.js";
 import { randomUUID } from "node:crypto";
 import type { ApprovalRules } from "../../core/approval-rules.js";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -41,7 +42,7 @@ import { BLOCKED_COMMANDS, claudeCommands } from "./commands.js";
 import type { ClaudeCore } from "./core.js";
 import { newLive, type Live, type LiveInput } from "./live.js";
 import { ClaudeMessages } from "./messages.js";
-import { askCommands, askModels, askOnce, CLI_SETTING_SOURCES, withTimeout } from "./probe.js";
+import { askCommands, askModels, askOnce, askUsage, CLI_SETTING_SOURCES, skillPlugins, withTimeout } from "./probe.js";
 import { ClaudeSubagents } from "./subagents.js";
 import { firstLine } from "./tool-use.js";
 import { requireClaudeCode } from "./executable.js";
@@ -75,6 +76,9 @@ export { askedQuestions, describeToolUse, retryReason } from "./tool-use.js";
 // the turn's rows (turns.ts), loops and usage limits (wake-control.ts) and the quota (usage-tracker.ts) are parts.
 
 export interface ClaudeRuntimeOptions {
+  /** The selected channel, never a project's .claude/settings*.json, controls the provider and credential. */
+  isolated?: boolean;
+  skillPlugin?: string;
   store: Store;
   profiles: readonly ModelProfile[];
   providers: Record<string, ClaudeProviderDef>;
@@ -209,7 +213,19 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
       log: (line) => this.emit("log", line),
     });
     this.accounts.setProcesses({ switched: (from, to) => this.accountSwitched(from, to), staying: () => this.staying(), on: (id) => [...this.processes].filter((l) => l.account === id).length });
-    this.usageTracker = new ClaudeUsageTracker(this.store, { accounts: this.accounts, baseUrl: (p) => (p.provider ? this.options.providers[p.provider]?.baseUrl : undefined), log: (line) => this.emit("log", line) });
+    // Model and usage probes need a working directory even before the first session.
+    if (options.isolated) mkdirSync(options.claudeHome, { recursive: true, mode: 0o700 });
+    this.usageTracker = new ClaudeUsageTracker(this.store, {
+      accounts: this.accounts,
+      isolated: options.isolated,
+      probe: async (profile, home) => {
+        await this.accounts.requireOfficial(home.id);
+        const env = claudeEnv(profile, options.providers, options.credentials, { dir: home.dir, explicit: true, login: "local" }, options.baseEnv);
+        return askUsage(env, options.claudeHome);
+      },
+      baseUrl: (p) => (p.provider ? this.options.providers[p.provider]?.baseUrl : undefined),
+      log: (line) => this.emit("log", line),
+    });
     this.wake = new ClaudeWake(this.core, (sessionId, live) => {
       const profileId = this.store.getSession(sessionId)?.profileId;
       return profileId ? this.usageTracker.usedUpUntil(this.limitKey(profileId, live.account), this.now().getTime()) : null;
@@ -262,6 +278,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   async startSession(input: { taskId: Id | null; topicId: Id | null; squadId?: Id; profileId: Id; workspace: Workspace; title?: string; text?: string; by?: MessageSender; options?: SessionOptions; resumeFrom?: string }): Promise<Session> {
     const profile = this.profile(input.profileId);
+    if (this.options.isolated && this.isSubscription(profile)) await this.accounts.requireOfficial();
     if (input.resumeFrom) return this.resumeOutside(input, profile, input.resumeFrom);
     // Fail early (missing provider, key or login) rather than on the first message.
     const home = this.newHome(profile);
@@ -309,6 +326,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
   async askOnce(_runtime: "claude" | "codex", req: AskOnceRequest): Promise<string> {
     const profile = this.options.profiles.find((p) => p.runtime === "claude" && this.isSubscription(p));
     if (!profile) throw Object.assign(new Error("这个 Studio 没有 Claude 订阅的模型"), { code: "conflict" });
+    if (this.options.isolated) await this.accounts.requireOfficial();
     const home = this.newHome(profile);
     if (home.login !== "local") throw Object.assign(new Error("Claude 没有用本机 Claude Code 的登录：在 设置 → 模型 里打开"), { code: "conflict" });
     const env = claudeEnv(profile, this.options.providers, this.options.credentials, home, this.options.baseEnv);
@@ -420,6 +438,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     const sessionId = session.id;
     await this.closing.get(sessionId);
     await this.leaveOldAccount(sessionId);
+    if (this.options.isolated && !this.live.has(sessionId) && this.isSubscription(this.profile(session.profileId))) await this.accounts.requireOfficial();
     const live = this.ensureLive(session, options.startOver === true);
     // Not into a `/` command (what follows one is the command's): the message after it says so.
     if (live.startedOver && !(typeof content === "string" && parseSlashCommand(content))) {
@@ -584,6 +603,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     const parent = this.requireSession(sessionId);
     if (parent.kind === "sub") throw Object.assign(new Error("Claude 的子 agent 没有独立的对话，不能分支"), { code: "read_only" });
     const profile = this.profile(spec.profileId ?? parent.profileId);
+    if (this.options.isolated && profile.id !== parent.profileId) throw Object.assign(new Error("独立渠道不能跨账号分支，请在目标渠道新建会话。"), { code: "bad_request" });
     const workspace = this.store.getWorkspace(parent.workspaceId);
     if (!workspace || !parent.runtimeRef) throw new Error(`session ${sessionId} cannot be forked`);
     const home = this.homeOf(parent.id);
@@ -837,7 +857,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
    * Hands the session to a terminal: closes Studio's own process for it, remembers how far the transcript went, and
    * marks the session read-only. Returns what the terminal should run; the key is only in `env`.
    */
-  async handoff(sessionId: Id): Promise<{ command: string; cwd: string; env: Record<string, string> }> {
+  async handoff(sessionId: Id): Promise<{ command: string; argv?: string[]; cwd: string; env: Record<string, string> }> {
     const session = this.writable(sessionId);
     if (this.live.get(sessionId)?.running) throw Object.assign(new Error("回复还在生成，等这一轮结束或先打断，再交给终端"), { code: "conflict" });
     const exe = requireClaudeCode();
@@ -853,8 +873,8 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     this.store.setKv(handoffKey(sessionId), String(seen));
     this.updateSession(sessionId, { writer: "terminal-handoff" });
     // The Claude Code the sessions run on, so the transcript format matches; never the "auto" permission mode.
-    const resume = hasTranscript(ref, home) ? `--resume ${ref}` : `--session-id ${ref}`;
-    return { command: `& '${exe.replace(/'/g, "''")}' ${resume} --permission-mode default`, cwd: workspace.path, env };
+    const resume = hasTranscript(ref, home) ? "--resume" : "--session-id";
+    return { ...terminalProgram(exe, [resume, ref, "--permission-mode", "default", ...(this.options.isolated ? ["--setting-sources", ""] : [])]), cwd: workspace.path, env };
   }
 
   /** Takes a handed-off session back and imports what the terminal added to the transcript. */
@@ -922,6 +942,10 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     }
   }
 
+  skillsChanged(): void {
+    this.commandCache.clear();
+  }
+
   private async probeCommands(session: Session): Promise<SdkSlashCommand[]> {
     const workspace = this.store.getWorkspace(session.workspaceId);
     if (!workspace) throw new Error(`workspace ${session.workspaceId} not found`);
@@ -929,7 +953,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     const cached = this.commandCache.get(key);
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.list;
     const env = claudeEnv(this.profile(session.profileId), this.options.providers, this.options.credentials, this.homeOf(session.id), this.options.baseEnv);
-    const list = await askCommands(env, workspace.path);
+    const list = await askCommands(env, workspace.path, this.options.isolated, this.options.skillPlugin);
     this.commandCache.set(key, { at: Date.now(), list });
     return list;
   }
@@ -1065,9 +1089,9 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
       options: {
         cwd: workspace.path,
         env,
-        // As in a terminal: CLAUDE.md, settings, hooks, commands and skills of the project and of the config dir (Studio's
-        // own with the token, the person's with the local login).
-        settingSources: CLI_SETTING_SOURCES,
+        // settings.json can supply a different BASE_URL and replace the selected API key.
+        settingSources: this.options.isolated ? [] : CLI_SETTING_SOURCES,
+        ...skillPlugins(this.options.skillPlugin),
         // Claude Code's own system prompt, as in a terminal (without it the SDK sends a one-line prompt), plus a project's
         // AGENTS.md when it has no CLAUDE.md, and what AMO is (R3-28).
         systemPrompt: { type: "preset", preset: "claude_code", ...(append ? { append } : {}) },

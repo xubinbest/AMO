@@ -20,12 +20,15 @@ export const CHANNELS_KEY = "modelChannels";
 export const HIDDEN_PROFILES_KEY = "hiddenProfiles";
 
 interface StoredChannel {
+  /** One-way import identity only: not a link to a live config or credential. */
+  switchRef?: string;
+  reasoningEffort?: string;
   id: string;
   kind: ChannelKind;
   label: string;
   baseUrl: string;
   model: string | null;
-  /** DSH: the site's own model names. */
+  /** Absent on older GPT/Claude channels until the user chooses a list. */
   models?: string[];
   /** DSH: which of them take pictures, once the person said so (2026-11-11); absent = DSH_IMAGE_MODELS among them. */
   imageModels?: string[];
@@ -75,6 +78,23 @@ function httpUrl(value: unknown, what: string): string {
   return v.replace(/\/+$/, "");
 }
 
+/** Discovery and Mac DSH launches use the same route constraints, including for older saved channels. */
+export function validateModelUrl(base: string, kind: ChannelKind): void {
+  const parsed = URL.canParse(base) ? new URL(base) : null;
+  if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || /[?#\\\s]/.test(base)) throw new ChannelError("bad_request", "请检查渠道网址，不能包含账号、密码或查询参数");
+  if ((kind !== "dsh" || process.platform === "darwin") && parsed.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) throw new ChannelError("bad_request", "请使用 HTTPS 或本机地址");
+}
+
+/** The DeepSeek balance template is hard-wired to the official API, not to the channel's relay. */
+export function validateDshBalance(baseUrl: string, config: BalanceConfig | null): void {
+  if (!config) return;
+  if (config.template === "deepseek" || config.template === "deepseek-account") throw new ChannelError("bad_request", "第三方渠道不能用 DeepSeek 官方余额接口");
+  if (config.url) {
+    const url = config.url.replaceAll("{{baseUrl}}", baseUrl).replaceAll("{{apiKey}}", "key");
+    if (!URL.canParse(url) || new URL(url).origin !== new URL(baseUrl).origin) throw new ChannelError("bad_request", "余额查询地址必须与 DeepSeek 渠道同源");
+  }
+}
+
 /** A model id: one word, no spaces. */
 function modelId(value: unknown, what: string): string | null {
   if (value === null || value === undefined) return null;
@@ -94,7 +114,7 @@ function imageList(value: unknown, models: readonly string[]): string[] {
   return modelList(value).filter((m) => models.includes(m));
 }
 
-/** A DSH channel's model names: one word each, no repeats; [] when none. */
+/** A channel's model names: one word each, no repeats; [] when none. */
 export function modelList(value: unknown): string[] {
   if (value === null || value === undefined) return [];
   if (!Array.isArray(value)) throw new ChannelError("bad_request", "models 要是一组模型名");
@@ -105,6 +125,19 @@ export function modelList(value: unknown): string[] {
   }
   if (out.length > CHANNEL_MODELS_MAX) throw new ChannelError("bad_request", `模型最多 ${CHANNEL_MODELS_MAX} 个`);
   return out;
+}
+
+/** Never interpret an empty selection as permission to show the whole CLI catalog. */
+export function selectedModels(value: unknown): string[] {
+  const names = modelList(value);
+  if (!names.length) throw new ChannelError("bad_request", "请至少选择一个型号");
+  if (names.some((m) => /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(m))) throw new ChannelError("bad_request", "型号含有无效字符");
+  return names;
+}
+
+function setModels(c: StoredChannel, value: unknown): void {
+  c.models = selectedModels(value);
+  if (!c.model || !c.models.includes(c.model)) c.model = c.models[0]!;
 }
 
 /** DSH's id of a model on its DeepSeek route (`deepseek-official/<name>`); the name itself may hold a "/". */
@@ -199,14 +232,21 @@ export class ChannelRegistry {
     return this.stored().some((c) => c.id === profileId);
   }
 
-  create(input: ChannelInput): ModelChannel {
+  alreadyImported(ref: string): boolean {
+    return this.stored().some((c) => c.switchRef === ref);
+  }
+
+  create(input: ChannelInput, imported?: { ref: string; effort?: string }): ModelChannel {
+    const switchRef = imported?.ref;
     const kind = input.kind;
     if (kind !== "claude" && kind !== "codex" && kind !== "dsh") throw new ChannelError("bad_request", "渠道类型只能是 claude、codex 或 dsh");
+    if (switchRef && this.alreadyImported(switchRef)) throw new ChannelError("conflict", "已导入，不会覆盖现有配置");
     let id: string;
     do id = `ch-${randomBytes(4).toString("hex")}`;
     while (this.profiles.some((p) => p.id === id));
     const channel: StoredChannel = {
       id,
+      ...(switchRef ? { switchRef, reasoningEffort: imported?.effort } : {}),
       kind,
       label: text(input.label, "名字", 40),
       baseUrl: httpUrl(input.baseUrl, "网址"),
@@ -220,12 +260,38 @@ export class ChannelRegistry {
       channel.claudeAuth = input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer";
     }
     if (kind === "dsh") {
-      channel.models = modelList(input.models);
+      if (process.platform === "darwin") {
+        validateModelUrl(channel.baseUrl, kind);
+        validateDshBalance(channel.baseUrl, channel.balance);
+        if (!secret(input.key, "Key")) throw new ChannelError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
+        channel.models = selectedModels(input.models ?? (channel.model ? [channel.model] : []));
+        if (channel.model && !channel.models.includes(channel.model)) channel.model = null;
+      } else channel.models = modelList(input.models);
       if (input.imageModels !== undefined) channel.imageModels = imageList(input.imageModels, channel.models);
-    }
+    } else if (input.models !== undefined) setModels(channel, input.models);
     this.checkLabel(channel.label, id);
-    this.applySecrets(channel, input);
-    this.save([...this.stored(), channel]);
+    if (switchRef) {
+      const store = this.writable();
+      if (!store || !input.key) throw new ChannelError("read_only", "未能保存到钥匙串");
+      const key = keyId(id);
+      if (store.read(key)) throw new ChannelError("conflict", "凭据名称冲突，请重试");
+      const previous = this.stored();
+      try {
+        this.applySecrets(channel, input);
+        if ((store.readStored ? store.readStored(key) : store.read(key)) !== input.key) throw new ChannelError("read_only", "钥匙串校验失败");
+        this.save([...previous, channel]);
+      } catch (err) {
+        try {
+          if (this.isChannel(id)) this.save(previous);
+        } finally {
+          store.remove(key);
+        }
+        throw err;
+      }
+    } else {
+      this.applySecrets(channel, input);
+      this.save([...this.stored(), channel]);
+    }
     return this.view(channel);
   }
 
@@ -240,14 +306,30 @@ export class ChannelRegistry {
       if (input.smallModel !== undefined) c.smallModel = modelId(input.smallModel, "快速模型");
       if (input.claudeAuth !== undefined) c.claudeAuth = input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer";
     }
-    if (c.kind === "dsh" && input.models !== undefined) c.models = modelList(input.models);
+    if (c.kind === "dsh") {
+      if (process.platform === "darwin") {
+        validateModelUrl(c.baseUrl, c.kind);
+        if (c.baseUrl !== before.baseUrl && !secret(input.key, "Key")) throw new ChannelError("bad_request", "网址已更改，请重新填写 Key");
+      }
+      if (input.models !== undefined) {
+        c.models = process.platform === "darwin" ? selectedModels(input.models) : modelList(input.models);
+        if (c.model && !c.models.includes(c.model)) c.model = null;
+        if (c.imageModels) {
+          const previous = new Set(channelImageModels(before));
+          c.imageModels = c.models.filter((m) => before.models?.includes(m) ? previous.has(m) : DSH_IMAGE_MODELS.has(m));
+        }
+      }
+    }
+    if (c.kind !== "dsh" && (input.models !== undefined || c.models)) setModels(c, input.models === undefined ? c.models : input.models);
     if (c.kind === "dsh" && input.imageModels !== undefined) c.imageModels = imageList(input.imageModels, c.models ?? []);
     if (input.balance !== undefined) c.balance = balanceConfig(input.balance);
+    if (process.platform === "darwin" && c.kind === "dsh") validateDshBalance(c.baseUrl, c.balance);
     this.checkLabel(c.label, id);
     const keyBefore = this.keyOf(before);
     this.applySecrets(c, input);
     this.save(this.stored().map((x) => (x.id === id ? c : x)));
-    const routingChanged = c.baseUrl !== before.baseUrl || c.model !== before.model || String(c.models ?? []) !== String(before.models ?? []) || c.label !== before.label || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore;
+    // A change to the picker alone needs no server restart. Codex receives the model on thread/start.
+    const routingChanged = c.baseUrl !== before.baseUrl || c.model !== before.model || (c.kind === "dsh" && String(c.models ?? []) !== String(before.models ?? [])) || c.label !== before.label || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore;
     return { channel: this.view(c), routingChanged };
   }
 
@@ -277,6 +359,14 @@ export class ChannelRegistry {
   /** What a balance query of this profile needs, or null when it has none. */
   balanceOf(profileId: string): { baseUrl: string; config: BalanceConfig; key: string | null; accessToken: string | null; accountFile?: string } | null {
     const c = this.stored().find((x) => x.id === profileId);
+    if (process.platform === "darwin" && c?.kind === "dsh" && c.balance) {
+      try {
+        validateModelUrl(c.baseUrl, c.kind);
+        validateDshBalance(c.baseUrl, c.balance);
+      } catch {
+        return null;
+      }
+    }
     if (c) return c.balance ? { baseUrl: c.baseUrl, config: c.balance, key: this.keyOf(c), accessToken: this.read(accessId(c.id)) } : null;
     const b = this.options.builtinBalance?.[profileId];
     if (!b) return null;
@@ -302,6 +392,12 @@ export class ChannelRegistry {
     if (!key || !chosen) return null;
     if (c.kind === "codex") return { api: "responses", baseUrl: c.baseUrl, key, model: chosen, auth: "bearer" };
     return { api: "messages", baseUrl: c.baseUrl, key, model: chosen, auth: c.kind === "claude" ? (c.claudeAuth ?? "bearer") : "both" };
+  }
+
+  /** A saved key may only be used at its own address for discovery. No balance token is needed. */
+  modelSource(id: string) {
+    const c = this.require(id);
+    return { baseUrl: c.baseUrl, kind: c.kind, claudeAuth: c.claudeAuth, key: this.keyOf(c) };
   }
 
   /** The key and New API token a draft (the dialog's 测试) would use, falling back to what `id` has stored. */
@@ -374,12 +470,13 @@ export class ChannelRegistry {
 
   /** Saves or removes the channel's own key and token, or points it at old AMO's key. */
   private applySecrets(c: StoredChannel, input: ChannelInput): void {
+    if (process.platform === "darwin" && c.kind === "dsh" && input.keyFrom) throw new ChannelError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
     if (input.keyFrom !== undefined) c.keyFrom = input.keyFrom ? this.amoKey(input.keyFrom) : null;
     const key = input.key !== undefined ? secret(input.key, "Key") : undefined;
     const token = input.accessToken !== undefined ? secret(input.accessToken, "令牌") : undefined;
     if (key === undefined && token === undefined) return;
     const store = this.writable();
-    if (!store) throw new ChannelError("read_only", "这台电脑上不能保存 Key（没有 Windows 凭据管理器）");
+    if (!store) throw new ChannelError("read_only", "这台电脑上不能保存 Key（系统凭据存储不可用）");
     if (key !== undefined) {
       if (key) {
         store.write(keyId(c.id), key);
@@ -400,7 +497,7 @@ export class ChannelRegistry {
       baseUrl: c.baseUrl,
       model: c.model,
       ...(c.kind === "claude" ? { smallModel: c.smallModel ?? null, claudeAuth: c.claudeAuth ?? "bearer" } : {}),
-      ...(c.kind === "dsh" ? { models: c.models ?? [], imageModels: channelImageModels(c) } : {}),
+      ...(c.kind === "dsh" ? { models: c.models ?? [], imageModels: channelImageModels(c) } : c.models ? { models: c.models } : {}),
       keySaved: !!this.keyOf(c),
       keyFrom: c.keyFrom,
       balance: c.balance,
@@ -426,11 +523,11 @@ export class ChannelRegistry {
     const next: ModelProfile[] = builtins.map((p) => ({ ...p, ...(hidden.has(p.id) ? { hidden: true } : {}), ...(builtinBalance?.[p.id] ? { balance: true } : {}) }));
     for (const c of channels) {
       const credentialId = c.keyFrom ?? keyId(c.id);
-      const flags = { custom: true, ...(hidden.has(c.id) ? { hidden: true } : {}), ...(c.balance ? { balance: true } : {}) };
+      const flags = { custom: true, ...(hidden.has(c.id) ? { hidden: true } : {}), ...(c.balance ? { balance: true } : {}), ...(c.kind !== "dsh" && c.models?.length ? { selectedModels: c.models } : {}) };
       if (c.kind === "codex") {
         const provider = codexProviderId(c.id);
         codexProviders[provider] = { name: c.label, baseUrl: c.baseUrl, wireApi: "responses", envKey: `AMO_${c.id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_KEY` };
-        next.push({ id: c.id, label: c.label, runtime: "codex", provider, model: c.model, credentialId, ...flags });
+        next.push({ id: c.id, label: c.label, runtime: "codex", provider, model: c.model, ...(c.reasoningEffort ? { reasoningEffort: c.reasoningEffort } : {}), credentialId, ...flags });
       } else if (c.kind === "dsh") {
         // DSH talks to the channel's address with its key. Its models: the site's own names when the channel lists
         // them (DSH gets them as its catalog), else DSH's built-in ones; both as `deepseek-official/<name>`.
@@ -438,12 +535,12 @@ export class ChannelRegistry {
         dshProviders[c.id] = { baseUrl: c.baseUrl, ...(models.length ? { models, imageModels: channelImageModels(c) } : {}) };
         const first = c.model ?? models[0];
         const model = first ? dshRouteModel(first) : null;
-        next.push({ id: c.id, label: c.label, runtime: "dsh", provider: c.id, model, credentialId, ...flags });
+        next.push({ id: c.id, label: c.label, runtime: "dsh", provider: c.id, model, credentialId, ...flags, ...(models.length ? { selectedModels: models.map(dshRouteModel) } : {}) });
       } else {
         claudeProviders[c.id] = {
           baseUrl: c.baseUrl,
           ...(c.claudeAuth === "x-api-key" ? { keyEnv: "ANTHROPIC_API_KEY" as const } : {}),
-          ...(c.model ? { models: channelModels(c.model) } : {}),
+          ...(c.models?.length ? { models: c.models.map((id) => ({ id, label: id, efforts: CLAUDE_EFFORTS })) } : c.model ? { models: channelModels(c.model) } : {}),
           ...(c.smallModel ? { env: { ANTHROPIC_DEFAULT_HAIKU_MODEL: c.smallModel } } : {}),
         };
         next.push({ id: c.id, label: c.label, runtime: "claude", provider: c.id, model: c.model, credentialId, ...flags });

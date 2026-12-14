@@ -1,3 +1,4 @@
+import { revealLabel } from "../lib/platform.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, type MouseEvent } from "react";
 import type { GitChangedFile } from "@amo-studio/protocol";
 import { FileTypeIcon } from "../files/FileTypeIcon.js";
@@ -218,7 +219,7 @@ export function FileMenu({ at, vscode, onOpen, onClose }: { at: FileMenuAt; vsco
           vscode && act("vscode", "用 VS Code 打开", "V"),
           !remote && isWebPage(at.file.path) && act("browser", "用浏览器打开", "W", "在系统默认浏览器里打开"),
         ],
-        ...(remote ? [] : [[act("explorer", "在资源管理器中显示", "E")]]),
+        ...(remote ? [] : [[act("explorer", revealLabel, "E")]]),
         [act("copy", "复制路径", "C")],
       ]}
     />

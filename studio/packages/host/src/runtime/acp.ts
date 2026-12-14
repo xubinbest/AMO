@@ -16,6 +16,8 @@ export interface AcpSpawn {
   env: NodeJS.ProcessEnv;
   /** Where the process's stderr goes (appended). */
   logFile?: string;
+  /** Do not retain stderr or include it in exit errors (the CLI can print sign-in links). */
+  privateStderr?: boolean;
   /** The agent's name in errors the person reads (default "DSH"). */
   label?: string;
 }
@@ -71,6 +73,7 @@ export class AcpConnection extends EventEmitter<AcpEvents> {
       this.log = null;
     }
     this.child.stderr.on("data", (chunk: Buffer) => {
+      if (spec.privateStderr) return;
       this.log?.write(chunk);
       this.stderrTail = (this.stderrTail + chunk.toString("utf8")).slice(-2000);
     });

@@ -1,3 +1,5 @@
+import { macSupportDir } from "@amo-studio/account";
+import { macSearchPath } from "@amo-studio/locate";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { StartHostOptions } from "./host-process.js";
@@ -16,7 +18,8 @@ import { HOST_START_FAILED, HOST_START_STEP, HOST_START_STEP_LABELS, type HostSt
 // (testkit's fake-agy-agent.js) adds the Gemini profile running that one instead of agy.
 
 const studioRoot = resolve(fileURLToPath(import.meta.url), "..", "..", "..", "..");
-const dataDir = process.env.AMO_STUDIO_DATA_DIR ?? join(studioRoot, ".data");
+if (process.platform === "darwin") process.env.PATH = macSearchPath(process.env.PATH);
+const dataDir = process.env.AMO_STUDIO_DATA_DIR ?? (process.platform === "darwin" ? macSupportDir("AMO Studio Dev") : join(studioRoot, ".data"));
 const version = process.env.AMO_STUDIO_VERSION || "dev";
 
 const OFFLINE = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
@@ -35,7 +38,7 @@ function testModelOptions({ StaticCredentialReader, resolveNode, probe }: TestMo
   const MOCK_CLAUDE_MODELS = ["mock-claude", "mock-claude-b"].map((id) => ({ id, label: id, efforts: ["low", "medium", "high", "xhigh", "max"], ...(id === "mock-claude" ? { isDefault: true, fast: { tier: probe.CLAUDE_FAST_TIER, description: probe.CLAUDE_FAST_NOTE } } : {}) }));
   const claudeUrl = process.env.AMO_STUDIO_TEST_CLAUDE_URL;
   const dshAgent = process.env.AMO_STUDIO_TEST_DSH_AGENT;
-  const agyAgent = process.env.AMO_STUDIO_TEST_AGY_AGENT;
+  const agyAgent = process.env.AMO_STUDIO_TEST === "1" ? process.env.AMO_STUDIO_TEST_AGY_AGENT : undefined;
   // Under Electron the Host's own executable is Electron: the agent runs on the system's Node, as DSH would.
   const node = dshAgent || agyAgent ? resolveNode() : null;
   return {
@@ -49,7 +52,7 @@ function testModelOptions({ StaticCredentialReader, resolveNode, probe }: TestMo
           ]
         : []),
       ...(dshAgent ? [{ id: "dsh-mock", label: "Mock DSH", runtime: "dsh" as const, provider: "deepseek-official", model: null, credentialId: "mock" }] : []),
-      ...(agyAgent ? [{ id: "agy-gemini", label: "Gemini", runtime: "agy" as const, provider: "google", model: null }] : []),
+      ...(agyAgent ? [{ id: "agy-gemini", label: "Antigravity", runtime: "agy" as const, provider: "google", model: null }] : []),
     ],
     ...(dshAgent && node ? { dshAgent: { command: node, args: [dshAgent] } } : {}),
     ...(agyAgent && node ? { agyAgent: { command: node, args: [agyAgent] }, agyEnv: { ...process.env, FAKE_AGY_HOME: join(dataDir, "fake-agy") }, agyGeminiDir: join(dataDir, "fake-agy") } : {}),
@@ -165,7 +168,7 @@ try {
     // The AMO platform's login and device in %APPDATA%\AMO (AMO_HOME moves it; e2e runs set it): for 远程 (2026-10-29),
     // 会话里用中转 and the 问题页 (core/teamlink.ts, 2026-11-05).
     teamLink: {},
-    remote: {},
+    remote: process.platform === "darwin" && process.env.AMO_STUDIO_TEST !== "1" ? { embedded: { dataDir: join(dataDir, "team-relay") } } : {},
   });
   console.log(`AMO Studio Host ${version} listening on ${host.info.url} (data: ${dataDir}; started in ${since()})`);
   reportTo = (err) => host.service.reportError(err);

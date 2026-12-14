@@ -435,6 +435,8 @@ function applyShortcut(): ShortcutStatus {
 
 /** Starts with Windows (in the tray only) or not. */
 function setOpenAtLogin(on: boolean): void {
+  // The Mac bundle's login item would open Studio itself, not the --amo-app=notes entry.
+  if (process.platform === "darwin") return;
   if (testMode) {
     (globalThis as { __notesOpenAtLogin?: boolean }).__notesOpenAtLogin = on;
     return;
@@ -530,8 +532,9 @@ function createTray(): void {
 async function start(): Promise<void> {
   mkdirSync(home, { recursive: true });
   // No application menu: Alt+1…9 switch pages, and Alt must not wake a hidden menu.
-  Menu.setApplicationMenu(null);
+  if (process.platform !== "darwin") Menu.setApplicationMenu(null);
   // Started to be shown (not in the tray only): the bar right away, before anything else loads.
+  if (process.platform === "darwin" && startHidden) app.dock?.hide();
   if (!startHidden) openSplash();
   store = new NotesStore(home);
   nativeTheme.themeSource = store.settings().theme;

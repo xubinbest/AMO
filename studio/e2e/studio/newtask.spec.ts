@@ -351,6 +351,23 @@ test("设置 → 默认路径: 选择文件夹 starts there when adding a projec
   await screenshot(studio.app, "stage-16", "S16-A-default-folder", page);
   await page.keyboard.press("Escape");
 
+  if (process.platform === "darwin") {
+    // Exercise the native bridge, including cancel, without opening an interactive system dialog.
+    await page.getByRole("button", { name: "+ 添加项目" }).click();
+    const choose = page.getByRole("button", { name: "选择文件夹…" });
+    await choose.click();
+    await expect.poll(() => studio!.app.evaluate(() =>
+      (globalThis as { __amoPickDirectory?: { started: string[] } }).__amoPickDirectory?.started,
+    )).toEqual([root]);
+    await studio.app.evaluate((_, answer) => {
+      (globalThis as { __amoPickDirectory?: { answer: string | null } }).__amoPickDirectory!.answer = answer;
+    }, game);
+    await choose.click();
+    await expect.poll(async () => (await studio!.api<StateSnapshot>("GET", "/api/state")).workspaces.some((w) => w.path === game)).toBe(true);
+    await expect(page.getByTestId("scope-ws-game")).toBeVisible();
+    return;
+  }
+
   // Adding a project: Studio's own picker (2026-10-25) starts at the default path; a folder made and one renamed
   // there; the folder picked becomes the project.
   mkdirSync(join(root, "old"));

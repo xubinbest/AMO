@@ -43,6 +43,8 @@ export interface CodexServerManagerEvents {
 }
 
 export interface CodexServerManagerOptions {
+  /** One CLI home and only the selected provider's credentials for each server. */
+  isolated?: boolean;
   dataDir: string;
   profiles: readonly ModelProfile[];
   credentials: CredentialReader;
@@ -108,6 +110,19 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
   handle(profileId: string): CodexServerHandle | null {
     const h = this.entries.get(profileId)?.handle;
     return h?.client.isOpen ? h : null;
+  }
+
+  /** Codex performs OAuth. No auth file, refresh token or API key crosses into the settings window. */
+  async chatGpt(action: "check" | "login"): Promise<{ signedIn: boolean; authUrl?: string }> {
+    if (!this.options.isolated) throw new Error("需要独立的 Codex 目录");
+    const { client } = await this.ensure("codex-default");
+    if (action === "check") {
+      const { account } = await client.request("account/read", { refreshToken: false });
+      return { signedIn: account?.type === "chatgpt" };
+    }
+    const result = await client.request("account/login/start", { type: "chatgpt" });
+    if (result.type !== "chatgpt" || new URL(result.authUrl).origin !== "https://auth.openai.com") throw new Error("无效的登录地址");
+    return { signedIn: false, authUrl: result.authUrl };
   }
 
   /** Stops one server and forgets its pid; port and token are kept for the next start. */
@@ -199,6 +214,7 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
   private async start(entry: Entry): Promise<CodexServerHandle> {
     // A server left running by a previous Host keeps its sessions alive; reuse it when it answers on our token.
     if (entry.port && !entry.child) {
+      this.extraMcp(); // Re-register the surviving server’s loopback grants with the new Host.
       const adopted = await this.connect(entry, 1500).catch(() => null);
       if (adopted) {
         this.emit("log", `adopted running app-server for ${entry.profileId} on port ${entry.port}`);
@@ -212,7 +228,7 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
       // Keep the address when we can: attached TUIs reconnect to it. A killed server's socket can take a moment to be
       // released (seen under load), so wait briefly for it before moving to another port.
       if (!entry.port || !(await portFreeWithin(entry.port, attempt === 1 ? PORT_RELEASE_WAIT_MS : 0))) entry.port = await this.pickPort(entry.profileId);
-      this.spawnServer(entry);
+      await this.spawnServer(entry);
       this.persist();
       try {
         return await this.waitReady(entry);
@@ -225,19 +241,27 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
     }
   }
 
-  /** A one-off `codex exec` (自动命名): the servers' command and environment, without a profile's channel. */
-  execSetup(): { cmd: CodexCommand; env: NodeJS.ProcessEnv } {
+  /** A one-off `codex exec` uses the official home; app-servers have one home per channel. */
+  execSetup(profileId = "codex-default"): { cmd: CodexCommand; env: NodeJS.ProcessEnv } {
     const cmd = this.options.codexCommand ?? resolveCodexCommand();
-    return { cmd, env: withoutWindowsApps({ ...(this.options.baseEnv?.() ?? {}), ...withoutHostEnv(process.env), ...cmd.env, ...this.options.env }) };
+    const env = withoutWindowsApps({ ...(this.options.baseEnv?.() ?? {}), ...withoutHostEnv(process.env), ...cmd.env, ...this.options.env });
+    if (this.options.isolated) {
+      if (!/^(codex-default|ch-[a-f0-9]{8})$/.test(profileId)) throw new Error("无效的 Codex 渠道");
+      for (const k of Object.keys(env)) if (/^(OPENAI_|CODEX_(?!MANAGED_)|ANTHROPIC_|CLAUDE_|AMO_CH_|DEEPSEEK_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)/i.test(k)) delete env[k];
+      env.CODEX_HOME = join(this.options.dataDir, "homes", profileId);
+      mkdirSync(env.CODEX_HOME, { recursive: true, mode: 0o700 });
+    }
+    return { cmd, env };
   }
 
-  private spawnServer(entry: Entry): void {
+  private async spawnServer(entry: Entry): Promise<void> {
     const profile = this.options.profiles.find((p) => p.id === entry.profileId)!;
-    const spec = codexServerSpec(profile, this.options.profiles, this.options.credentials, { providers: this.options.providers, mcp: this.options.mcp?.() ?? null, extraMcp: this.extraMcp() });
-    const cmd = this.options.codexCommand ?? resolveCodexCommand();
+    const spec = codexServerSpec(profile, this.options.isolated ? [profile] : this.options.profiles, this.options.credentials, { providers: this.options.providers, mcp: this.options.mcp?.() ?? null, extraMcp: this.extraMcp() });
+    if (this.options.isolated && !profile.provider) spec.configArgs.push("-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"');
+    const { cmd, env } = this.execSetup(profile.id);
     const tokenFile = this.tokenFile(entry.profileId);
     // Not the Host's own variables (agent-env.ts); cmd.env puts ELECTRON_RUN_AS_NODE back when codex.js needs it.
-    const env = withoutWindowsApps({ ...(this.options.baseEnv?.() ?? {}), ...withoutHostEnv(process.env), ...cmd.env, ...this.options.env, ...spec.env });
+    Object.assign(env, spec.env);
     // The Codex desktop app's browser and computer-use tools cannot work without the app as their host (desktop-tools.ts).
     const desktopOff = desktopHostedToolArgs(codexHomeOf(env));
     const args = [...cmd.prefixArgs, "app-server", ...spec.configArgs, ...desktopOff, "--listen", `ws://127.0.0.1:${entry.port}`, "--ws-auth", "capability-token", "--ws-token-file", tokenFile];
@@ -264,6 +288,19 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
       if (this.stopping) return;
       this.emit("down", { profileId: entry.profileId, reason: `exited with code ${code}: ${entry.stderr.slice(-300)}` });
       this.scheduleRestart(entry);
+    });
+    // A missing executable emits error, not exit. Reject this request rather than crashing
+    // the resident Host (and every other session) or retrying an installation problem.
+    await new Promise<void>((ready, reject) => {
+      child.once("spawn", ready);
+      child.once("error", (err) => {
+        if (child.pid) return;
+        if (entry.child === child) {
+          entry.child = null;
+          entry.pid = null;
+        }
+        reject(new Error(`无法启动 Codex，请检查命令行程序和工作目录：${err.message}`));
+      });
     });
   }
 
@@ -383,8 +420,13 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
 
 /** True when `pid` is alive and its command line references our token file, i.e. it is a server we started. */
 function isOurServer(pid: number, tokenFile: string): boolean {
-  if (process.platform !== "win32") return false;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
+    if (process.platform === "darwin") {
+      const args = execFileSync("/bin/ps", ["-ww", "-p", String(pid), "-o", "args="], { encoding: "utf8", timeout: 3000 });
+      return args.includes(" app-server ") && args.trimEnd().endsWith(` --ws-token-file ${tokenFile}`);
+    }
+    if (process.platform !== "win32") return false;
     // On stdin, not as an encoded command (10-28: an antivirus took encoded PowerShell in Studio for a trojan). UTF-8 out,
     // so a token file under a folder with a Chinese name still matches.
     const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine\n`;

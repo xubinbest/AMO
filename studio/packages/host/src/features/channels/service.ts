@@ -3,10 +3,11 @@ import { join } from "node:path";
 import type { ChannelBalance, ChannelInput, ClaudeCodeStatus, ModelChannel, ModelProfile, ProfileEndpoint } from "@amo-studio/protocol";
 import { askBalance } from "../../runtime/balance.js";
 import { claudeCodeStatus } from "../../runtime/claude/executable.js";
-import { ChannelError, balanceConfig, type ChannelRegistry } from "../../runtime/channels.js";
+import { ChannelError, balanceConfig, validateDshBalance, validateModelUrl, type ChannelRegistry } from "../../runtime/channels.js";
+import { importSwitch, previewSwitch, switchModelSource } from "../../runtime/cc-switch.js";
 import { CredentialError } from "../../runtime/credentials.js";
-import { listSiteModels } from "../../runtime/site-models.js";
-import { claudeEndpoint, codexEndpoint } from "../../runtime/endpoints.js";
+import { listSiteModels, type ModelSource } from "../../runtime/site-models.js";
+import { ANTHROPIC_DEFAULT_URL, CHATGPT_DEFAULT_URL, claudeEndpoint, codexEndpoint } from "../../runtime/endpoints.js";
 import { localClaudeHome } from "../../runtime/claude/claude-login.js";
 import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
@@ -40,6 +41,31 @@ export class ChannelsFeature extends Feature {
 
   list(): ModelChannel[] {
     return this.registry.list();
+  }
+
+  private get switchFile(): string {
+    if (!this.options.switchFile) throw new HostError("read_only", "此 Host 不支持从 CC Switch 导入");
+    return this.options.switchFile;
+  }
+
+  previewSwitch() {
+    return this.run(() => previewSwitch(this.switchFile, this.registry));
+  }
+
+  importSwitch(ids: unknown, models?: unknown) {
+    const result = this.run(() => importSwitch(this.switchFile, this.registry, ids, models));
+    if (result.added.length) this.changed();
+    return result;
+  }
+
+  async chatGpt(action: unknown) {
+    if (!this.options.chatGpt) throw new HostError("read_only", "此 Host 不支持独立的 ChatGPT 登录");
+    if (action !== "login" && action !== "check") throw new HostError("bad_request", "请选择登录或检查");
+    try {
+      return await this.options.chatGpt(action);
+    } catch {
+      throw new HostError("bad_request", "无法连接 Studio 的 Codex，请确认已安装支持 app-server 的 Codex 后重试。");
+    }
   }
 
   /** The Claude Code the Claude channels run on (none in the portable build until the person installs it). */
@@ -113,6 +139,9 @@ export class ChannelsFeature extends Feature {
   endpoint(profileId: string): ProfileEndpoint | null {
     const p = this.requireProfile(profileId);
     if (p.custom) return null;
+    if (this.options.chatGpt && (p.id === "claude-subscription" || p.id === "codex-default")) {
+      return { url: p.runtime === "codex" ? CHATGPT_DEFAULT_URL : ANTHROPIC_DEFAULT_URL, from: "Studio 独立的官方账号", model: null, modelFrom: null, note: "不跟随 CC Switch 或终端里的第三方配置。", readAt: new Date().toISOString() };
+    }
     if (p.runtime === "claude" && p.provider === "anthropic") return claudeEndpoint(this.options.localClaudeHome ?? localClaudeHome());
     if (p.runtime === "codex" && !p.provider) return codexEndpoint(this.options.codexHome ?? (process.env.CODEX_HOME?.trim() || join(homedir(), ".codex")));
     return null;
@@ -125,6 +154,14 @@ export class ChannelsFeature extends Feature {
     const config = this.run(() => balanceConfig(input.balance));
     if (!config) throw new HostError("bad_request", "先选一个余额查询方式");
     const baseUrl = typeof input.baseUrl === "string" && input.baseUrl.trim() ? input.baseUrl.trim() : (stored?.baseUrl ?? "");
+    if (process.platform === "darwin" && (stored?.kind ?? input.kind) === "dsh") {
+      this.run(() => {
+        validateModelUrl(baseUrl, "dsh");
+        validateDshBalance(baseUrl, config);
+      });
+      if (input.keyFrom) throw new HostError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
+      if (stored && baseUrl.replace(/\/+$/, "") !== stored.baseUrl) throw new HostError("bad_request", "网址已更改，请先保存渠道再测试余额");
+    }
     const secrets = this.run(() =>
       this.registry.draftSecrets(id, {
         ...(typeof input.key === "string" ? { key: input.key } : {}),
@@ -135,23 +172,31 @@ export class ChannelsFeature extends Feature {
     return askBalance({ profileId: id ?? "draft", baseUrl, config, ...secrets });
   }
 
-  /** A DSH channel's 从网址读取: the model names its site lists, with what is typed or what `id` has stored. */
+  switchModels(id: unknown) {
+    return this.discover(this.run(() => switchModelSource(this.switchFile, this.registry, id)));
+  }
+
+  /** Reuse saved credentials only for the saved route. Changed addresses require a fresh key. */
   async siteModels(input: Record<string, unknown>): Promise<{ models: string[] }> {
     const id = typeof input.id === "string" && input.id ? input.id : undefined;
-    const stored = id ? this.run(() => this.registry.get(id)) : null;
-    const baseUrl = typeof input.baseUrl === "string" && input.baseUrl.trim() ? input.baseUrl.trim() : (stored?.baseUrl ?? "");
+    const stored = id ? this.run(() => this.registry.modelSource(id)) : null;
+    const baseUrl = typeof input.baseUrl === "string" && input.baseUrl.trim() ? input.baseUrl.trim().replace(/\/+$/, "") : (stored?.baseUrl ?? "");
     if (!baseUrl) throw new HostError("bad_request", "先填网址");
-    const { key } = this.run(() =>
-      this.registry.draftSecrets(id, {
-        ...(typeof input.key === "string" ? { key: input.key } : {}),
-        ...(typeof input.keyFrom === "string" ? { keyFrom: input.keyFrom } : {}),
-      }),
-    );
-    if (!key) throw new HostError("bad_request", "先填 API Key");
+    const key = typeof input.key === "string" ? input.key.trim() : "";
+    if (stored && !key) {
+      if (baseUrl !== stored.baseUrl) throw new HostError("bad_request", "网址已更改，请重新填写 Key 再获取模型");
+      if (stored.kind === "claude" && (input.claudeAuth === "bearer" || input.claudeAuth === "x-api-key")) stored.claudeAuth = input.claudeAuth;
+      return this.discover(stored);
+    }
+    const kind = stored?.kind ?? (input.kind === "codex" || input.kind === "claude" ? input.kind : "dsh");
+    return this.discover({ baseUrl, key, kind, claudeAuth: input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer" });
+  }
+
+  private async discover(source: ModelSource): Promise<{ models: string[] }> {
     try {
-      return { models: await listSiteModels(baseUrl, key) };
+      return { models: await listSiteModels(source) };
     } catch (err) {
-      throw new HostError("bad_request", err instanceof Error ? err.message : String(err));
+      throw new HostError("bad_request", err instanceof ChannelError ? err.message : "无法获取上游模型，请稍后再试");
     }
   }
 }

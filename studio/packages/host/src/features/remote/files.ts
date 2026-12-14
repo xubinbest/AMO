@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { FILE_REFS_HEADING, MAX_TEXT_FILE_BYTES, PAGE_ASSET_TYPES, PREVIEW_IMAGE_TYPES, REMOTE_ATTACHMENTS_FOLDER, REMOTE_FILE_CHUNK, REMOTE_FILE_MAX_BYTES, REMOTE_FILES_SINCE, REMOTE_FONT_EXT, REMOTE_KINDS, REMOTE_TASK_FOLDER, remoteFileKind, splitFileRefItems, type Id, type RemoteFetchedFile, type RemoteFileAnswer, type RemoteFileAsk, type RemoteFileKind, type SessionItem } from "@amo-studio/protocol";
 import type { DeviceRef } from "@amo-studio/relay";
@@ -63,11 +64,11 @@ export function underTaskFolder(p: string): string | null {
 
 /** Where on A an asked path points, before links are resolved. */
 export function resolveAsked(roots: FileRoots, pathIn: string, cwd?: string): string {
-  let p = pathIn.trim();
+  let p = slash(pathIn.trim());
   if (!p) throw new HostError("bad_request", "没有给出文件");
   if (/^file:\/\//i.test(p)) {
     try {
-      p = decodeURIComponent(p.replace(/^file:\/\/\/?/i, ""));
+      p = !win ? fileURLToPath(p) : decodeURIComponent(p.replace(/^file:\/\/\/?/i, ""));
     } catch {
       throw new HostError("bad_request", "文件地址不对");
     }
@@ -78,7 +79,7 @@ export function resolveAsked(roots: FileRoots, pathIn: string, cwd?: string): st
   if (isAbsolute(p)) return normalize(p);
   let base = roots.root;
   if (cwd?.trim()) {
-    const c = cwd.trim();
+    const c = slash(cwd.trim());
     const cwdInTask = underTaskFolder(c);
     base = cwdInTask !== null ? join(roots.root, cwdInTask) : isAbsolute(c) ? c : join(roots.root, c);
   }
@@ -135,7 +136,7 @@ export async function readRemoteFile(roots: FileRoots, ask: RemoteFileAsk, devic
   const named = attached.find((a) => key(normalize(a.written)) === key(asked));
   let where = real(named ? named.at : asked) ?? (named ? real(asked) : null);
   if (!where && roots.findByEnd) {
-    const p = ask.path.trim();
+    const p = slash(ask.path.trim());
     const inTask = underTaskFolder(p);
     const rel = inTask ?? (isAbsolute(p) || /^file:/i.test(p) || p.startsWith(`${REMOTE_ATTACHMENTS_FOLDER}/`) ? null : p);
     const found = rel ? await roots.findByEnd(rel) : null;

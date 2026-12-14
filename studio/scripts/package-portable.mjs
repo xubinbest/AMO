@@ -30,16 +30,19 @@
 // mode built the folder ("amoBuild": { mode, runtime }), and publish refuses a portable folder: its exes differ per
 // tool, so nothing would be shared. The portable zips (the tools used without the platform) keep their own exe icons.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { TOOLS, studio, toolVersion } from "./amo-tools.mjs";
+import { bundleMac } from "./package-mac.mjs";
 import { checkPackage } from "./check-package.mjs";
 
 const args = process.argv.slice(2);
+const mac = args.includes("--mac");
 const platformMode = args.includes("--platform");
 const outRoot = resolve(studio, args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--only") ?? (platformMode ? join("release", "platform") : "release"));
 const zip = args.includes("--zip");
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1].split(",") : null;
+if (mac && (process.platform !== "darwin" || platformMode || zip || only?.join() !== "studio")) throw new Error("在 macOS 上运行 npm run package:mac（仅独立版 Studio）。");
 if (platformMode && zip) throw new Error("--platform 打的是给平台发布的文件夹，不打 zip；portable zip 用 npm run package:portable");
 /** The Electron the folders are built from (the manifest's `runtime`). */
 const RUNTIME = JSON.parse(readFileSync(join(studio, "node_modules", "electron", "package.json"), "utf8")).version;
@@ -238,19 +241,30 @@ function build(id) {
   const spec = { ...TOOLS[id], ...BUILDS[id] };
   const version = toolVersion(id);
   const started = Date.now();
-  const target = join(outRoot, spec.name);
+  mkdirSync(outRoot, { recursive: true });
+  const target = mac ? mkdtempSync(join(outRoot, ".amo-stage-")) : join(outRoot, spec.name);
+  if (!mac) return buildTree(id, spec, version, started, target);
+  try {
+    buildTree(id, spec, version, started, target);
+  } finally {
+    rmSync(target, { recursive: true, force: true });
+  }
+}
+
+function buildTree(id, spec, version, started, target) {
   const resources = join(target, "resources");
   const app = join(resources, "app");
-  rmSync(target, { recursive: true, force: true });
-  mkdirSync(outRoot, { recursive: true });
+  if (!mac) {
+    rmSync(target, { recursive: true, force: true });
 
-  // 1. Electron runtime, renamed; its default app is dropped so resources/app is what runs.
-  cpSync(join(studio, "node_modules", "electron", "dist"), target, { recursive: true });
-  renameSync(join(target, "electron.exe"), join(target, `${spec.name}.exe`));
-  rmSync(join(resources, "default_app.asar"), { force: true });
-  // Chromium UI strings: the programs' own UI is Chinese; keep Chinese and English (saves about 45 MB).
-  const KEEP_LOCALES = new Set(["en-US.pak", "zh-CN.pak", "zh-TW.pak"]);
-  for (const name of readdirSync(join(target, "locales"))) if (!KEEP_LOCALES.has(name)) rmSync(join(target, "locales", name));
+    // 1. Electron runtime, renamed; its default app is dropped so resources/app is what runs.
+    cpSync(join(studio, "node_modules", "electron", "dist"), target, { recursive: true });
+    renameSync(join(target, "electron.exe"), join(target, `${spec.name}.exe`));
+    rmSync(join(resources, "default_app.asar"), { force: true });
+    // Chromium UI strings: the programs' own UI is Chinese; keep Chinese and English (saves about 45 MB).
+    const KEEP_LOCALES = new Set(["en-US.pak", "zh-CN.pak", "zh-TW.pak"]);
+    for (const name of readdirSync(join(target, "locales"))) if (!KEEP_LOCALES.has(name)) rmSync(join(target, "locales", name));
+  }
 
   // 2. The program's own packages (only what runs: package.json, dist, assets), each in one place (2026-11-03, plans/done/
   //    package-slim.md: until then the ones imported by name were copied twice). In development npm links
@@ -283,13 +297,13 @@ function build(id) {
       "",
     ].join("\n"),
   );
-  const amoBuild = { mode: platformMode ? "platform" : "portable", runtime: RUNTIME };
+  const amoBuild = { mode: mac ? "mac" : platformMode ? "platform" : "portable", runtime: RUNTIME };
   writeFileSync(join(app, "package.json"), JSON.stringify({ name: spec.zip.toLowerCase(), productName: spec.name, version, type: "module", main: "launch.js", amoBuild }, null, 2));
 
   // 4. Portable: the exe's own icon and version info (Explorer, taskbar pin), with rcedit from devDependencies.
   //    Platform: the exe stays Electron's own, the same file in every tool. Windows and trays set their own icons; the
   //    platform makes no shortcuts (the user, 2026-10-29: tools it installed start from it), so no .ico goes along.
-  if (!platformMode) {
+  if (!platformMode && !mac) {
     const icon = spec.icon(target);
     execFileSync(join(studio, "node_modules", "rcedit", "bin", "rcedit-x64.exe"), [
       join(target, `${spec.name}.exe`),
@@ -303,7 +317,7 @@ function build(id) {
     ]);
     if (icon.startsWith(target)) rmSync(icon);
   }
-  writeFileSync(join(target, "使用说明.txt"), [...((platformMode && spec.platformReadme) || spec.readme), "", `版本 ${version}`, ""].join("\r\n"), "utf8");
+  if (!mac) writeFileSync(join(target, "使用说明.txt"), [...((platformMode && spec.platformReadme) || spec.readme), "", `版本 ${version}`, ""].join("\r\n"), "utf8");
 
   // 5. Production dependencies of the packages, with their dependency closure, copied from the installed tree. A package
   //    is copied with any nested node_modules npm put inside it, less what does not run (shipped, 2026-11-03).
@@ -341,6 +355,11 @@ function build(id) {
   // 6. Every import written out in the folder finds its file (scripts/check-package.mjs), before anything is zipped.
   const { unexpected } = checkPackage(target);
   if (unexpected.length) throw new Error(`${spec.name}：这些 import 在打好的文件夹里找不到（scripts/check-package.mjs）：\n  ${unexpected.join("\n  ")}`);
+  if (mac) {
+    const bundle = bundleMac(target, spec.name, version);
+    console.log(`macOS ${process.arch} · ${version} · ${bundle}`);
+    return;
+  }
   if (zip) {
     // Windows' own bsdtar writes zip archives (-a picks the format from the extension); nothing to install.
     const archive = join(outRoot, `${spec.zip}-${version}-portable.zip`);

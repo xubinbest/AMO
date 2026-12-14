@@ -1,3 +1,4 @@
+import { isMac } from "../lib/platform.js";
 import { useEffect, useState, type ReactNode } from "react";
 import { CHANNEL_KIND_LABEL, RUNTIME_LABELS, type ChannelKind, type CredentialStatus, type ModelChannel, type ModelProfile, type ProfileEndpoint, type StudioSettings } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
@@ -15,11 +16,11 @@ import { AutoCompactSection } from "./AutoCompactSection.js";
 
 /** What a built-in channel is, in a few words. */
 const BUILTIN_SUB: Record<string, string> = {
-  "codex-default": "Codex · 本机 Codex 的登录（ChatGPT 订阅）",
+  "codex-default": isMac ? "Codex · ChatGPT 官方账号" : "Codex · 本机 Codex 的登录（ChatGPT 订阅）",
   "claude-glm": "Claude Code · 智谱 GLM Coding Plan",
-  "claude-subscription": "Claude Code · Claude 订阅",
+  "claude-subscription": isMac ? "Claude Code · Claude 官方账号" : "Claude Code · Claude 订阅",
   "dsh-deepseek": "DSH · DeepSeek 官方（桌面版登录的账号或 API Key）",
-  "agy-gemini": "Antigravity · Gemini（agy 登录的 Google 账号）",
+  "agy-gemini": "Google 官方 CLI · ACP",
 };
 
 /** A third-party channel's scheme, as the list and the page call it. */
@@ -38,7 +39,8 @@ export function useChannels(link: HostLink): [ModelChannel[], () => void] {
 
 /** One row of the list on the left. */
 export function ChannelNavItem({ profile, channel, selected, onSelect }: { profile: ModelProfile; channel: ModelChannel | undefined; selected: boolean; onSelect(): void }) {
-  const note = channel ? SCHEME[channel.kind] : RUNTIME_LABELS[profile.runtime];
+  const macNote = profile.custom ? "第三方 API" : profile.runtime === "dsh" ? "官方账号 / Key" : profile.id === "claude-glm" ? "智谱官方 API" : profile.id === "codex-default" || profile.id === "claude-subscription" ? "官方账号" : null;
+  const note = (isMac && macNote) || (channel ? SCHEME[channel.kind] : profile.runtime === "agy" ? "Google CLI · ACP" : RUNTIME_LABELS[profile.runtime]);
   return (
     <button
       type="button"
@@ -98,7 +100,7 @@ function EndpointRow({ link, profileId }: { link: HostLink; profileId: string })
           <span className="channel-endpoint-url" data-testid="channel-endpoint-url">
             {endpoint ? endpoint.url || "（没有）" : "—"}
           </span>
-          <button type="button" className="btn-ghost small" disabled={loading} onClick={() => setTick((t) => t + 1)} title="改过配置（比如用 ccswitch 切换过）后再读一次" data-testid="channel-endpoint-reload">
+          <button type="button" className="btn-ghost small" disabled={loading} onClick={() => setTick((t) => t + 1)} title={isMac ? "重新读取 Studio 的渠道地址" : "改过配置（比如用 ccswitch 切换过）后再读一次"} data-testid="channel-endpoint-reload">
             {loading ? "读取中…" : "重新读取"}
           </button>
         </span>
@@ -210,9 +212,9 @@ export function ChannelPage({
         </div>
         {(keyState || channel || profile.balance) && (
           <div className="channel-meta">
-            {channel && <span className="scheme-chip">{SCHEME[channel.kind]}</span>}
+            {channel && <span className="scheme-chip">{isMac ? "第三方 API" : SCHEME[channel.kind]}</span>}
             {keyState && <span className={`credential-state${keyOk ? " saved" : ""}`}>{keyState}</span>}
-            {channel?.model && <span className="channel-model mono">{channel.model}</span>}
+            {channel?.model && !channel.models?.length && <span className="channel-model mono">{channel.model}</span>}
             {!!channel?.models?.length && <span className="channel-model mono" title={channel.models.join("\n")}>{channel.models.length > 1 ? `${channel.models[0]} 等 ${channel.models.length} 个` : channel.models[0]}</span>}
             {profile.balance && (
               <button type="button" className={`balance-chip${balance && !balance.ok ? " bad" : ""}`} disabled={loading} onClick={refresh} title={balance ? `${balanceText(balance)}\n查询于 ${new Date(balance.checkedAt).toLocaleTimeString()}；点击重新查询` : "查询余额"} data-testid="channel-balance">
@@ -248,11 +250,11 @@ export function ChannelPage({
             现在不能用：{profile.unavailable}
           </span>
         )}
-        {!channel && <EndpointRow link={link} profileId={profile.id} />}
+        {!profile.custom && <EndpointRow link={link} profileId={profile.id} />}
         <CredentialMessage message={message} />
         {extra && <div className="channel-extra">{extra}</div>}
       </section>
-      <ModelDefaultsSection key={`defaults-${profile.id}`} link={link} settings={settings} profileId={profile.id} />
+      <ModelDefaultsSection key={`defaults-${profile.id}`} link={link} settings={settings} profileId={profile.id} channel={isMac ? channel : undefined} />
       <AutoCompactSection key={`compact-${profile.id}`} link={link} settings={settings} profile={profile} />
     </div>
   );

@@ -4,7 +4,7 @@ import { call, HostApiError, type HostLink } from "../host/client.js";
 import { useLiveResource } from "../host/live.js";
 import { AccountItem, RenameField, StayingNote, useAccountGroups, type SignInView } from "./AccountItem.js";
 
-// 设置 → 模型 → Antigravity · Gemini (2026-11-24, plans/agy.md): which agy Gemini sessions run on, its Google accounts
+// 设置 → 模型 → Antigravity (2026-11-24, plans/agy.md): which agy Gemini sessions run on, its Google accounts
 // and their sign-ins, 「检查」, and the models besides Gemini agy offers — off until turned on here (the user: 默认不可选，
 // 但是可以在设置里将这些选出来).
 //
@@ -44,13 +44,22 @@ export function AgySection({ link }: { link: HostLink }) {
   }
 
   const toggleModel = (id: string, on: boolean) => {
-    const now = status?.extraModels ?? [];
+    const now = status?.extraModels.filter((x) => !status.officialCli || status.offered.some((m) => m.id === x)) ?? [];
     const extraModels = on ? [...now, id] : now.filter((x) => x !== id);
     void act("models", () => call(link, "PUT /api/agy", {}, { extraModels }));
   };
 
   const others = (status?.offered ?? []).filter((m) => !/^gemini/i.test(m.id));
   const current = status?.accounts.find((a) => a.id === status.current);
+  const cli = status?.officialCli;
+  const [draftPath, setDraftPath] = useState<string | null>(null);
+  const path = draftPath ?? cli?.path ?? "";
+  const locked = !!busy || current?.login?.state === "running";
+  const savePath = (cliPath: string | null) => void act("path", async () => {
+    const next = await call(link, "PUT /api/agy", {}, { cliPath });
+    setDraftPath(null);
+    return next;
+  });
   const { groups, staying } = useAccountGroups(link, "agy", status?.accounts ?? [], status?.current ?? "");
   const [renaming, setRenaming] = useState<string | null>(null);
   const viewOf = (a: AgyAccount, twin: boolean): SignInView => {
@@ -100,9 +109,9 @@ export function AgySection({ link }: { link: HostLink }) {
   };
 
   return (
-    <div className="dsh-section" data-testid="agy-section">
+    <div className="dsh-section agy-section" data-testid="agy-section">
       <span className="settings-hint">
-        用 Google 的 Antigravity CLI（agy）跑 Gemini，登录的是你自己的 Google 账号，用量算在这个账号上。运行中发的消息会排队，这一轮做完接着发；不能分支、不能在终端打开。权限：只读 = agy 的计划模式，可写 = 自动接受编辑（命令照样问你），完全访问 = 不再询问。
+        {cli ? "使用 Google 官方 Antigravity CLI（agy），与终端共用登录。" : status ? "用 Google 的 Antigravity CLI（agy）跑 Gemini，登录的是你自己的 Google 账号，用量算在这个账号上。运行中发的消息会排队，这一轮做完接着发；不能分支、不能在终端打开。权限：只读 = agy 的计划模式，可写 = 自动接受编辑（命令照样问你），完全访问 = 不再询问。" : null}
       </span>
       <div className="settings-row" data-testid="agy-exe">
         <span className="settings-label">agy</span>
@@ -117,7 +126,41 @@ export function AgySection({ link }: { link: HostLink }) {
           <span className="settings-hint">正在读取…</span>
         )}
       </div>
-      {status && !status.unavailable && (
+      {cli && status && (
+        <>
+          <div className="settings-row">
+            <button type="button" className="btn-ghost small" onClick={() => openExternal("https://antigravity.google/docs/cli/getting-started/")} data-testid="agy-install">Google 官方安装说明 ↗</button>
+            <button type="button" className="btn-ghost small" disabled={locked} onClick={() => void act("detect", () => call(link, "PUT /api/agy", {}, { detect: true }))}>{busy === "detect" ? "正在检测…" : "重新检测"}</button>
+            {cli.source === "chosen" && <button type="button" className="btn-ghost small" disabled={locked} onClick={() => savePath(null)}>恢复自动检测</button>}
+          </div>
+          {cli.source === "environment" ? (
+            <span className="settings-hint">由 AMO_STUDIO_AGY 指定：<code>{cli.path}</code></span>
+          ) : (
+            <div className="settings-row">
+              <input className="field" aria-label="agy 程序路径" placeholder="自动检测，或填写 agy 的绝对路径" value={path} disabled={locked} onChange={(e) => setDraftPath(e.target.value)} />
+              {window.amo?.pickAgy && <button type="button" className="btn-ghost small" disabled={locked} onClick={async () => {
+                const picked = await window.amo?.pickAgy?.();
+                if (picked) savePath(picked);
+              }}>选择程序…</button>}
+              <button type="button" className="btn-ghost small" disabled={locked || !path.trim() || path.trim() === cli.path} onClick={() => savePath(path.trim())}>验证并保存</button>
+            </div>
+          )}
+          {!status.unavailable && current && (
+            <>
+              <div className="settings-row" data-testid="agy-google">
+                <span className="settings-label">Google 账号</span>
+                <span className="settings-hint">{current.signIn.state === "unknown" ? "未检查" : current.signIn.state === "unusable" ? "暂时不可用" : STATE[current.signIn.state].text}</span>
+                <button type="button" className="btn-ghost small" disabled={locked} onClick={() => void act("check", () => call(link, "POST /api/agy/check"))}>{busy === "check" ? "正在检查…" : "检查"}</button>
+                {current.signIn.state !== "signed-in" && <button type="button" className="btn-primary small" disabled={locked} onClick={() => void act("login", () => call(link, "POST /api/agy/login"))}>登录 Google</button>}
+              </div>
+              {current.login && <span className={current.login.state === "failed" ? "form-error" : "settings-hint"} role="status">{current.login.message}</span>}
+              {!current.login && status.check && <span className={status.check.ok ? "settings-hint" : "form-error"} data-testid="agy-check-result">{status.check.message}{status.check.version && status.check.version !== status.exe?.version ? "（版本已变化，请重新检查）" : ""}</span>}
+              <span className="settings-hint">「检查」读取可用模型和额度，不发送对话。登录和钥匙串由官方 CLI 管理。换号请在终端运行 <code>agy logout</code>、<code>agy login</code>，再点「检查」。</span>
+            </>
+          )}
+        </>
+      )}
+      {status && !cli && !status.unavailable && (
         <>
           <span className="settings-label">Google 账号</span>
           <div className="claude-accounts" role="list" data-testid="agy-accounts">
@@ -184,15 +227,15 @@ export function AgySection({ link }: { link: HostLink }) {
       {status?.tier && !status.unavailable && (
         <div className="settings-row" data-testid="agy-tier">
           <span className="settings-label">套餐</span>
-          <span className="settings-hint" title="agy 开会话时自己报的套餐名；额度剩多少在左下角（从 agy 自己的 /usage 读，设置 → 额度 里可以关）">
+          <span className="settings-hint" title={cli ? "官方 CLI 返回的套餐；额度在检查时读取。" : "agy 开会话时自己报的套餐名；额度剩多少在左下角（从 agy 自己的 /usage 读，设置 → 额度 里可以关）"}>
             {status.tier}
           </span>
         </div>
       )}
-      {others.length > 0 && (
+      {!status?.unavailable && others.length > 0 && (
         <>
           <span className="settings-label">Gemini 以外的型号</span>
-          <span className="settings-hint">agy 也能用这些型号（经 Google 转），默认不出现在模型选择里，勾上的才出现。</span>
+          <span className="settings-hint">以下型号由官方 CLI 提供，勾选后才会出现在模型选择里。</span>
           {others.map((m) => {
             const on = !!status?.extraModels.includes(m.id);
             return (

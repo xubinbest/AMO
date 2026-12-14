@@ -22,10 +22,11 @@ const tempRoot = () => {
   return r;
 };
 /** The files here are empty: taken as starting, except the ones named broken. */
+const bin = process.platform === "win32" ? "claude.exe" : "claude";
 const ok = (path: string) => !path.includes("broken");
 const touch = (path: string) => {
   mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, "");
+  writeFileSync(path, "", { mode: 0o755 });
   return path;
 };
 
@@ -33,32 +34,32 @@ describe("which Claude Code the Claude sessions run on (2026-10-24)", () => {
   it("takes AMO_STUDIO_CLAUDE, then the SDK's copy, then the person's install, else none", () => {
     const root = tempRoot();
     const home = join(root, "home");
-    const sdk = touch(join(root, "sdk", "claude.exe"));
-    const own = touch(join(root, "bin", "claude.exe"));
-    const env = { PATH: join(root, "bin"), USERPROFILE: home };
+    const sdk = touch(join(root, "sdk", bin));
+    const own = touch(join(root, "bin", bin));
+    const env = { PATH: join(root, "bin"), USERPROFILE: home, HOME: home };
     expect(findClaudeCode({ ...env, AMO_STUDIO_CLAUDE: sdk }, null, ok)).toEqual({ path: sdk, source: "env" });
     // One that does not exist is none at all, whatever else there is.
     expect(findClaudeCode({ ...env, AMO_STUDIO_CLAUDE: join(root, "gone.exe") }, sdk, ok)).toBeNull();
     expect(findClaudeCode(env, sdk, ok)).toEqual({ path: sdk, source: "bundled" });
     // The portable build: no SDK copy.
     expect(findClaudeCode(env, null, ok)).toEqual({ path: own, source: "installed" });
-    expect(findClaudeCode({ PATH: "", USERPROFILE: home }, null, ok)).toBeNull();
+    expect(findClaudeCode({ PATH: "", USERPROFILE: home, HOME: home }, null, ok)).toBeNull();
     // The native installer's place, though Studio's PATH predates it.
-    const native = touch(join(home, ".local", "bin", "claude.exe"));
-    expect(findClaudeCode({ PATH: "", USERPROFILE: home }, null, ok)).toEqual({ path: native, source: "installed" });
+    const native = touch(join(home, ".local", "bin", bin));
+    expect(findClaudeCode({ PATH: "", USERPROFILE: home, HOME: home }, null, ok)).toEqual({ path: native, source: "installed" });
   });
 
   it("passes over an install that does not start (after dsh-TUI)", () => {
     const root = tempRoot();
     const home = join(root, "home");
-    touch(join(root, "broken", "claude.exe"));
-    const native = touch(join(home, ".local", "bin", "claude.exe"));
-    expect(findClaudeCode({ PATH: join(root, "broken"), USERPROFILE: home }, null, ok)).toEqual({ path: native, source: "installed" });
+    touch(join(root, "broken", bin));
+    const native = touch(join(home, ".local", "bin", bin));
+    expect(findClaudeCode({ PATH: join(root, "broken"), USERPROFILE: home, HOME: home }, null, ok)).toEqual({ path: native, source: "installed" });
     // The real check: an empty file is not a program.
-    expect(findClaudeCode({ PATH: join(root, "broken"), USERPROFILE: join(root, "nobody") }, null)).toBeNull();
+    expect(findClaudeCode({ PATH: join(root, "broken"), USERPROFILE: join(root, "nobody"), HOME: join(root, "nobody") }, null)).toBeNull();
   });
 
-  it("starts npm's install through the exe its claude.cmd wraps", () => {
+  it.runIf(process.platform === "win32")("starts npm's install through the exe its claude.cmd wraps", () => {
     const root = tempRoot();
     const npm = join(root, "npm");
     touch(join(npm, "claude.cmd"));

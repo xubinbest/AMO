@@ -2,7 +2,7 @@ import type { AccountUsage, ModelProfile, UsageWindow } from "@amo-studio/protoc
 import type { Store } from "../../store/store.js";
 import { CLAUDE_USAGE_LABELS, ClaudeUsageError, fetchClaudeUsage, localAccessToken, type ClaudeUsageExtra } from "./claude-usage.js";
 import { readClaudeLogin, settingsHaveKey } from "./claude-login.js";
-import { authStatus, type ClaudeAccounts } from "./accounts.js";
+import { authStatus, type AccountHome, type ClaudeAccounts } from "./accounts.js";
 import { requireClaudeCode } from "./executable.js";
 import { firstLine } from "./tool-use.js";
 
@@ -16,12 +16,13 @@ export class ClaudeUsageTracker {
   private readonly updatedAt = new Map<string, string>();
   /** Each account's own answer (local login), per profile and account. */
   private readonly account = new Map<string, { at: number; value: AccountUsage }>();
+  private readonly probes = new Map<string, Promise<void>>();
   /** The last 7-day breakdown logged per account. */
   private readonly lastBreakdown = new Map<string, string>();
 
   constructor(
     private readonly store: Store,
-    private readonly opts: { accounts: ClaudeAccounts; baseUrl(profile: ModelProfile): string | undefined; log?(line: string): void },
+    private readonly opts: { accounts: ClaudeAccounts; isolated?: boolean; probe?(profile: ModelProfile, home: AccountHome): Promise<UsageWindow[]>; baseUrl(profile: ModelProfile): string | undefined; log?(line: string): void },
   ) {}
 
   /**
@@ -30,6 +31,14 @@ export class ClaudeUsageTracker {
    * the sessions' rate_limit_event messages said (percentages only near a limit, reset times).
    */
   async usage(profile: ModelProfile, refresh: boolean): Promise<AccountUsage | AccountUsage[]> {
+    if (this.opts.isolated) {
+      // Start with the current account. Limit simultaneous CLI processes on machines with many accounts.
+      const homes = this.opts.accounts.homes().sort((a, b) => Number(b.current) - Number(a.current));
+      for (let i = 0; i < homes.length; i += 2) {
+        await Promise.all(homes.slice(i, i + 2).map((home) => this.probeUsage(profile, home, refresh)));
+      }
+      return this.sessionUsage(profile);
+    }
     if (readClaudeLogin(this.store) === "local") {
       const homes = this.opts.accounts.homes();
       if (homes.length === 1) return this.accountUsage(profile, homes[0]!, refresh);
@@ -52,6 +61,7 @@ export class ClaudeUsageTracker {
    * would ask it). Same shape as usage(): one entry, or one per account (current first) when there are several.
    */
   cached(profile: ModelProfile): AccountUsage | AccountUsage[] | null {
+    if (this.opts.isolated) return this.sessionUsage(profile);
     if (readClaudeLogin(this.store) !== "local") {
       const key = `${profile.id}|${this.opts.accounts.currentId()}`;
       const windows = [...(this.windows.get(key)?.values() ?? [])];
@@ -64,6 +74,49 @@ export class ClaudeUsageTracker {
       return v ? [{ ...v, account: { id: h.id, label: h.label, current: h.current, name: h.name, email: h.email, plan: h.plan } }] : [];
     });
     return list.length ? [...list.filter((u) => u.account.current), ...list.filter((u) => !u.account.current)] : null;
+  }
+
+  // A new sign-in in the same directory may be a different account or organization.
+  private async probeUsage(profile: ModelProfile, home: ReturnType<ClaudeAccounts["homes"]>[number], refresh: boolean): Promise<void> {
+    const probe = this.opts.probe;
+    if (!probe || home.signedOut) return;
+    const key = JSON.stringify([profile.id, home.id, home.identity]);
+    const pending = this.probes.get(key);
+    if (pending) return pending;
+    const cached = this.account.get(key);
+    if (cached && (Date.now() - cached.at < 30_000 || (!refresh && !cached.value.note))) return;
+    const request = Promise.resolve().then(() => probe(profile, home)).catch(() => []).then((windows) => {
+      const ok = windows.some((w) => w.usedPercent !== null);
+      const value = {
+        profileId: profile.id, label: profile.label,
+        windows: ok ? windows : cached?.value.windows ?? [],
+        note: ok ? null : "Claude Code 暂未返回最新用量。",
+        updatedAt: ok ? new Date().toISOString() : cached?.value.updatedAt ?? null,
+      };
+      this.account.set(key, { at: Date.now(), value });
+    }).finally(() => this.probes.delete(key));
+    this.probes.set(key, request);
+    return request;
+  }
+
+  // Remote reads use the same numbers without launching Claude Code.
+  private sessionUsage(profile: ModelProfile): AccountUsage | AccountUsage[] {
+    const homes = this.opts.accounts.homes();
+    const list = homes.map(({ id, label, current, name, email, plan, identity, signedOut }) => {
+      const account = { id, label, current, name, email, plan };
+      const base = { profileId: profile.id, label: profile.label, account };
+      if (signedOut) return { ...base, windows: [], updatedAt: null, note: "请在设置中登录 Claude 官方账号。" };
+      const reading = this.account.get(JSON.stringify([profile.id, id, identity]))?.value;
+      if (reading?.windows.length) return { ...reading, account };
+      const key = `${profile.id}|${id}`;
+      const windows = [...(this.windows.get(key)?.values() ?? [])];
+      return { ...base, windows, note: windows.length ? null : reading?.note ?? "用量由 Claude Code 在会话中返回。", updatedAt: this.updatedAt.get(key) ?? null };
+    });
+    if (list.length === 1) {
+      const { account: _, ...only } = list[0]!;
+      return only;
+    }
+    return [...list.filter((u) => u.account.current), ...list.filter((u) => !u.account.current)];
   }
 
   private async accountUsage(profile: ModelProfile, home: { id: string; dir: string; explicit: boolean; current: boolean }, refresh: boolean): Promise<AccountUsage> {

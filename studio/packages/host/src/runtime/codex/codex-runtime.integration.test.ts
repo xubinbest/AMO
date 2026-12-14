@@ -113,7 +113,7 @@ describe("Codex runtime against the real app-server", () => {
   }, 60_000);
 
   it("routes a command approval and records the tool result", async () => {
-    await host.runtime.sendMessage(mainId, "[[shell: cmd /c echo studio-approval]]");
+    await host.runtime.sendMessage(mainId, process.platform === "win32" ? "[[shell: cmd /c echo studio-approval]]" : "[[shell: printf studio-approval]]");
     await until(() => status(mainId) === "awaiting-approval", "approval");
     const approval = items(mainId).find((i): i is Extract<SessionItem, { type: "approval" }> => i.type === "approval")!;
     expect(approval.state).toBe("pending");

@@ -148,7 +148,7 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     const workspace = input.workspaceId ? this.requireLiveWorkspace(input.workspaceId) : this.commonWorkspace();
     const topic = input.topicId ? this.requireLiveTopic(input.topicId) : null;
     if (input.firstSession) {
-      this.requireProfile(input.firstSession.profileId);
+      this.checkModel(input.firstSession);
       if (input.firstSession.workspaceId && input.firstSession.workspaceId !== workspace.id) throw new HostError("bad_request", "a task's sessions run in the task's own workspace");
       this.firstImages(input.firstSession);
       const resumeFrom = this.resumeFrom(input.firstSession);
@@ -308,6 +308,14 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     return ids;
   }
 
+  /** A saved preset may still name a model the person removed. Don't silently route it elsewhere. */
+  private checkModel(input: NewSessionInput) {
+    const profile = this.requireProfile(input.profileId);
+    const model = input.options?.model;
+    if (model && profile.selectedModels && !profile.selectedModels.includes(model)) throw new HostError("bad_request", "这个型号已从渠道中移除，请重新选择型号");
+    return profile;
+  }
+
   /** What nothing was chosen for, from 设置 → 模型 (the CLI's own defaults when the person set none). */
   private async withDefaults(profileId: Id, options: SessionOptions): Promise<SessionOptions> {
     const prefs = readModelPrefs(this.store)[profileId];
@@ -332,7 +340,10 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
   }
 
   async startSession(owner: { taskId: Id | null; topicId: Id | null; squadId?: Id }, workspace: Workspace, input: NewSessionInput, by?: MessageSender): Promise<Session> {
+    const profile = this.checkModel(input);
     const options = await this.withDefaults(input.profileId, sessionOptions(input.options));
+    // Pin this session's selection, even if the channel's default later changes.
+    if (profile.selectedModels && !options.model && profile.model) options.model = profile.model;
     // 新会话 / 新任务 (2026-11-17): MCP picked for the session — only names its project offers, none for Codex — checked
     // here, the one path every new session takes (the dialog, the new-task page, a paired device, session_start).
     // What was asked is checked alone; the task's latest choices go under it (MCP 设置, 2026-11-04), so a server removed

@@ -132,7 +132,7 @@ export interface SessionRuntimeApi {
   attachInfo(sessionId: Id): Promise<{ url: string; token: string; threadId: string }>;
   setWriter(sessionId: Id, writer: Session["writer"]): Session;
   /** Claude only: hand the session to `claude --resume` in a terminal (Studio read-only meanwhile). */
-  handoff?(sessionId: Id): Promise<{ command: string; cwd: string; env: Record<string, string> }>;
+  handoff?(sessionId: Id): Promise<{ command: string; argv?: string[]; cwd: string; env: Record<string, string> }>;
   /** Claude only: take a handed-off session back, importing what the terminal added. */
   reclaim?(sessionId: Id): Promise<Session>;
   /** The runtime's own `/` commands and skills for the session (stage 12, S12-E); Studio's are added by the Host. */

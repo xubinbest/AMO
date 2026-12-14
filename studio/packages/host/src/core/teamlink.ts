@@ -78,6 +78,10 @@ export class TeamLink extends EventEmitter<TeamLinkEvents> {
     return this.opts?.env;
   }
 
+  accountOptions() {
+    return { env: this.env, protector: this.opts?.protector };
+  }
+
   /** The login and this computer's device id, to speak to the team server as the person; null while not signed in. */
   login(): { account: Account; deviceId: string } | null {
     return this.current && this.own ? { account: this.current, deviceId: this.own.id } : null;
@@ -93,7 +97,7 @@ export class TeamLink extends EventEmitter<TeamLinkEvents> {
     const run = async () => {
       const opts = this.opts;
       if (!opts) return;
-      const a = await readAccount({ env: opts.env, ...(opts.protector ? { protector: opts.protector } : {}) });
+      const a = await readAccount(this.accountOptions());
       // Stopped (or stopped and started again) while it read.
       if (this.opts !== opts) return;
       const before = this.current;

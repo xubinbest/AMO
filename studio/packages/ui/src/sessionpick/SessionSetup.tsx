@@ -65,9 +65,9 @@ function useSetupState({ link, profiles, remote, scope, init }: { link: HostLink
       if (!remote.allowed.includes(pick.profileId)) setPick({ profileId: remote.allowed[0] ?? "", model: null });
       return;
     }
-    const next = repick(profiles, pick.profileId);
+    const next = repick(profiles, pick.profileId, pick.model);
     if (next !== null) choose({ profileId: next, model: null });
-  }, [profiles, pick.profileId, remote?.allowed.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [profiles, pick.profileId, pick.model, remote?.allowed.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
   const { choices } = useProfileChoices(link, remote ? "" : pick.profileId);
   const model = !remote && choices ? activeModel(choices, pick.model ? { model: pick.model } : {}) : undefined;
   // The MCP a session of this model would have there (a copy's: read on its computer, through the same route).

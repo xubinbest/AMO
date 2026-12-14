@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import { agyCandidates, claudeCodeCandidates, codexOnPath, DSH_DESKTOP_ARGS, dshDesktopDir, dshRegisteredDirs, firstOnPath, gitOnPath, locateDshDesktop, olderVersion, versionIn } from "@amo-studio/locate";
+import { agyCandidates, claudeCodeCandidates, codexOnPath, dshDesktopCommand, dshDesktopDir, dshRegisteredDirs, firstOnPath, gitOnPath, locateDshDesktop, olderVersion, versionIn } from "@amo-studio/locate";
 import type { EnvironmentView, EnvItemId, EnvItemView } from "./environment-view.js";
 import { isStandaloneCodex } from "./codex-install.js";
 import type { ToolSources } from "./tool-mirror.js";
@@ -250,7 +250,8 @@ export async function checkDsh(o: CheckOptions): Promise<EnvItemView> {
   const app = locateDshDesktop(o.env, null, o.dshRegistry ?? dshRegisteredDirs);
   const clone = "用 DSH 源码克隆的话，这一项可以不管。";
   if (!app) return item("dsh", { state: "missing", path: null, version: null, note: `没找到${dir ? `（在 ${dir} 和安装记录里找过）` : ""}。推荐装桌面版，它会自己更新；装在别处、这里找不到的，可以在 Studio 的 设置 → 模型 → DeepSeek Harness 里选它的文件夹。${clone}` });
-  const r = await (o.run ?? runProgram)(app.exe, [...DSH_DESKTOP_ARGS, app.cli, "--version"], { env: { ...o.env, ELECTRON_RUN_AS_NODE: "1" }, timeoutMs: 2 * (o.timeoutMs ?? TIMEOUT_MS) });
+  const bin = dshDesktopCommand(app);
+  const r = await (o.run ?? runProgram)(bin.command, [...bin.args, "--version"], { env: { ...o.env, ...bin.env }, timeoutMs: 2 * (o.timeoutMs ?? TIMEOUT_MS) });
   const version = r.ok ? r.out.trim() || null : null;
   if (!version) return item("dsh", { state: "attention", path: app.exe, version: null, note: `装了，但问不出版本（${r.ok ? "没有输出" : why(r)}）。Studio 照样会用它；DeepSeek 会话开不起来的话，重新装一下桌面版。` });
   return item("dsh", { state: "ok", path: app.exe, version, note: null });

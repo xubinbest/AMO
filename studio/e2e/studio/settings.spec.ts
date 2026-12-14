@@ -382,7 +382,7 @@ test("设置 in groups (R4-10): the arrows go through them all; 测试功能 lis
   await expect(dialog.getByRole("tablist")).toHaveCount(4);
   await expect(tabs("常用")).toHaveText(["界面", "任务", "项目与目录", "便签"]);
   await expect(tabs("模型")).toHaveText(["模型", "子会话", "额度", "统计"]);
-  await expect(tabs("扩展与维护")).toHaveText(["功能", "MCP", "审批规则", "值守", "数据管理", "维护"]);
+  await expect(tabs("扩展与维护")).toHaveText(["功能", "MCP", ...(process.platform === "darwin" ? ["Skills"] : []), "审批规则", ...(process.platform === "darwin" ? ["系统权限"] : []), "值守", "数据管理", "维护"]);
   await expect(tabs("测试功能")).toHaveText(["总览"]);
 
   // From one group into the next, and round from the first to the last.

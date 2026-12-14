@@ -11,6 +11,7 @@ import { Backoff, CommandError, CommandLog, DeviceLink, type RelayFrameIn } from
 import { RemoteGrants, type Answer, type RemoteContext, type SessionKind } from "./grants.js";
 import { mcpChoices, RemoteCopies } from "./copies.js";
 import { TaskAsks, TaskRequests } from "./requests.js";
+import { LocalTeam, type EmbeddedRelay } from "./local-team.js";
 import { RemoteCreates } from "./create.js";
 import { sendAlong, UploadInbox } from "./uploads.js";
 import { RemoteUsageCopies, RemoteUsageSender } from "./usage.js";
@@ -44,6 +45,7 @@ interface StoredPair {
 
 /** With the team link's options: remote starts the link with them when nothing started it yet (tests). */
 export interface RemoteOptions extends TeamLinkOptions {
+  embedded?: EmbeddedRelay;
   heartbeatMs?: number;
   deadMs?: number;
   backoff?: Backoff;
@@ -64,6 +66,12 @@ const same = (a: DeviceRef, b: DeviceRef) => a.account === b.account && a.device
 
 export class RemoteFeature extends Feature<RemoteUses> {
   private opts: RemoteOptions | null = null;
+  private localTeam: LocalTeam | null = null;
+
+  embedded(): LocalTeam {
+    if (!this.localTeam) throw new HostError("bad_request", "当前版本请使用 AMO 平台管理团队账号。");
+    return this.localTeam;
+  }
   /** The login this feature last connected for (a new key, server or name connects again). */
   private seen: Account | null = null;
   /** Remote started the team link itself (nothing had: tests), so it stops it too. */
@@ -146,6 +154,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
     this.usageOut.start(options.usagePollMs);
     this.ownsTeam = !this.teamLink.started;
     this.teamLink.start(options);
+    if (options.embedded) this.localTeam = new LocalTeam(options.embedded, this.teamLink, () => { if (this.opts) this.changed(); });
     // Files fetched for copies that are gone (step 3).
     this.copies.files.sweep();
     this.copies.views.sweep();
@@ -156,7 +165,9 @@ export class RemoteFeature extends Feature<RemoteUses> {
     this.host.on("event", this.onHostEvent);
   }
 
-  stop(): void {
+  stop(): Promise<void> {
+    const closed = this.localTeam?.close();
+    this.localTeam = null;
     this.host.off("event", this.onHostEvent);
     this.teamLink.off("account", this.onAccount);
     this.teamLink.off("device", this.onDevice);
@@ -171,6 +182,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
     this.incoming = [];
     this.outgoing = [];
     this.presence.clear();
+    return closed ?? Promise.resolve();
   }
 
   /** The platform's login, while remote is started (stopped: none, as before the team link was its own). */
@@ -526,6 +538,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
     const outgoing: RemoteOutgoingRequest[] = this.outgoing.map((r) => ({ id: r.id, to: r.to, ...(r.toDevice ? { toDevice: { device: r.toDevice.device, name: r.toDevice.name } } : {}), state: r.state === "refused" ? "refused" : "pending", answeredBy: r.answeredBy?.name ?? null, createdAt: iso(r.createdAt), expiresAt: iso(r.expiresAt) }));
     return {
       enabled,
+      ...(this.localTeam ? { localTeam: this.localTeam.summary() } : {}),
       device: this.device,
       account: info ? { server: info.server, name: info.name } : null,
       connection,

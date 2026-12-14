@@ -194,11 +194,16 @@ test("the settings window: shortcut, start with Windows, the work folder, its si
   await settings.getByTestId("ns-theme-light").click();
   await expect.poll(settingsBg).toBe(lightBg);
 
-  // The box shows what the 便签 program saved, so it turns on once its answer is back (check() looks at once after the click).
-  await settings.getByTestId("ns-login").click();
-  await expect(settings.getByTestId("ns-login")).toBeChecked();
-  await expect.poll(() => app.evaluate(() => (globalThis as { __notesOpenAtLogin?: boolean }).__notesOpenAtLogin)).toBe(true);
-  expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))).toMatchObject({ openAtLogin: true, shortcut: "Ctrl+Alt+N" });
+  if (process.platform === "darwin") {
+    await expect(settings.getByTestId("ns-login")).toHaveCount(0);
+    await expect(settings.getByText(/打开 Studio 时，便签会在菜单栏里启动/)).toBeVisible();
+  } else {
+    // The box shows what the 便签 program saved, so it turns on once its answer is back (check() looks at once after the click).
+    await settings.getByTestId("ns-login").click();
+    await expect(settings.getByTestId("ns-login")).toBeChecked();
+    await expect.poll(() => app.evaluate(() => (globalThis as { __notesOpenAtLogin?: boolean }).__notesOpenAtLogin)).toBe(true);
+    expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8"))).toMatchObject({ openAtLogin: true, shortcut: "Ctrl+Alt+N" });
+  }
 
   await settings.getByTestId("ns-clear-cache").click();
   await expect(settings.getByTestId("ns-cache")).toHaveText("0 B");

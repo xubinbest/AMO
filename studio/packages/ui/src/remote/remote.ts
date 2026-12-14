@@ -29,7 +29,8 @@ export const remoteWaiting = (remote: RemoteState | null): number => (remote ? r
  */
 export function remoteButton(remote: RemoteState | null, now: number = Date.now()): { shown: boolean; label: string; waiting: boolean; sync?: { done: number; total: number } } {
   if (!remote || remote.connection.state === "off") return { shown: false, label: "远程", waiting: false };
-  if (!remote.account || !remote.enabled) return { shown: true, label: "远程 · 关", waiting: false };
+  const serving = remote.localTeam?.running;
+  if (!remote.account || !remote.enabled) return { shown: true, label: serving ? "远程 · 服务器运行中" : "远程 · 关", waiting: false };
   // Catching up after being away (2026-11-01): 「远程 · 同步 3/12」 with a bar until it is done.
   const syncing = remote.syncing ?? [];
   if (syncing.length) {
@@ -44,7 +45,7 @@ export function remoteButton(remote: RemoteState | null, now: number = Date.now(
   }
   const loggedIn = !!remote.account;
   const online = [...devices.values()].filter(Boolean).length;
-  return { shown: true, label: loggedIn && devices.size ? `远程 · ${online} 在线` : "远程", waiting: loggedIn && remoteWaiting(remote) > 0 };
+  return { shown: true, label: (loggedIn && devices.size ? `远程 · ${online} 在线` : "远程") + (serving ? " · 服务器运行中" : ""), waiting: loggedIn && remoteWaiting(remote) > 0 };
 }
 
 /**

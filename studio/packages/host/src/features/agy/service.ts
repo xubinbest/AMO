@@ -1,6 +1,7 @@
 import type { AgyStatus, HostErrorCode, Id } from "@amo-studio/protocol";
 import { agyCandidates } from "@amo-studio/locate";
-import { AGY_CHECK_KEY, AGY_MODELS_KEY, AGY_TIER_KEY, readAgyCheck, readAgyModels, readAgyTier, resolveAgy } from "../../runtime/agy/install.js";
+import { AGY_CHECK_KEY, AGY_MODELS_KEY, AGY_PATH_KEY, AGY_TIER_KEY, readAgyCheck, readAgyModels, readAgyTier, resolveAgy } from "../../runtime/agy/install.js";
+import { resetMacAgyCheck } from "../../runtime/agy/mac-cli.js";
 import { agyOffered } from "../../runtime/agy/agy-runtime.js";
 import { accountKey, AGY_DEFAULT_ACCOUNT } from "../../runtime/agy/accounts.js";
 import { HostError } from "../../core/shared.js";
@@ -28,7 +29,10 @@ export class AgyFeature extends Feature {
     const resolved = test ? { path: test.args.at(-1) ?? test.command, version: "test" } : resolveAgy(env);
     const first = test ? undefined : agyCandidates(env)[0];
     const current = runtime?.accounts.currentId() ?? AGY_DEFAULT_ACCOUNT;
+    const chosen = this.store.getKv(AGY_PATH_KEY)?.value;
+    const source = runtime?.environmentPath() ? "environment" : chosen ? "chosen" : "automatic";
     return {
+      ...(runtime?.accounts.cliOnly ? { officialCli: { source, path: env.AMO_STUDIO_AGY?.trim() || null } } : {}),
       exe: "error" in resolved ? (first ? { path: first, version: null } : null) : { path: resolved.path, version: resolved.version },
       unavailable: "error" in resolved ? resolved.error : null,
       check: readAgyCheck(this.store, accountKey(AGY_CHECK_KEY, current)),
@@ -42,10 +46,33 @@ export class AgyFeature extends Feature {
   }
 
   /** `extraModels`: ids of agy's models besides Gemini to offer in the pickers. */
-  update(body: { extraModels?: unknown }): AgyStatus {
+  update(body: { extraModels?: unknown; cliPath?: unknown; detect?: unknown }): AgyStatus {
+    if (body.cliPath !== undefined || body.detect === true) {
+      const runtime = this.agyRuntime();
+      if (!runtime.accounts.cliOnly || body.extraModels !== undefined) throw new HostError("bad_request", "此操作只适用于 macOS 独立 CLI");
+      resetMacAgyCheck();
+      if (body.cliPath !== undefined) {
+        if (runtime.environmentPath()) throw new HostError("conflict", "已由 AMO_STUDIO_AGY 指定程序，请先取消该环境变量。");
+        if (body.cliPath !== null) {
+          if (typeof body.cliPath !== "string" || !body.cliPath.startsWith("/") || body.cliPath.length > 4096 || /[\x00-\x1f]/.test(body.cliPath)) throw new HostError("bad_request", "请选择 agy 程序的绝对路径");
+          const result = resolveAgy({ ...runtime.baseEnv(), AMO_STUDIO_AGY: body.cliPath });
+          if ("error" in result) throw new HostError("bad_request", result.error);
+        }
+        if (runtime.cliBusy()) throw new HostError("conflict", "请等 Antigravity 登录、检查或会话结束后再更换程序。");
+        if (body.cliPath === null) this.store.deleteKv(AGY_PATH_KEY);
+        else this.store.setKv(AGY_PATH_KEY, body.cliPath);
+        runtime.resetCliState();
+      }
+      this.profilesChanged();
+    }
     if (body.extraModels !== undefined) {
       if (!Array.isArray(body.extraModels) || body.extraModels.some((x) => typeof x !== "string" || x.length > 200) || body.extraModels.length > 50) {
         throw new HostError("bad_request", "extraModels must be a list of model ids");
+      }
+      const runtime = this.agyRuntime();
+      if (runtime.accounts.cliOnly) {
+        const allowed = new Set(agyOffered(runtime.offered()).map((m) => m.id));
+        if (body.extraModels.some((m) => !allowed.has(m))) throw new HostError("bad_request", "只能选择官方 CLI 返回的模型，请重新检查。");
       }
       this.store.setKv(AGY_MODELS_KEY, JSON.stringify([...new Set(body.extraModels as string[])]));
       this.profilesChanged();
@@ -55,6 +82,12 @@ export class AgyFeature extends Feature {
 
   async check(id?: Id): Promise<AgyStatus> {
     const runtime = this.agyRuntime();
+    if (id && !runtime.accounts.has(id)) throw new HostError("not_found", "找不到账号");
+    if (runtime.accounts.cliOnly) {
+      const current = runtime.accounts.currentId();
+      if (runtime.accounts.busyOf(current)?.state === "running") throw new HostError("conflict", "请先完成 Google 登录。");
+      if (runtime.accounts.busyOf(current)) runtime.accounts.setBusy(current, null);
+    }
     await runtime.check(id ?? runtime.accounts.currentId());
     this.profilesChanged();
     return this.status();
@@ -67,9 +100,11 @@ export class AgyFeature extends Feature {
    */
   login(id?: Id, fresh = false): AgyStatus {
     const runtime = this.agyRuntime();
+    if (runtime.accounts.cliOnly && fresh) throw new HostError("bad_request", "请在 Google 官方 CLI 中切换账号");
     const account = id ?? runtime.accounts.currentId();
     if (!runtime.accounts.has(account)) throw new HostError("not_found", `没有这个 Gemini 账号：${account}`);
     if (runtime.accounts.busyOf(account)?.state === "running") return this.status();
+    if (runtime.accounts.cliOnly && runtime.cliBusy()) throw new HostError("conflict", "请等 Antigravity 检查或会话结束后再登录。");
     const inUse = fresh ? runtime.inUse(account, "重新登录") : null;
     if (inUse) throw new HostError("conflict", inUse);
     const now = () => new Date().toISOString();
@@ -83,6 +118,7 @@ export class AgyFeature extends Feature {
 
   async logout(id: Id): Promise<AgyStatus> {
     const runtime = this.agyRuntime();
+    if (runtime.accounts.cliOnly) throw new HostError("bad_request", "请在终端使用 agy logout 管理官方登录");
     await this.asHost(() => runtime.logout(id));
     runtime.accounts.setBusy(id, null);
     return this.status();
@@ -91,6 +127,7 @@ export class AgyFeature extends Feature {
   /** 添加账号: its folder, then its sign-in (`signIn: false`: tests only, AMO_STUDIO_TEST=1). */
   add(label: unknown, signIn?: unknown): AgyStatus {
     const runtime = this.agyRuntime();
+    if (runtime.accounts.cliOnly) throw new HostError("bad_request", "macOS 仅使用 Google 官方 CLI 的当前账号");
     const id = runtime.addAccount(typeof label === "string" ? label : "");
     if (!(signIn === false && process.env.AMO_STUDIO_TEST === "1")) this.login(id);
     return this.status();

@@ -129,7 +129,8 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
   const settings = useSettings(link);
   // Which account is in use: the Host's word, as it changes — never the readings' (R4-9).
   const subs = useAccounts(link);
-  const profiles = useProfiles(link) ?? [];
+  const profilesList = useProfiles(link);
+  const profiles = profilesList ?? [];
   const balances = profiles.filter((p) => p.balance && quotaOf(settings, p.id).footer);
   // Which entries are Gemini's accounts (their 切换 goes to agy's accounts).
   const agyProfiles = new Set(profiles.filter((p) => p.runtime === "agy").map((p) => p.id));
@@ -148,8 +149,11 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
           if (mine < used.current) return;
           used.current = mine;
           // A plain read without numbers keeps the numbers known from before.
-          setUsage((cur) => list.map((u) => (u.windows.length || refresh ? u : { ...(cur.find((c) => keyOf(c) === keyOf(u)) ?? u), ...(u.account ? { account: u.account } : {}) })));
-          if (refresh) writeStoredJson(STORED_KEY, list);
+          setUsage((cur) => {
+            const next = list.map((u) => (u.windows.length || refresh ? u : { ...(cur.find((c) => keyOf(c) === keyOf(u)) ?? u), ...(u.account ? { account: u.account } : {}) }));
+            if (refresh || list.some((u) => u.windows.length > 0)) writeStoredJson(STORED_KEY, next);
+            return next;
+          });
         })
         .catch(() => undefined)
         .finally(() => {
@@ -159,9 +163,9 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
     [link],
   );
 
-  // An account came or went (here or in another window): its numbers.
-  const known = (subs ?? []).map((s) => s.accounts.map((a) => a.id).sort().join(",")).join("|");
-  useEffect(() => load(false), [load, known]);
+  // An account came or went, or a check / sign-in / model setting updated profiles: pull the latest cached numbers.
+  const known = (subs ?? []).map((s) => s.accounts.map((a) => `${a.id}:${a.signIn}`).sort().join(",")).join("|");
+  useEffect(() => load(false), [load, known, profilesList]);
   // Open: read the accounts now and every few minutes.
   useEffect(() => {
     if (!open) return;
@@ -233,7 +237,7 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
             <BalanceAccount key={p.id} link={link} profile={p} />
           ))}
           <div className="usage-tools">
-            <button type="button" className="link-btn" onClick={() => load(true)} disabled={loading} title="再读一次各账号的额度（Gemini 的账号要跑 agy，几秒）">
+            <button type="button" className="link-btn" onClick={() => load(true)} disabled={loading} title="再读一次各账号的额度（Antigravity 要跑 agy，几秒）">
               {loading ? "正在读取…" : "刷新"}
             </button>
           </div>

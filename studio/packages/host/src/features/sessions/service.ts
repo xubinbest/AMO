@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { capabilitiesOf, experimentalEnabled, inTurn, LATEST_ITEMS, messageOrigin, parseSlashCommand, REMOTE_KINDS, REMOTE_WITHDRAW_SINCE, REPORT_WHEN, type Matter, type ReportWhen, sessionLatest, type SessionLatest, isCommon, sessionParty, titleFrom, type ModelOption, type SubsessionNote, type SubsessionSetup, type Workspace, asyncAnswerText, composeAnnotationRefs, composeRoleUpdate, formContent, type Attachment, type SessionOptions, type ProfileChoices, type ApprovalDecision, type ForkRequest, type ForkTurn, type Id, type QuestionAnswer, type QuestionReply, type Session, type SessionItem, type TerminalAttach } from "@amo-studio/protocol";
 import type { SendMode, SendOptions } from "../../runtime/runtime.js";
+import { resolveCodexCommand } from "../../runtime/codex/command.js";
 import type { TerminalHandle } from "../../terminal/launcher.js";
 import { HostError, isRemoteCopy, optionValue, boundedText, REPORT_WHEN_KEY, TERMINAL_TOKEN_ENV } from "../../core/shared.js";
 import { notPurging } from "../../core/purging.js";
@@ -110,6 +111,12 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     const s = this.store.getSession(sessionId);
     if (!s) throw new HostError("not_found", `session ${sessionId} not found`);
     const next = patchOptions(s.options, patch);
+    if (next.model && next.model !== s.options.model) {
+      const models = this.requireProfile(s.profileId).selectedModels;
+      if (models && !models.includes(next.model)) throw new HostError("bad_request", "这个型号已从渠道中移除，请重新选择型号");
+    }
+    // `thought_level` belongs to one Antigravity model. Don't carry an old level over to a new model.
+    if (s.runtime === "agy" && next.model !== s.options.model && patch && typeof patch === "object" && !("effort" in patch)) delete next.effort;
     return this.wrap(() => this.runtime.setOptions(sessionId, next));
   }
 
@@ -503,14 +510,17 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     if (s.archivedAt) throw new HostError("read_only", "archived sessions cannot be opened in a terminal");
     if (capabilitiesOf(s.runtime).terminal === "handoff") return this.handToTerminal(s, launch);
     const info = await this.wrap(() => this.runtime.attachInfo(sessionId));
-    const command = `codex --remote ${info.url} --remote-auth-token-env ${TERMINAL_TOKEN_ENV} resume ${info.threadId}`;
+    const args = ["--remote", info.url, "--remote-auth-token-env", TERMINAL_TOKEN_ENV, "resume", info.threadId];
+    const command = ["codex", ...args].join(" ");
     if (launch) {
       if (!this.options.launcher) throw new HostError("bad_request", "no terminal launcher configured");
       const ws = this.store.getWorkspace(s.workspaceId);
+      const cli = process.platform === "darwin" ? resolveCodexCommand() : null;
       this.options.launcher.launch({
         command,
+        ...(cli ? { argv: [cli.command, ...cli.prefixArgs, ...args] } : {}),
         cwd: ws?.path ?? process.cwd(),
-        env: { [TERMINAL_TOKEN_ENV]: info.token },
+        env: { ...cli?.env, [TERMINAL_TOKEN_ENV]: info.token },
         title: `AMO Studio · ${s.title || "会话"}`,
       });
       this.runtime.setWriter(sessionId, "terminal-shared");
@@ -532,7 +542,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     let handle: TerminalHandle | undefined;
     try {
       // The complete environment: nothing Claude-related from the Host's own environment leaks into the terminal.
-      handle = launcher.launch({ command: plan.command, cwd: plan.cwd, env: plan.env, envMode: "replace", track: true, title: `AMO Studio · ${s.title || "Claude 会话"}` });
+      handle = launcher.launch({ ...plan, envMode: "replace", track: true, title: `AMO Studio · ${s.title || "Claude 会话"}` });
     } catch (err) {
       await this.reclaim(s.id).catch(() => undefined);
       throw err;
@@ -542,7 +552,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
       handle.onExit(() => {
         if (this.handoffs.get(s.id) !== handle) return;
         this.handoffs.delete(s.id);
-        void this.reclaim(s.id).catch(() => undefined);
+        queueMicrotask(() => void this.reclaim(s.id).catch(() => undefined));
       });
     }
     return { command: plan.command, envVar: null, launched: true };
@@ -560,11 +570,11 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     const run = (async () => {
       const handle = this.handoffs.get(sessionId);
       if (handle?.running) {
-        this.handoffs.delete(sessionId);
         const exited = new Promise<void>((r) => handle.onExit(r));
         handle.kill();
         // The terminal's Claude process must be gone before Studio starts its own for the same session id.
         await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+        if (handle.running) throw new HostError("conflict", "终端中的 Claude 还没有退出，已保持只读。请关闭它后再试。");
       }
       return this.wrap(() => (this.runtime.reclaim ? this.runtime.reclaim(sessionId) : Promise.resolve(this.runtime.setWriter(sessionId, "workbench"))));
     })();

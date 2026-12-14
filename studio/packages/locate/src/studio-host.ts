@@ -1,4 +1,5 @@
-import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isSurelyIt, killProcess, pidAlive, processDetail, waitForExit, type ProcessDetail } from "./processes.js";
 
@@ -71,6 +72,12 @@ export function readHostJson(dataDir: string): { pid: number | null; startedAt: 
  */
 export function databaseHeld(dataDir: string): boolean {
   const db = join(dataDir, "studio.db");
+  if (process.platform === "darwin") {
+    if (!existsSync(db)) return false;
+    // A rename succeeds even for a live SQLite file on macOS. Only a clean no-match permits takeover.
+    const result = spawnSync("/usr/sbin/lsof", ["-nP", "-t", "--", db], { encoding: "utf8", timeout: 3000 });
+    return result.status !== 1 || !!result.stdout?.trim() || !!result.stderr?.trim();
+  }
   try {
     renameSync(db, db);
     return false;
@@ -127,7 +134,9 @@ export async function lookAtHost(dataDir: string, ask: (pid: number) => Promise<
   const info = readJson(join(dataDir, "host.json"));
   // The Host's own times beside the file's: a data dir on another machine's disk has that machine's clock.
   const at = Math.max(lock.mtime, (owner && Date.parse(owner.at)) || 0, (info.pid === lock.pid && typeof info.startedAt === "string" && Date.parse(info.startedAt)) || 0);
-  const kind = judgeHost(at, owner, p, () => databaseHeld(dataDir));
+  let kind = judgeHost(at, owner, p, () => databaseHeld(dataDir));
+  // Electron also runs Notes and the desktop shell. Never end either based on the binary alone.
+  if (process.platform === "darwin" && kind === "running" && !isHostCommand(p.commandLine)) kind = "unsure";
   // A Host from before host-owner.json: its version folder, when the platform installed it.
   const version = typeof owner?.version === "string" ? owner.version : (/[\\/](\d+\.\d+\.\d+)[\\/]/.exec(p.path ?? "")?.[1] ?? null);
   return { kind, pid: lock.pid, name: p.name || null, version: kind === "running" ? version : null, started: kind === "running" ? p.started : null };

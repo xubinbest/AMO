@@ -1,3 +1,4 @@
+import { isMac } from "../lib/platform.js";
 import { useEffect, useState } from "react";
 import { OPTIONAL_FEATURES, type OptionalFeature } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
@@ -53,7 +54,7 @@ export function FeaturesSection({ link, disabled, teamAutoSend, shellHelp }: { l
       )}
     </section>
     <TeamAutoSend link={link} on={teamAutoSend} />
-    <ShellHelp link={link} on={shellHelp} />
+    {!isMac && <ShellHelp link={link} on={shellHelp} />}
     </>
   );
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { permissionRuleLabel, type PermissionRule, type PermissionRuleKind, type PermissionShell, type PermissionsState, type PermissionTrial } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
+import { isMac } from "../lib/platform.js";
 import { KIND_LABEL } from "../chat/ApprovalRules.js";
 
 // 设置 → 审批规则 (R5-3, 2026-12-09, plans/permissions.md): the commands models may run without asking, 全局 and by
@@ -9,12 +10,13 @@ import { KIND_LABEL } from "../chat/ApprovalRules.js";
 
 const errorText = (err: unknown) => (err instanceof HostApiError ? err.message : err instanceof Error ? err.message : String(err));
 const when = (at?: string) => (at ? new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+const scriptExample = isMac ? 'python3 "/Volumes/Data/项目/scripts/check.py"' : 'python "G:/项目/scripts/check.py"';
 const KIND_HINT: Record<PermissionRuleKind, string> = {
-  prefix: "写命令开头的几个词，例如 git diff、Get-ChildItem、rg：后面的参数怎么写都放行，只存怎么写都只是读的程序。python、node、npm 这类能跑任意代码的不行。",
-  script: "写解释器加脚本的完整路径，例如 python \"G:/项目/scripts/check.py\"。参数随意；AI 能改这个脚本。",
+  prefix: `写命令开头的几个词，例如 git diff、${isMac ? "cat" : "Get-ChildItem"}、rg：后面的参数怎么写都放行，只存怎么写都只是读的程序。python、node、npm 这类能跑任意代码的不行。`,
+  script: `写解释器加脚本的完整路径，例如 ${scriptExample}。参数随意；AI 能改这个脚本。`,
   exact: "整条命令，一字不差才放行。",
-  read: "写文件夹的完整路径。只管 Gemini 读项目外的文件；放着登录信息、密钥的照旧问。",
-  workflow: "写 Gemini 工作流脚本的完整路径，例如 G:/项目/scripts/run_batch_workflow.py。参数随意；AI 能改这个脚本。现写的工作流照旧问。",
+  read: "写文件夹的完整路径。只管 Antigravity 读项目外的文件；放着登录信息、密钥的照旧问。",
+  workflow: "写 Antigravity 工作流脚本的完整路径。参数随意；AI 能改这个脚本。现写的工作流照旧问。",
 };
 
 export function PermissionsPage({ link }: { link: HostLink }) {
@@ -186,7 +188,7 @@ function AddRule({ busy, onAdd }: { busy: boolean; onAdd(rules: Array<{ effect: 
 
 function Trial({ link, scope, label }: { link: HostLink; scope: string | null; label: string }) {
   const [command, setCommand] = useState("");
-  const [shell, setShell] = useState<PermissionShell | "">("");
+  const [shell, setShell] = useState<PermissionShell | "">(isMac ? "bash" : "");
   const [result, setResult] = useState<PermissionTrial | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => setResult(null), [scope, command, shell]);
@@ -197,8 +199,8 @@ function Trial({ link, scope, label }: { link: HostLink; scope: string | null; l
   return (
     <section className="settings-section" aria-label="试一条命令">
       <span className="settings-heading">试一条命令</span>
-      <span className="settings-hint">看看在「{label}」里这条命令会不会直接放行。Gemini 和 Codex 用 PowerShell 的写法，Claude 的 Bash 工具用 Bash 的写法；不知道时两种都要放行才算。</span>
-      <textarea className="field rule-input" rows={2} value={command} onChange={(e) => setCommand(e.target.value)} placeholder={'例如 python "G:/项目/scripts/check.py" ch1'} aria-label="命令" data-testid="rule-try-text" />
+      <span className="settings-hint">看看在「{label}」里这条命令会不会直接放行。{isMac ? "Antigravity 命令按 Bash 写法检查，无法确认时仍会询问。" : "Antigravity 和 Codex 用 PowerShell 的写法，Claude 的 Bash 工具用 Bash 的写法；不知道时两种都要放行才算。"}</span>
+      <textarea className="field rule-input" rows={2} value={command} onChange={(e) => setCommand(e.target.value)} placeholder={`例如 ${scriptExample} ch1`} aria-label="命令" data-testid="rule-try-text" />
       <div className="settings-row">
         <select className="field rule-select" value={shell} onChange={(e) => setShell(e.target.value as PermissionShell | "")} aria-label="写法">
           <option value="">不知道是哪种</option>

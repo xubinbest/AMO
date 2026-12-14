@@ -123,7 +123,7 @@ export function runSetup(options: { portableDir: string; configPath: string; def
       backgroundColor: nativeTheme.shouldUseDarkColors ? "#111316" : "#efede8",
       // No system title bar (2026-10-29, AMO's style): the page draws its own, with 最小化 and 关闭 (a dialog-sized
       // window, not maximised).
-      titleBarStyle: "hidden",
+      ...(process.platform === "darwin" ? { frame: false } : { titleBarStyle: "hidden" as const }),
       maximizable: false,
       show: false,
       // Like every test window: off-screen, out of the taskbar, never focused (LOOP_RULES red line 7).

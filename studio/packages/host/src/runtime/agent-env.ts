@@ -25,7 +25,7 @@ export const SHELL_HELP_ENV: Readonly<Record<string, string>> = { PYTHONUTF8: "1
 
 /** On unless the person turned it off. */
 export function readShellHelp(kv: { getKv(key: string): { value: string } | undefined }): boolean {
-  return kv.getKv(SHELL_HELP_KEY)?.value !== "0";
+  return process.platform !== "darwin" && kv.getKv(SHELL_HELP_KEY)?.value !== "0";
 }
 
 /** The variables to put under an agent's environment (spread first, so the inherited ones win). */

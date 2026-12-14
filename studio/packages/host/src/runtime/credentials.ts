@@ -1,4 +1,5 @@
-import { execFile, execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 
 // Access to API keys that old AMO stored in the Windows Credential Manager under
 // `AgentMonitorOverlay/model-provider/<id>` (UTF-8 blob). Keys never leave memory except as child-process env vars.
@@ -51,7 +52,7 @@ export function tooLongForCredential(secret: string, what = "Key"): string | nul
   // A third-party key is short; one this long is mostly a whole config or several lines pasted (the 领队, 12-09).
   if (bytes <= CREDENTIAL_MAX_BYTES) return null;
   const latin = /^[A-Za-z]/.test(what);
-  return `${what}${latin ? " " : ""}太长了，存不进 Windows 凭据管理器：一条最多 ${CREDENTIAL_MAX_BYTES} 字节，你粘进来的有 ${bytes} 字节。常见原因是粘进了整段配置或多行，这里只要${latin ? ` ${what} ` : what}本身。`;
+  return `${what}${latin ? " " : ""}太长了，${process.platform === "darwin" ? "超过 Studio 的长度限制" : "存不进 Windows 凭据管理器"}：一条最多 ${CREDENTIAL_MAX_BYTES} 字节，你粘进来的有 ${bytes} 字节。常见原因是粘进了整段配置或多行，这里只要${latin ? ` ${what} ` : what}本身。`;
 }
 
 // CredWriteW's last error, said without guessing at its cause (2026-12-09, R5-11, the 领队: only what we confirmed). On
@@ -252,6 +253,46 @@ export class WindowsCredentialReader implements CredentialStore {
       input: script,
       ...(secret === undefined ? { stdio: ["pipe", "pipe", "ignore"] } : { env: { ...process.env, [SECRET_ENV]: secret }, stdio: ["pipe", "pipe", "pipe"] }),
     });
+  }
+}
+
+/** The helper is in dist in both a checkout and the signed app. Never pass it the Host's environment. */
+export class MacKeychainStore implements CredentialStore {
+  private readonly cache = new Map<string, string | null>();
+  constructor(private readonly helper = fileURLToPath(new URL("../amo-keychain", import.meta.url))) {}
+
+  private run(op: "read" | "write" | "remove", id: string, secret?: string): string | null {
+    if (!ID_PATTERN.test(id)) throw new CredentialError("failed", "凭据名称无效。");
+    const result = spawnSync(this.helper, [op, CREDENTIAL_TARGET_PREFIX + id], {
+      input: secret ?? "", encoding: "utf8", timeout: 30_000, env: {}, stdio: ["pipe", "pipe", "pipe"],
+    });
+    if (op === "read" && result.status === 3) return null;
+    if (result.status !== 0) {
+      const code = result.stderr?.trim();
+      const detail = code && /^-?\d+$/.test(code) ? `OSStatus ${code}` : (result.error as NodeJS.ErrnoException | undefined)?.code;
+      throw new CredentialError("failed", "无法访问 macOS 钥匙串，请检查钥匙串是否解锁、是否允许 AMO 访问。", detail);
+    }
+    return op === "read" ? result.stdout : null;
+  }
+
+  read(id: string): string | null {
+    return this.cache.has(id) ? this.cache.get(id)! : this.readStored(id);
+  }
+
+  readStored(id: string): string | null {
+    const value = this.run("read", id);
+    this.cache.set(id, value);
+    return value;
+  }
+
+  write(id: string, secret: string): void {
+    this.run("write", id, secret.trim());
+    this.cache.set(id, secret.trim());
+  }
+
+  remove(id: string): void {
+    this.run("remove", id);
+    this.cache.set(id, null);
   }
 }
 

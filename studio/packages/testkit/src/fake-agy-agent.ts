@@ -59,6 +59,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import { DatabaseSync } from "node:sqlite";
 import { basename, dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 interface McpServer {
   type?: string;
@@ -219,7 +220,15 @@ async function prompt(params: { sessionId: string; prompt: Array<{ type: string;
   if (text.includes("[[quota-error]]")) throw new RpcError(-32603, QUOTA);
   update(a.id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "想一想" } });
 
-  if (text.includes("[[env]]")) {
+  if (text.includes("[[config-update]]")) {
+    // The current model is withdrawn mid-session. The next message must not follow a new default.
+    const config = configOptions({ ...s, model: "claude-sonnet-4-6" });
+    update(a.id, { sessionUpdate: "config_option_update", configOptions: config.map((c) => c.id === "model" ? { ...c, options: MODELS.slice(1) } : c) });
+    reply("型号已更新");
+  } else if (text.includes("[[stream]]")) {
+    reply("第一段");
+    reply("和第二段");
+  } else if (text.includes("[[env]]")) {
     const leaked = Object.keys(process.env).filter((k) => /^(GEMINI_|GOOGLE_)/i.test(k));
     reply(`mode=${s.mode} skip=${skip} model=${s.model} thought=${s.thought} update=${process.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? "-"} leaked=${leaked.join(",") || "none"}`);
   } else if (text.includes("[[who]]")) {
@@ -271,7 +280,7 @@ async function prompt(params: { sessionId: string; prompt: Array<{ type: string;
       mkdirSync(dir, { recursive: true });
       const where = how === "@inherit" ? s.cwd : join(s.cwd, "..", "branch-clone");
       for (const [i, agent] of agents.entries()) {
-        const record = { conversationId: agent, subagentDescriptor: { typeName: "self", role: `Agent ${i}` }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 2, workspaceUris: [`file:///${where.replace(/\\/g, "/")}`] };
+        const record = { conversationId: agent, subagentDescriptor: { typeName: "self", role: `Agent ${i}` }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 2, workspaceUris: [pathToFileURL(where).href] };
         writeFileSync(join(dir, `${agent}.json`), JSON.stringify(record));
       }
     }
@@ -403,7 +412,7 @@ async function handle(method: string, params: Record<string, unknown>): Promise<
         protocolVersion: 1,
         agentCapabilities: { loadSession: true, promptCapabilities: { image: true, embeddedContext: true } },
         authMethods: [
-          { id: "oauth-personal", name: "Sign in with Google" },
+          ...(process.env.FAKE_AGY_NO_GOOGLE_LOGIN ? [] : [{ id: "oauth-personal", name: "Sign in with Google" }]),
           { id: "gemini-api-key", name: "Gemini API Key" },
         ],
         agentInfo: { name: "fake-agy", version: "1.5.16" },
@@ -445,6 +454,7 @@ async function handle(method: string, params: Record<string, unknown>): Promise<
       const s = all[String(params.sessionId)];
       if (!s) throw new RpcError(-32602, "Invalid params: unknown session");
       const value = String(params.value);
+      if (value === process.env.FAKE_AGY_REFUSE_VALUE) throw new RpcError(-32602, "CLI did not accept selection");
       if (params.configId === "model") {
         if (!MODELS.some((m) => m.value === value)) throw new RpcError(-32602, `Invalid params: model ${value} is not offered`);
         s.model = value;

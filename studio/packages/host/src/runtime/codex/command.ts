@@ -63,6 +63,8 @@ let cached: CodexCommand | undefined;
 export function resolveCodexCommand(env: NodeJS.ProcessEnv = process.env): CodexCommand {
   const explicit = env.AMO_STUDIO_CODEX;
   if (explicit) return explicit.endsWith(".js") ? nodeRunner(explicit, "env") : { command: explicit, prefixArgs: [], env: {}, source: "env" };
+  // macOS: use the same executable as Terminal, including Homebrew and non-npm installs.
+  if (process.platform === "darwin") return { command: "codex", prefixArgs: [], env: {}, source: "path" };
   if (cached) return cached;
   const root = npmGlobalRoot();
   const script = root ? join(root, "@openai", "codex", "bin", "codex.js") : null;

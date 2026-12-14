@@ -166,6 +166,7 @@ export function sensitive(text: string): boolean {
   // A share or a device by any of its names, also as an option's value (--file=\??\UNC\host\s).
   if ([value, ...value.split("=").slice(1)].some(remotePath)) return true;
   const t = value.replace(/\\/g, "/").toLowerCase();
+  if (process.platform === "darwin" && /(?:^|[/=:])(?:library\/keychains|\.gemini(?:-accounts)?)(?:\/|$)/.test(t)) return true;
   if (/^\/\/|=\/\/|^env:|^(?:hklm|hkcu|cert|registry|wsman):/.test(t) || /(?:filesystem|registry|environment|certificate|variable|function|alias)::/.test(t)) return true;
   if (/(?:^|[/=:])\.(?:ssh|aws|azure|gnupg|kube|docker|claude(?:\.json)?|codex|netrc|npmrc|pypirc|git-credentials|env(?:\.[\w.-]+)?|pgpass|vault-token|boto|databrickscfg|terraform\.d|terraformrc|password-store|huggingface|nuget|m2|gradle|cargo\/credentials(?:\.toml)?)(?:\/|$)/.test(t)) return true;
   // Command-line tools' logins under .config (gh's hosts.yml and the like) and the keyrings of the desktop.
@@ -182,8 +183,9 @@ const isRunner = (name: string) => RUNNERS.has(name) || SCRIPT_RUNNER.test(name)
 
 /** A script's path written in full, as one form whatever the slashes; null when it is not a plain full path. */
 function scriptPath(word: string, shell: PermissionShell | null): string | null {
+  if (process.platform !== "win32" && word.includes("\\")) return null;
   let p = word.replace(/\\/g, "/");
-  if (shell !== "powershell" && /^\/[a-z]\//i.test(p)) p = `${p[1]}:${p.slice(2)}`;
+  if (process.platform === "win32" && shell !== "powershell" && /^\/[a-z]\//i.test(p)) p = `${p[1]}:${p.slice(2)}`;
   const full = process.platform === "win32" ? /^[a-z]:\/[^:*?"<>|]+$/i : /^\/[^/]/;
   if (!full.test(p) || p.split("/").some((part, i) => i > 0 && (part === "" || /^\.+$/.test(part) || /[. ]$/.test(part)))) return null;
   return pathKey(p);
@@ -216,7 +218,7 @@ export function ruleProblem(rule: { effect: "allow" | "ask"; kind: PermissionRul
     const real = realKey(rule.text);
     if (!real) return "没有这个文件夹";
     if (real.split("/").filter(Boolean).length < 2) return "不能是整个盘";
-    if (/^[a-z]:\/users(?:\/[^/]+)?$/i.test(real)) return "不能是整个用户文件夹";
+    if (/^(?:[a-z]:)?\/users(?:\/[^/]+)?$/i.test(real)) return "不能是整个用户文件夹";
     return sensitive(`${real}/`) || sensitive(real) ? "这里放着登录信息或密钥，不能存" : null;
   }
   if (rule.kind === "workflow") {
@@ -261,7 +263,7 @@ export interface Place {
 /** What an argument may name on disk: itself, or an option's value (-Path:x, --file=x); null for an option alone. */
 function pathOf(arg: string, shell: PermissionShell): string | null {
   let p = /^-[\w-]+:./.test(arg) ? arg.slice(arg.indexOf(":") + 1) : arg.startsWith("-") ? (arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : null) : arg;
-  if (p !== null && shell === "bash" && /^\/[a-z](?:\/|$)/i.test(p)) p = `${p[1]}:/${p.slice(3)}`;
+  if (process.platform === "win32" && p !== null && shell === "bash" && /^\/[a-z](?:\/|$)/i.test(p)) p = `${p[1]}:/${p.slice(3)}`;
   return p;
 }
 
@@ -420,7 +422,7 @@ function scriptRule(seg: Segment, shell: PermissionShell, ctx: MatchContext, pla
  * With no known start, an argument that may name a file has to be a full path; a plain word (ch1, 12, subA) is let be,
  * one with a dot or a slash (x.md, chapters/x.md) is a file in a folder nobody knows.
  */
-const placeless = (p: string) => /^[a-z]:[\\/]/i.test(p) || /^[\w-]+$/.test(p);
+const placeless = (p: string) => (process.platform === "win32" ? /^[a-z]:[\\/]/i.test(p) : isAbsolute(p)) || /^[\w-]+$/.test(p);
 
 export type Verdict = { allowed: true; rules: PermissionRule[] } | { allowed: false; why: string; asked: boolean; missing: Segment[]; shell: PermissionShell | null };
 
@@ -482,12 +484,12 @@ function askedBy(seg: Segment, ctx: MatchContext, shell: PermissionShell): strin
   return null;
 }
 
-/** The folder of a plain `cd folder`, as a Windows path; null for anything else. */
+/** The folder of a plain `cd folder`; Git Bash's drive syntax applies only on Windows. */
 function changesFolder(seg: Segment, shell: PermissionShell): string | null {
   if (seg.words.length !== 2 || !/^(?:cd|set-location|sl|chdir)$/.test(seg.words[0]!.toLowerCase())) return null;
   const to = seg.words[1]!;
   if (!to || /^[-+~]|[*?[\]]|^\w{2,}:/.test(to)) return null;
-  return shell === "bash" && /^\/[a-z](?:\/|$)/i.test(to) ? `${to[1]}:${to.slice(2) || "/"}` : to;
+  return process.platform === "win32" && shell === "bash" && /^\/[a-z](?:\/|$)/i.test(to) ? `${to[1]}:${to.slice(2) || "/"}` : to;
 }
 
 /** Said with every git rule offered (the UI's 设置 says it too). */
@@ -508,7 +510,10 @@ export function proposalsFor(missing: Segment[], shell: PermissionShell | null, 
   for (const seg of missing) {
     const choices: PermissionProposalPart["choices"] = [];
     const script = scriptOf(seg.words, shell);
-    if (script) choices.push({ kind: "script", text: `${seg.words[0]} "${seg.words[1]!.replace(/\\/g, "/").replace(/^\/([a-z])\//i, (all, d: string) => (shell === "powershell" ? all : `${d}:/`))}"` });
+    if (script) {
+      const path = process.platform === "win32" ? seg.words[1]!.replace(/\\/g, "/").replace(/^\/([a-z])\//i, (all, d: string) => (shell === "powershell" ? all : `${d}:/`)) : script.path;
+      choices.push({ kind: "script", text: `${seg.words[0]} "${path}"` });
+    }
     const lead = seg.words.slice(0, nameOf(seg.words[0]!) === "git" ? 2 : nameOf(seg.words[0]!) === "gh" ? 3 : 1);
     const prefix = { kind: "prefix" as const, text: lead.map(quote).join(" ") };
     const exact = { kind: "exact" as const, text: exactText(seg) };

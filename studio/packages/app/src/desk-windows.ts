@@ -138,7 +138,7 @@ export function installDeskWindows(options: DeskWindowOptions): void {
       ...(spec.top ? { alwaysOnTop: true } : { parent: mainWindow }),
       // No system title bar (AMO's style): the page's head drags the window; its edges size it. Not maximised, not
       // full screen (as the 画布小窗).
-      titleBarStyle: "hidden",
+      ...(process.platform === "darwin" ? { frame: false } : { titleBarStyle: "hidden" as const }),
       maximizable: false,
       fullscreenable: false,
       // Tests: off-screen, out of the taskbar, never focused (LOOP_RULES red line 7), as the workbench.

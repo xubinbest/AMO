@@ -1,3 +1,4 @@
+import { revealLabel } from "../lib/platform.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { showToast } from "../lib/toast.js";
 import {
@@ -268,7 +269,7 @@ export function ReviewPage({
       return void copyText(`${workspace.path.replace(/[\\/]+$/, "")}${sep}${f.path.replace(/\//g, sep)}`).then(() => setToast({ text: "已复制路径" }));
     }
     if (app === "browser") return void openInDefault(link, ref).catch((err: unknown) => fail(err, "浏览器打开失败："));
-    (app === "vscode" ? openInEditor(link, ref, line) : revealInExplorer(link, ref)).catch((err: unknown) => fail(err, app === "vscode" ? "VS Code 打开失败：" : "在资源管理器中显示失败："));
+    (app === "vscode" ? openInEditor(link, ref, line) : revealInExplorer(link, ref)).catch((err: unknown) => fail(err, app === "vscode" ? "VS Code 打开失败：" : `${revealLabel}失败：`));
   };
 
   // The selected file's folders open (j / k may walk into a folded one).

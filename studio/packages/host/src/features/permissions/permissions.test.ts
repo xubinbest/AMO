@@ -88,7 +88,7 @@ describe("审批规则", () => {
     const { store, service, session, a, ask, save } = setup();
     await save({ text: "git diff" });
     const s = session(a.id);
-    const long = `git diff ${"x".repeat(3000)}`;
+    const long = `git diff ${Array(300).fill("chapter.md").join(" ")}`; // long command, not one invalid 3000-byte filename
     ask(s, long);
     expect(store.listPermissionLog()).toMatchObject([{ sessionId: s, text: long, by: "rule", state: "accepted" }]);
     expect(service.permissions.state().rules[0]).toMatchObject({ used: 1, lastText: long.slice(0, 500) });
@@ -105,7 +105,9 @@ describe("审批规则", () => {
     expect(workflow(flow)).toBeNull();
     await save({ kind: "workflow", text: flow });
     expect(workflow(flow)).toEqual([{ id: expect.any(String), label: `工作流 ${flow} …` }]);
-    expect(workflow(flow.replace(/\//g, "\\").toUpperCase())).not.toBeNull();
+    const windowsSpelling = workflow(flow.replace(/\//g, "\\").toUpperCase());
+    if (process.platform === "win32") expect(windowsSpelling).not.toBeNull();
+    else expect(windowsSpelling).toBeNull();
     expect(workflow(flow.replace("run_batch", "run_v2_surgery"))).toBeNull();
     expect(workflow("scripts/run_batch_workflow.py")).toBeNull();
     expect(workflow(flow.replace("/scripts/", "/scripts/../scripts/"))).toBeNull();

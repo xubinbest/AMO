@@ -29,7 +29,7 @@ export const RUNTIME_CAPABILITIES: Record<SessionRuntime, RuntimeCapabilities> =
   codex: { noFork: null, forkNeedsPoint: false, whileRunning: "steer", withdraw: false, subagentsTalk: true, terminal: "shared", compact: true, fast: true, resumeOutside: false },
   claude: { noFork: null, forkNeedsPoint: true, whileRunning: "step", withdraw: true, subagentsTalk: false, terminal: "handoff", compact: true, fast: true, resumeOutside: true },
   dsh: { noFork: "DeepSeek 会话不能分支：DSH 不支持", forkNeedsPoint: false, whileRunning: "turn", withdraw: true, subagentsTalk: false, terminal: null, compact: false, fast: false, resumeOutside: false },
-  agy: { noFork: "Gemini 会话不能分支：Antigravity 不支持", forkNeedsPoint: false, whileRunning: "turn", withdraw: true, subagentsTalk: false, terminal: null, compact: false, fast: false, resumeOutside: false },
+  agy: { noFork: "Antigravity 会话不能分支", forkNeedsPoint: false, whileRunning: "turn", withdraw: true, subagentsTalk: false, terminal: null, compact: false, fast: false, resumeOutside: false },
   // A copy of another computer's session, asked by its own runtime: what this computer's pages offer on it. What the model
   // there can do is asked with the runtime that computer names (sessionRuntime in the UI).
   remote: { noFork: null, forkNeedsPoint: false, whileRunning: null, withdraw: true, subagentsTalk: true, terminal: null, compact: false, fast: false, resumeOutside: false },

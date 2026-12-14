@@ -1,3 +1,4 @@
+import { isMac } from "../lib/platform.js";
 import { Fragment, useEffect, useState, type DragEvent, type HTMLAttributes, type MouseEvent, type ReactNode } from "react";
 import { navSectionOrder, projectWorkspaces, type NavSection, type Session, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
@@ -572,7 +573,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
                 )}
                 <label className="stack-field">
                   或输入路径
-                  <input className="field" value={path} onChange={(e) => setPath(e.target.value)} placeholder="D:\\Projects\\MyGame" aria-label="项目路径" />
+                  <input className="field" value={path} onChange={(e) => setPath(e.target.value)} placeholder={isMac ? "/Users/me/Projects/MyGame" : "D:\\Projects\\MyGame"} aria-label="项目路径" />
                 </label>
                 {error && (
                   <span className="form-error" role="alert">

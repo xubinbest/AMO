@@ -6,6 +6,11 @@ const p = (id: string, extra: Partial<ModelProfile> = {}) => ({ id, label: id, r
 
 // 问题 #14 (2026-11-03): a form's model follows 设置 → 模型's 隐藏 instead of keeping the one it opened with.
 describe("repick", () => {
+  it("falls back to the same channel's default if the draft chose a removed model", () => {
+    const profiles = [p("api", { selectedModels: ["current"] })];
+    expect(repick(profiles, "api", "removed")).toBe("api");
+    expect(repick(profiles, "api", "current")).toBeNull();
+  });
   it("leaves a model that can still be picked", () => {
     expect(repick([p("codex-default"), p("claude-subscription")], "codex-default")).toBeNull();
   });

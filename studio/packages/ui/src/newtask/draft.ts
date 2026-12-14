@@ -103,14 +103,14 @@ export function useTaskDraft(profiles: readonly ModelProfile[]) {
   // A model hidden in 设置 → 模型 after the draft took it gives way to the default (问题 #14); so does an empty pick
   // once the profiles have loaded.
   useEffect(() => {
-    const next = repick(profiles, draft.pick.profileId);
+    const next = repick(profiles, draft.pick.profileId, draft.pick.model);
     if (next === null) return;
     setDraft((cur) => {
       const fixed = { ...cur, pick: { profileId: next, model: null }, options: {} };
       save(fixed);
       return fixed;
     });
-  }, [profiles, draft.pick.profileId]);
+  }, [profiles, draft.pick.profileId, draft.pick.model]);
   const update = useCallback((patch: Partial<TaskDraft>) => {
     setDraft((cur) => {
       const next = { ...cur, ...patch };

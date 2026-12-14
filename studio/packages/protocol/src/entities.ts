@@ -124,6 +124,8 @@ export interface ModelProfile {
   /** null = whatever the runtime's own config selects. */
   model: string | null;
   reasoningEffort?: string;
+  /** A third-party channel's explicit picker list, also used to exclude stale shortcuts. */
+  selectedModels?: string[];
   /** Credential Manager entry `AgentMonitorOverlay/model-provider/<credentialId>`; absent for subscription logins. */
   credentialId?: string;
   /** Left out of the model pickers (设置 → 模型); its sessions keep working. */

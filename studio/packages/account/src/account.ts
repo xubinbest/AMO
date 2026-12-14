@@ -1,3 +1,4 @@
+import { teamKeychain } from "./mac-keychain.js";
 import { rmSync } from "node:fs";
 import { dpapi, type Protector } from "./dpapi.js";
 import { readJsonFile, updateJsonFile, writeJsonFile } from "./json.js";
@@ -5,8 +6,8 @@ import { accountFile, platformFile, type Env } from "./paths.js";
 
 // The team account, shared by the AMO tools (plans/amo-lan-platform.md, 10-28): the platform logs in to the team
 // server (the relay service's /api/login; /api/register for people without an account, since the platform is the only
-// place to log in) and keeps the key in %APPDATA%\AMO\account.json, encrypted for this Windows
-// user. Other tools only read it (readAccount / readAccountInfo) — Studio for later remote features, the relay client
+// place to log in). The standalone Mac build embeds that page. account.json stores a Windows DPAPI blob or a
+// reference to an entry in the macOS Keychain. Other tools only read it (readAccount / readAccountInfo) — Studio for later remote features, the relay client
 // once it moves to the platform's login. It is never handed over in environment variables: Studio passes its
 // environment on to the agents' commands.
 //
@@ -73,7 +74,9 @@ export async function readAccount(options: AccountOptions = {}): Promise<Account
   const s = readJsonFile<Stored>(accountFile(options.env));
   if (!s || typeof s.server !== "string" || typeof s.name !== "string" || typeof s.key !== "string" || !s.key) return null;
   try {
-    return { server: s.server, name: s.name, key: await (options.protector ?? dpapi).unprotect(s.key) };
+    const protector = options.protector ?? (process.platform === "darwin" ? teamKeychain(s.server, s.name) : dpapi);
+    const key = await protector.unprotect(s.key);
+    return key ? { server: s.server, name: s.name, key } : null;
   } catch {
     // Another Windows user's file, or copied from another machine: as good as logged out.
     return null;
@@ -82,8 +85,15 @@ export async function readAccount(options: AccountOptions = {}): Promise<Account
 
 /** Saves an account (the key encrypted). */
 export async function saveAccount(account: Account, options: AccountOptions = {}): Promise<void> {
-  const key = await (options.protector ?? dpapi).protect(account.key);
-  writeJsonFile(accountFile(options.env), { server: normalizeServer(account.server), name: account.name, key });
+  const server = normalizeServer(account.server);
+  const mac = process.platform === "darwin" && !options.protector ? teamKeychain(server, account.name) : null;
+  const key = await (options.protector ?? mac ?? dpapi).protect(account.key);
+  try {
+    writeJsonFile(accountFile(options.env), { server, name: account.name, key });
+  } catch (err) {
+    await mac?.remove(key).catch(() => {});
+    throw err;
+  }
 }
 
 /** Forgets the account here (the server is not told: see logout). */
@@ -178,8 +188,10 @@ export async function register(input: RegisterInput, options: AccountOptions = {
 
 /** Logs out: tells the server to drop the key (best effort, offline is fine) and forgets the account here. */
 export async function logout(options: AccountOptions = {}): Promise<void> {
+  const stored = process.platform === "darwin" && !options.protector ? readJsonFile<Stored>(accountFile(options.env)) : null;
   const account = await readAccount(options);
   clearAccount(options);
+  if (account && typeof stored?.key === "string") await teamKeychain(account.server, account.name).remove(stored.key).catch(() => {});
   if (!account) return;
   try {
     await (options.fetch ?? fetch)(`${account.server}/api/logout`, { method: "POST", headers: { authorization: `Bearer ${account.key}` }, signal: AbortSignal.timeout(5000) });

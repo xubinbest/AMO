@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ModelProfile } from "@amo-studio/protocol";
 import { mockCodexProvider, removeTempDir, startMockModel, type MockModelServer } from "@amo-studio/testkit";
 import { StaticCredentialReader } from "../credentials.js";
@@ -26,7 +26,7 @@ mkdirSync(join(root, "codex-home"), { recursive: true });
 let mock: MockModelServer;
 const managers: CodexServerManager[] = [];
 
-function manager(dataDir = join(root, "data")) {
+function manager(dataDir = join(root, "data"), codexCommand = CODEX) {
   const m = new CodexServerManager({
     dataDir,
     profiles: [PROFILE],
@@ -35,7 +35,7 @@ function manager(dataDir = join(root, "data")) {
     env: { CODEX_HOME: join(root, "codex-home") },
     providers: { "amo-mock": mockCodexProvider(mock.baseUrl) },
     portRange: [47940, 47949],
-    codexCommand: CODEX,
+    codexCommand,
     backoffMs: { first: 200, max: 1000 },
   });
   managers.push(m);
@@ -73,6 +73,52 @@ describe("CodexServerManager", () => {
   let first: CodexServerManager;
   let handle: CodexServerHandle;
   let threadId: string;
+
+  it("keeps separate homes and reads only the chosen plan's key even when the terminal has its own route", async () => {
+    const official = { ...PROFILE, id: "codex-default", provider: null, credentialId: undefined };
+    const a = { ...PROFILE, id: "ch-12345678" };
+    const b = { ...PROFILE, id: "ch-abcd9876", provider: "amo-other", credentialId: "other" };
+    const credentials = new StaticCredentialReader({ mock: "mock-key", other: "other-key" });
+    const read = vi.spyOn(credentials, "read");
+    const dataDir = join(root, "isolated");
+    const m = new CodexServerManager({
+      dataDir, isolated: true, profiles: [official, a, b], credentials, cwd: root,
+      env: { OPENAI_BASE_URL: "https://inherited.example", OPENAI_API_KEY: "inherited", CODEX_API_KEY: "inherited", CODEX_HOME: root, AMO_CH_12345678_KEY: "inherited", ANTHROPIC_AUTH_TOKEN: "inherited" },
+      providers: { "amo-mock": mockCodexProvider(mock.baseUrl), "amo-other": { ...mockCodexProvider(mock.baseUrl), envKey: "AMO_OTHER_KEY" } },
+      portRange: [47940, 47949], codexCommand: CODEX,
+    });
+    managers.push(m);
+    expect(m.execSetup().env.CODEX_HOME).toBe(join(dataDir, "homes", official.id));
+    expect(m.execSetup(a.id).env.CODEX_HOME).not.toBe(m.execSetup(b.id).env.CODEX_HOME);
+    for (const id of [official.id, a.id, b.id]) expect(Object.values(m.execSetup(id).env)).not.toContain("inherited");
+    expect(() => m.execSetup("../outside")).toThrow(/无效/);
+    const server = await m.ensure(a.id);
+    const started = await server.client.request("thread/start", { cwd: root, approvalPolicy: "never", sandbox: "read-only" } as never);
+    expect(started.modelProvider).toBe(a.provider);
+    expect((await runTurn(server, started.thread.id, "isolated local turn")).status).toBe("completed");
+    expect(read.mock.calls).toEqual([["mock"]]);
+    await m.stopAll();
+  }, 60_000);
+
+  it("uses the official app-server login and only accepts the ChatGPT login origin", async () => {
+    const m = new CodexServerManager({ isolated: true, dataDir: join(root, "official-test"), profiles: [], credentials: new StaticCredentialReader({}), cwd: root });
+    const request = vi.fn().mockResolvedValueOnce({ account: { type: "apiKey" } }).mockResolvedValueOnce({ account: { type: "chatgpt" } })
+      .mockResolvedValueOnce({ type: "chatgpt", authUrl: "https://auth.openai.com/authorize" })
+      .mockResolvedValueOnce({ type: "chatgpt", authUrl: "https://auth.openai.com.example/authorize" });
+    const ensure = vi.spyOn(m, "ensure").mockResolvedValue({ client: { request } } as unknown as CodexServerHandle);
+    expect(await m.chatGpt("check")).toEqual({ signedIn: false });
+    expect(await m.chatGpt("check")).toEqual({ signedIn: true });
+    expect(await m.chatGpt("login")).toEqual({ signedIn: false, authUrl: "https://auth.openai.com/authorize" });
+    await expect(m.chatGpt("login")).rejects.toThrow(/无效/);
+    expect(request).toHaveBeenCalledWith("account/login/start", { type: "chatgpt" });
+    expect(ensure.mock.calls.every(([id]) => id === "codex-default")).toBe(true);
+  });
+
+  it("reports a missing CLI without crashing the Host", async () => {
+    const missing = manager(join(root, "missing"), { ...CODEX, command: join(root, "not-installed") });
+    await expect(missing.ensure(PROFILE.id)).rejects.toThrow(/无法启动 Codex/);
+    expect(missing.handle(PROFILE.id)).toBeNull();
+  });
 
   it("starts a server for a profile and reuses it", async () => {
     first = manager();

@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { ChannelKind, ModelChannel, StudioSettings } from "@amo-studio/protocol";
 import type { HostLink } from "../host/client.js";
 import { CredentialMessage, useCredentials, type SettingsMessage } from "./CredentialsSection.js";
 import { PresetsSection } from "./PresetsSection.js";
 import { ChannelNavItem, ChannelPage, SCHEME, useChannels } from "./ChannelsSection.js";
+import { isMac } from "../lib/platform.js";
+import { SwitchImportDialog, ChatGptLogin } from "./SwitchImportDialog.js";
 import { ChannelDialog } from "./ChannelDialog.js";
 import { QuickModelsSection } from "./QuickModelsSection.js";
 import { DshSection } from "./DshSection.js";
@@ -17,7 +19,7 @@ import { lastModelView, type ModelView as View } from "./model-view.js";
 const ADD_HINT = {
   codex: "添加一个用 Codex 跑的第三方接口（OpenAI 兼容）",
   claude: "添加一个用 Claude Code 跑的第三方接口（Anthropic 兼容）",
-  dsh: "添加一个用 DSH 跑的第三方 DeepSeek（要 Anthropic 兼容的地址，模型名和官方一致）",
+  dsh: "添加一个用 DSH 跑的第三方 DeepSeek（需要 Anthropic Messages 兼容地址）",
 } as const;
 
 // 设置 → 模型. S18 (2026-10-18): a list on the left — 支持的渠道 (built in), 第三方 (the person's own endpoints, each run
@@ -37,22 +39,24 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
     lastModelView.view = v;
     setViewState(v);
   };
+  const [importing, setImporting] = useState(false);
   const [dialog, setDialog] = useState<{ channel: ModelChannel | null; kind: ChannelKind } | null>(null);
   const [message, setMessage] = useState<SettingsMessage>(null);
   if (!profiles) return <span className="settings-hint">正在读取渠道…</span>;
 
   const builtin = profiles.filter((p) => !p.custom);
   const custom = profiles.filter((p) => p.custom);
+  const visible = [...builtin, ...custom];
   // The chosen channel, or the first one when nothing (or a channel since removed) is chosen.
-  const chosen = view?.kind === "channel" ? profiles.find((p) => p.id === view.id) : undefined;
-  const current: View = view && (view.kind !== "channel" || chosen) ? view : profiles[0] ? { kind: "channel", id: profiles[0].id } : { kind: "quick" };
+  const chosen = view?.kind === "channel" ? visible.find((p) => p.id === view.id) : undefined;
+  const current: View = view && (view.kind !== "channel" || chosen) ? view : visible[0] ? { kind: "channel", id: visible[0].id } : { kind: "quick" };
   const profile = current.kind === "channel" ? profiles.find((p) => p.id === current.id) : undefined;
   const channel = profile ? channels.find((c) => c.id === profile.id) : undefined;
 
   // A channel on Claude Code: which one it runs on (none in the portable build until installed), and the Claude
   // subscription's sign-in; DeepSeek on DSH's own harness (stage 17): where the clone is, and 「检查」.
   const extra =
-    profile?.runtime === "claude" ? (
+    profile?.id === "codex-default" && settings?.isolatedModelAccounts ? <ChatGptLogin link={link} /> : profile?.runtime === "claude" ? (
       <>
         <ClaudeCodeSection link={link} />
         {!profile.custom && profile.id === CLAUDE_SUBSCRIPTION && settings && <ClaudeAccountsSection link={link} settings={settings} />}
@@ -68,22 +72,40 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
     setMessage(null);
   };
 
+  const navItem = (p: (typeof visible)[number]) => (
+    <ChannelNavItem key={p.id} profile={p} channel={channels.find((c) => c.id === p.id)} selected={current.kind === "channel" && current.id === p.id} onSelect={() => select({ kind: "channel", id: p.id })} />
+  );
+  const addButton = (k: ChannelKind) => (
+    <button key={k} type="button" className="models-nav-add" onClick={() => setDialog({ channel: null, kind: k })} title={ADD_HINT[k]} data-testid={`channel-add-${k}`}>
+      + {isMac ? "添加第三方 API" : SCHEME[k]}
+    </button>
+  );
+
   return (
     <div className="models-layout">
       <nav className="models-nav" aria-label="渠道">
-        <span className="models-nav-group">支持的渠道</span>
-        {builtin.map((p) => (
-          <ChannelNavItem key={p.id} profile={p} channel={undefined} selected={current.kind === "channel" && current.id === p.id} onSelect={() => select({ kind: "channel", id: p.id })} />
-        ))}
-        <span className="models-nav-group">第三方</span>
-        {custom.map((p) => (
-          <ChannelNavItem key={p.id} profile={p} channel={channels.find((c) => c.id === p.id)} selected={current.kind === "channel" && current.id === p.id} onSelect={() => select({ kind: "channel", id: p.id })} />
-        ))}
-        {(["codex", "claude", "dsh"] as const).map((k) => (
-          <button key={k} type="button" className="models-nav-add" onClick={() => setDialog({ channel: null, kind: k })} title={ADD_HINT[k]} data-testid={`channel-add-${k}`}>
-            + {SCHEME[k]}
-          </button>
-        ))}
+        {isMac ? (
+          <>
+            <button type="button" className="btn-ghost small switch-open" data-testid="switch-open" onClick={() => setImporting(true)}>从 CC Switch 导入</button>
+            {(["codex", "claude", "dsh"] as const).map((kind) => (
+              <Fragment key={kind}>
+                <span className="models-nav-group">{kind === "codex" ? "GPT" : kind === "dsh" ? "DeepSeek" : "Claude"}</span>
+                {visible.filter((p) => p.runtime === kind && p.id !== "claude-glm").map(navItem)}
+                {addButton(kind)}
+              </Fragment>
+            ))}
+            <span className="models-nav-group">其他官方渠道</span>
+            {builtin.filter((p) => p.id === "claude-glm" || (p.runtime !== "codex" && p.runtime !== "claude" && p.runtime !== "dsh")).map(navItem)}
+          </>
+        ) : (
+          <>
+            <span className="models-nav-group">支持的渠道</span>
+            {builtin.map(navItem)}
+            <span className="models-nav-group">第三方</span>
+            {custom.map(navItem)}
+            {(["codex", "claude", "dsh"] as const).map(addButton)}
+          </>
+        )}
         <span className="models-nav-sep" aria-hidden="true" />
         <button type="button" aria-current={current.kind === "quick" ? "page" : undefined} className="models-nav-item plain" onClick={() => select({ kind: "quick" })} data-testid="models-nav-quick">
           快速选择
@@ -112,6 +134,14 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
         {current.kind === "quick" && <QuickModelsSection link={link} settings={settings} profiles={profiles} />}
         {current.kind === "presets" && <PresetsSection link={link} presets={settings?.presets ?? []} />}
       </div>
+      {importing && (
+        <SwitchImportDialog link={link} onClose={() => setImporting(false)} onImported={({ added, failed }) => {
+          setImporting(false);
+          reloadChannels();
+          if (added[0]) setView({ kind: "channel", id: added[0].id });
+          setMessage({ text: [`已导入 ${added.length} 个渠道，密钥已保存到钥匙串。`, ...failed.map((f) => `${f.label}：${f.reason}`)].join(" "), error: !!failed.length });
+        }} />
+      )}
       {dialog && (
         <ChannelDialog
           link={link}

@@ -10,7 +10,7 @@ type Shown = Pick<Session, "runtime" | "kind" | "archivedAt" | "writer">;
 
 const before = {
   fork: (s: Shown, runs?: SessionRuntime) => !s.archivedAt && !(s.runtime === "remote" && s.kind === "sub") && !(runs === "claude" && s.kind === "sub"),
-  noFork: (runs?: SessionRuntime) => (runs === "dsh" ? "DeepSeek 会话不能分支：DSH 不支持" : runs === "agy" ? "Gemini 会话不能分支：Antigravity 不支持" : null),
+  noFork: (runs?: SessionRuntime) => (runs === "dsh" ? "DeepSeek 会话不能分支：DSH 不支持" : runs === "agy" ? "Antigravity 会话不能分支" : null),
   terminal: (s: Shown) =>
     !s.archivedAt && s.runtime !== "remote" && s.writer !== "terminal-handoff" && s.runtime !== "dsh" && s.runtime !== "agy" && !(s.runtime === "claude" && s.kind === "sub") ? (s.runtime === "claude" ? "handoff" : "shared") : null,
 };

@@ -1,3 +1,4 @@
+import { primaryKey } from "../lib/platform.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StateSnapshot } from "@amo-studio/protocol";
 import { relativeTime } from "../lib/status.js";
@@ -62,14 +63,14 @@ export function SearchBox({ state, onOpen, disabled = false, compact = false }: 
         type="button"
         className="search-hint"
         disabled={disabled}
-        title="跳到一个任务或会话（Ctrl K）"
+        title={`跳到一个任务或会话（${primaryKey} K）`}
         onClick={() => {
           setOpen(true);
           requestAnimationFrame(() => input.current?.focus());
         }}
         data-testid="search-hint"
       >
-        <kbd>Ctrl K</kbd> 跳转
+        <kbd>{primaryKey} K</kbd> 跳转
       </button>
     );
   }
@@ -88,7 +89,7 @@ export function SearchBox({ state, onOpen, disabled = false, compact = false }: 
         disabled={disabled}
         placeholder="搜索任务或会话"
         aria-label="搜索任务或会话"
-        title="搜索任务或会话（Ctrl K）"
+        title={`搜索任务或会话（${primaryKey} K）`}
         role="combobox"
         aria-expanded={open && hits.length > 0}
         aria-controls="search-results"
@@ -120,7 +121,7 @@ export function SearchBox({ state, onOpen, disabled = false, compact = false }: 
         data-testid="search-input"
       />
       <kbd className="search-kbd" aria-hidden="true">
-        Ctrl K
+        {primaryKey} K
       </kbd>
       {open && state && (
         <div className="search-pop" id="search-results" role="listbox" aria-label="搜索结果" data-testid="search-results">
