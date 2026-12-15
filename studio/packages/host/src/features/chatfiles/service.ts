@@ -144,5 +144,7 @@ export function resolveMentioned(written: string, base: string | null, p: PathAp
   if (/^[\\/]{2}/.test(s) || s.startsWith("~") || (/^[a-z][a-z\d+.-]*:/i.test(s) && !/^[a-z]:[\\/]/i.test(s))) return null;
   if (windows && /^[\\/]/.test(s)) return base ? p.normalize(p.join(base, s.slice(1))) : null;
   if (p.isAbsolute(s)) return p.normalize(s);
+  // A reply may use Windows separators for a project-relative file on a Mac, as in remote tasks.
+  if (!windows) s = s.replaceAll("\\", "/");
   return base ? p.normalize(p.join(base, s)) : null;
 }

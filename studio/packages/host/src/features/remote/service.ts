@@ -880,9 +880,9 @@ export class RemoteFeature extends Feature<RemoteUses> {
   }
 
   /** Step 3: a file of a remote task's copy, fetched from the computer it runs on and kept here. */
-  async fetchFile(taskId: Id, path: string, cwd?: string, fetchId?: string): Promise<RemoteFetchedFile> {
+  async fetchFile(taskId: Id, path: string, cwd?: string, fetchId?: string, inlineImage = false): Promise<RemoteFetchedFile> {
     if (!this.store.getTask(taskId)?.remote) throw new HostError("not_found", "这不是远程任务");
-    return this.copies.files.fetch(taskId, path, cwd, fetchId);
+    return this.copies.files.fetch(taskId, path, cwd, fetchId, inlineImage ? "inline" : "file");
   }
 
   /**

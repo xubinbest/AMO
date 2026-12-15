@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MAX_TEXT_FILE_BYTES, REMOTE_FILE_CHUNK, REMOTE_FILE_MAX_BYTES, remoteFileKind, withFileRefs, type SessionItem } from "@amo-studio/protocol";
+import { MAX_TEXT_FILE_BYTES, REMOTE_FILE_CHUNK, REMOTE_FILE_MAX_BYTES, REMOTE_INLINE_IMAGE_BYTES, remoteFileKind, withFileRefs, type SessionItem } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { attachedFiles, itemForPeer, readRemoteFile, resolveAsked, safeRel, type FileRoots } from "./files.js";
 
@@ -84,6 +84,19 @@ describe("remote files on A (step 3)", () => {
     expect(await readRemoteFile(roots, { taskId: "t", path: "docs/a.md", offset: 0, have: { size: a.size, mtime: a.mtime, sha256: a.sha256! } }, "A")).toMatchObject({ unchanged: true });
     // An image the task's conversation sent: under 附件/.
     expect(await readRemoteFile(roots, { taskId: "t", path: "附件/att-1.png", offset: 0 }, "A")).toMatchObject({ rel: "附件/att-1.png", kind: "image" });
+  });
+
+  it("automatically previews only small images within the existing task grant, without limiting the viewer", async () => {
+    const { root, outside, roots } = layout();
+    const ask = (path: string, inlineImage = true) => readRemoteFile(roots, { taskId: "t", path, offset: 0, inlineImage }, "A");
+    expect(await ask("docs/img/p.png")).toMatchObject({ kind: "image" });
+    await expect(ask("docs/a.md")).rejects.toThrow("点击链接");
+    await expect(ask("docs/fake.png")).rejects.toThrow("内容不像");
+    writeFileSync(join(outside, "private.png"), PNG);
+    await expect(ask(join(outside, "private.png"))).rejects.toThrow("不在任务的文件夹里");
+    writeFileSync(join(root, "large.png"), Buffer.concat([PNG, Buffer.alloc(REMOTE_INLINE_IMAGE_BYTES)]));
+    await expect(ask("large.png")).rejects.toThrow("点击链接");
+    expect(await ask("large.png", false)).toMatchObject({ kind: "image", size: REMOTE_INLINE_IMAGE_BYTES + PNG.length });
   });
 
   it("sends a page's font only when asked as a page's file, and only one that is a font (页面旁边的文件, 2026-11-06)", async () => {

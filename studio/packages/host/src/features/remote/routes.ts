@@ -94,7 +94,7 @@ export function remoteRoutes(service: HostService): Route[] {
     route("POST /api/remote/files", ({ body }) => {
       const b = obj(body);
       const opt = (v: unknown, name: string) => (v === undefined || v === null || v === "" ? undefined : str(v, name));
-      return service.remote.fetchFile(str(b.taskId, "taskId"), str(b.path, "path"), opt(b.cwd, "cwd"), opt(b.fetchId, "fetchId"));
+      return service.remote.fetchFile(str(b.taskId, "taskId"), str(b.path, "path"), opt(b.cwd, "cwd"), opt(b.fetchId, "fetchId"), b.inlineImage === true);
     }),
     route("POST /api/remote/asks", ({ body }) => {
       const b = obj(body);

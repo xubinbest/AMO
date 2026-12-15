@@ -603,6 +603,8 @@ export type RemotePush =
 
 /** Biggest file B may take from A. */
 export const REMOTE_FILE_MAX_BYTES = 20 * 1024 * 1024;
+/** Limit automatic transfers in a conversation. Clicking the file still uses REMOTE_FILE_MAX_BYTES. */
+export const REMOTE_INLINE_IMAGE_BYTES = 8 * 1024 * 1024;
 /** One piece of a file (base64 in a frame of at most 1 MB). */
 export const REMOTE_FILE_CHUNK = 512 * 1024;
 // ---- 2026-10-29 evening (the user): B sends pictures and files to A ----------------------------------------------
@@ -694,6 +696,8 @@ export interface RemoteFileAsk {
   offset: number;
   /** A file a page loads beside it (页面旁边的文件, 2026-11-06): fonts are sent too. An older A ignores it. */
   pageAsset?: boolean;
+  /** Automatic reply preview. Newer owners check type and size before reading the file. */
+  inlineImage?: boolean;
   /** B's kept copy: A answers `unchanged` when the file is still the same. */
   have?: { size: number; mtime: number; sha256: string };
   /** After the first piece: the file as it was then; changed since, A says so and B starts again. */
@@ -1039,7 +1043,7 @@ export interface RemoteRoutes {
    * Step 3, on B: a file of a remote task, fetched from the computer it runs on (or found unchanged) and kept in this
    * computer's data folder. `fetchId` names the remote.file events that say how far it came.
    */
-  "POST /api/remote/files": { req: { taskId: Id; path: string; cwd?: string; fetchId?: string }; res: RemoteFetchedFile };
+  "POST /api/remote/files": { req: { taskId: Id; path: string; cwd?: string; fetchId?: string; inlineImage?: boolean }; res: RemoteFetchedFile };
   /** Step 4, on B: asks a paired device (one that allowed this computer) to run a task — only while it is online. */
   "POST /api/remote/asks": { req: { account: string; device: string; title: string; text: string }; res: RemoteState };
   /** Step 4, on B: takes a request back (still waiting), or puts an answer away. */

@@ -4,6 +4,7 @@ import { capabilitiesOf, inTurn, messageOrigin, splitAnnotationRefs, splitRoleUp
 import { OriginMessage } from "./OriginMessage.js";
 import { RuleOffer } from "./ApprovalRules.js";
 import { Markdown } from "../lib/markdown.js";
+import { replyPreviews } from "./ReplyImage.js";
 import { copyText } from "../host/client.js";
 import { IconCheck, IconChevronDown, IconChevronRight, IconCopy, IconEdit, IconFork, IconTerminal, IconSparkle } from "./icons.js";
 import { ProcessGroup, Shimmer, MemberRow } from "./ProcessRows.js";
@@ -562,7 +563,7 @@ function DeliveryLine({ itemId, delivery, withPerson, own }: { itemId: string; d
 function AgentReply({ item, highlights, reading = false }: { item: AgentItem; highlights: readonly Annotation[]; reading?: boolean }) {
   return (
     <div className="msg-agent" data-testid="msg-agent" data-item-id={item.id} data-item-type="agent" data-streaming={item.streaming || undefined} data-reading={reading || undefined}>
-      {item.markdown ? <Markdown source={item.markdown} highlights={highlights} /> : null}
+      {item.markdown ? <Markdown source={item.markdown} highlights={highlights} previews={item.streaming ? undefined : replyPreviews} /> : null}
       {item.streaming && <span className="stream-caret" aria-label="生成中" />}
       {reading && <ReadMarks item={item} />}
     </div>

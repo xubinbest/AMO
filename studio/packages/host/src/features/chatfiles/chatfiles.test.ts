@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FsExistsResult, ModelProfile, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
@@ -56,14 +57,15 @@ describe("POST /api/fs/exists", () => {
     writeFileSync(join(dir, "src", "sub", "b.ts"), "\n");
     const ws = (await api<Workspace>("POST", "/api/workspaces", { path: dir })).data;
     const abs = join(ws.path, "src", "a.ts");
-    const r = await api<FsExistsResult>("POST", "/api/fs/exists", { workspaceId: ws.id, paths: ["src/a.ts", "src\\a.ts", "src", "nope.ts", abs, `file:///${abs.replaceAll("\\", "/")}`, "\\\\server\\share\\x.ts"] });
+    const fileUrl = pathToFileURL(abs).href;
+    const r = await api<FsExistsResult>("POST", "/api/fs/exists", { workspaceId: ws.id, paths: ["src/a.ts", "src\\a.ts", "src", "nope.ts", abs, fileUrl, "\\\\server\\share\\x.ts"] });
     expect(r.status).toBe(200);
     expect(r.data.found["src/a.ts"]).toEqual({ path: abs, dir: false });
     expect(r.data.found["src\\a.ts"]).toEqual({ path: abs, dir: false });
     expect(r.data.found.src).toEqual({ path: join(ws.path, "src"), dir: true });
     expect(r.data.found["nope.ts"]).toBeNull();
     expect(r.data.found[abs]).toEqual({ path: abs, dir: false });
-    expect(r.data.found[`file:///${abs.replaceAll("\\", "/")}`]?.path.toLowerCase()).toBe(abs.toLowerCase());
+    expect(r.data.found[fileUrl]?.path.toLowerCase()).toBe(abs.toLowerCase());
     expect(r.data.found["\\\\server\\share\\x.ts"]).toBeNull();
 
     const sub = await api<FsExistsResult>("POST", "/api/fs/exists", { workspaceId: ws.id, cwd: join(ws.path, "src", "sub"), paths: ["b.ts", "a.ts"] });

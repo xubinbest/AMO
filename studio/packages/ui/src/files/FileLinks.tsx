@@ -231,6 +231,7 @@ export function FileLinks({
               attachment
                 ? [pictureGroup(picture)]
                 : [
+                    pictureGroup(picture),
                     [{ label: "在查看器中打开", key: "O", title: "从运行任务的电脑取过来再打开（文本、HTML、Markdown 和图片）", run: () => viewRemoteFile(t, remoteTask, sessionId) }],
                     [{ label: "复制路径", key: "C", title: "那台电脑上的路径", run: () => void copyText(t.file.path) }],
                   ]

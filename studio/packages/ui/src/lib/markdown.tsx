@@ -179,7 +179,7 @@ const INLINE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(!\[[^\]]*\]\([^)\s]
 
 /**
  * Where an image of the Markdown loads from (2026-10-29: the viewer gives one, for pictures beside the file — a remote
- * task's fetched from its computer); null shows it as a link. Without a provider (a conversation) `![a](b)` stays a link.
+ * task's fetched from its computer); null shows it as a link. Conversations handle their own files with a per-reply preview renderer.
  */
 export const MarkdownImages = createContext<((src: string) => string | null) | null>(null);
 
@@ -241,21 +241,33 @@ function ExternalLink({ href, children }: { href: string; children: ReactNode })
   );
 }
 
-export function renderInline(text: string): ReactNode[] {
+/** Optional previews in replies. Keep ordinary file links and their source text intact, even in a list. */
+export type PreviewReference = (kind: "code" | "link" | "image", target: string, alt: string, fallback: ReactNode) => ReactNode;
+
+export function renderInline(text: string, preview?: PreviewReference): ReactNode[] {
   const out: ReactNode[] = [];
+  const pictures: ReactNode[] = [];
   let last = 0;
   let key = 0;
   for (const m of text.matchAll(INLINE)) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const token = m[0];
-    if (m[1]) out.push(<InlineCode key={key++} text={token.slice(1, -1)} />);
-    else if (m[2]) out.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    if (m[1]) {
+      const code = token.slice(1, -1);
+      out.push(<InlineCode key={key++} text={code} />);
+      if (preview) pictures.push(preview("code", code, "", null));
+    } else if (m[2]) out.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
     else if (m[3]) out.push(<em key={key++}>{token.slice(1, -1)}</em>);
     else if (m[4]) {
       const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(token)!;
-      out.push(<InlineImage key={key++} alt={image[1]!} src={image[2]!} />);
+      const alt = image[1]!, src = image[2]!;
+      if (preview) {
+        const link = <ExternalLink href={src}>{alt || src}</ExternalLink>;
+        out.push(<Fragment key={key++}>{preview("image", src, alt, link)}</Fragment>);
+      } else out.push(<InlineImage key={key++} alt={alt} src={src} />);
     } else if (m[5]) {
       const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token)!;
+      if (preview) pictures.push(preview("link", link[2]!, link[1]!, null));
       out.push(
         <ExternalLink key={key++} href={link[2]!}>
           {link[1]}
@@ -271,20 +283,20 @@ export function renderInline(text: string): ReactNode[] {
     last = m.index + token.length;
   }
   if (last < text.length) out.push(text.slice(last));
-  return out;
+  return pictures.length ? out.concat(pictures) : out;
 }
 
-function ListView({ list }: { list: ListNode }) {
+function renderList(list: ListNode, inline: (text: string) => ReactNode[]) {
   const Tag = list.ordered ? "ol" : "ul";
   return (
     <Tag className="md-list" {...(list.start !== undefined ? { start: list.start } : {})}>
       {list.items.map((it, j) => (
         <li key={j}>
-          <span className="md-li-text">{renderInline(it.text)}</span>
-          {it.children && <ListView list={it.children} />}
+          <span className="md-li-text">{inline(it.text)}</span>
+          {it.children && renderList(it.children, inline)}
           {it.after?.map((p, k) => (
             <span key={k} className="md-li-text md-li-after">
-              {renderInline(p)}
+              {inline(p)}
             </span>
           ))}
         </li>
@@ -340,14 +352,17 @@ const sameHighlights = (a: readonly Highlight[], b: readonly Highlight[]) => a.l
  * (2026-10-20: every reply was parsed again on every key typed in the composer and every streamed token).
  */
 export const Markdown = memo(
-  function Markdown({ source, highlights = NO_HIGHLIGHTS }: { source: string; highlights?: readonly Highlight[] }) {
+  function Markdown({ source, highlights = NO_HIGHLIGHTS, previews }: { source: string; highlights?: readonly Highlight[]; previews?: () => PreviewReference }) {
     const blocks = useMemo(() => parseBlocks(source), [source]);
-    return <MarkdownBlocks blocks={blocks} highlights={highlights} />;
+    return <MarkdownBlocks blocks={blocks} highlights={highlights} previews={previews} />;
   },
-  (a, b) => a.source === b.source && sameHighlights(a.highlights ?? NO_HIGHLIGHTS, b.highlights ?? NO_HIGHLIGHTS),
+  (a, b) => a.source === b.source && a.previews === b.previews && sameHighlights(a.highlights ?? NO_HIGHLIGHTS, b.highlights ?? NO_HIGHLIGHTS),
 );
 
-function MarkdownBlocks({ blocks, highlights }: { blocks: readonly Block[]; highlights: readonly Highlight[] }) {
+function MarkdownBlocks({ blocks, highlights, previews }: { blocks: readonly Block[]; highlights: readonly Highlight[]; previews?: () => PreviewReference }) {
+  // One pass in source order, with a fresh set of pictures every render (including Strict Mode).
+  const preview = previews?.();
+  const inline = (text: string) => renderInline(text, preview);
   return (
     <div className="md">
       {blocks.map((b) => {
@@ -364,13 +379,13 @@ function MarkdownBlocks({ blocks, highlights }: { blocks: readonly Block[]; high
           case "heading":
             return (
               <div key={key} {...range} className={`md-block md-h md-h${Math.min(b.level, 3)}`}>
-                {renderInline(b.text)}
+                {inline(b.text)}
               </div>
             );
           case "list":
             return (
               <div key={key} {...range} className="md-block">
-                <ListView list={b.list} />
+                {renderList(b.list, inline)}
               </div>
             );
           case "table":
@@ -380,7 +395,7 @@ function MarkdownBlocks({ blocks, highlights }: { blocks: readonly Block[]; high
                   <thead>
                     <tr>
                       {b.header.map((h, c) => (
-                        <th key={c}>{renderInline(h)}</th>
+                        <th key={c}>{inline(h)}</th>
                       ))}
                     </tr>
                   </thead>
@@ -388,7 +403,7 @@ function MarkdownBlocks({ blocks, highlights }: { blocks: readonly Block[]; high
                     {b.rows.map((row, r) => (
                       <tr key={r}>
                         {row.map((cell, c) => (
-                          <td key={c}>{renderInline(cell)}</td>
+                          <td key={c}>{inline(cell)}</td>
                         ))}
                       </tr>
                     ))}
@@ -399,13 +414,13 @@ function MarkdownBlocks({ blocks, highlights }: { blocks: readonly Block[]; high
           case "quote":
             return (
               <blockquote key={key} {...range} className="md-block md-quote">
-                {renderInline(b.text)}
+                {inline(b.text)}
               </blockquote>
             );
           default:
             return (
               <p key={key} {...range} className="md-block md-p">
-                {renderInline(b.text)}
+                {inline(b.text)}
               </p>
             );
         }

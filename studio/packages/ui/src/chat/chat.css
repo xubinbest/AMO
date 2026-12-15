@@ -179,6 +179,12 @@
 .msg-agent .md-table th, .msg-agent .md-table td { border-color: var(--chat-hairline); padding: 6px 12px; }
 .msg-agent .md-table th { background: var(--chat-code-banner); font-weight: 600; }
 .msg-agent .md-link { color: var(--chat-brand); }
+.reply-image-marker { display: block; height: 1px; }
+.reply-image { display: block; width: fit-content; max-width: min(100%, 520px); padding: 0; margin: 8px 0 0; border: none; border-radius: var(--r-l); overflow: hidden; color: var(--chat-dim); background: var(--chat-code-bg); cursor: zoom-in; text-align: left; }
+.reply-image:only-child { margin-top: 0; }
+.reply-image:disabled { opacity: 0; height: 1px; margin: 0; }
+.reply-image img { display: block; max-width: 100%; max-height: min(360px, 50vh); object-fit: contain; }
+.reply-image span { display: block; padding: 6px 10px; font-size: var(--fs-sm); }
 .msg-agent .md-quote { border-left-color: var(--chat-hairline); color: var(--chat-dim); }
 .stream-caret {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--chat-brand);

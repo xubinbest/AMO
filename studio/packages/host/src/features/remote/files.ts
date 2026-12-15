@@ -4,7 +4,7 @@ import { open, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { FILE_REFS_HEADING, MAX_TEXT_FILE_BYTES, PAGE_ASSET_TYPES, PREVIEW_IMAGE_TYPES, REMOTE_ATTACHMENTS_FOLDER, REMOTE_FILE_CHUNK, REMOTE_FILE_MAX_BYTES, REMOTE_FILES_SINCE, REMOTE_FONT_EXT, REMOTE_KINDS, REMOTE_TASK_FOLDER, remoteFileKind, splitFileRefItems, type Id, type RemoteFetchedFile, type RemoteFileAnswer, type RemoteFileAsk, type RemoteFileKind, type SessionItem } from "@amo-studio/protocol";
+import { FILE_REFS_HEADING, MAX_TEXT_FILE_BYTES, PAGE_ASSET_TYPES, PREVIEW_IMAGE_TYPES, REMOTE_ATTACHMENTS_FOLDER, REMOTE_FILE_CHUNK, REMOTE_FILE_MAX_BYTES, REMOTE_INLINE_IMAGE_BYTES, REMOTE_FILES_SINCE, REMOTE_FONT_EXT, REMOTE_KINDS, REMOTE_TASK_FOLDER, remoteFileKind, splitFileRefItems, type Id, type RemoteFetchedFile, type RemoteFileAnswer, type RemoteFileAsk, type RemoteFileKind, type SessionItem } from "@amo-studio/protocol";
 import type { DeviceRef } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
 import type { RemoteContext } from "./grants.js";
@@ -121,7 +121,12 @@ export function looksLike(kind: RemoteFileKind, ext: string, head: Buffer): bool
   }
 }
 
+type FileMode = "file" | "asset" | "inline";
 const extOf = (p: string) => /\.[^./\\]+$/.exec(p)?.[0].toLowerCase() ?? "";
+function checkInlineImage(kind: RemoteFileKind, size: number): void {
+  if (kind !== "image" || size > REMOTE_INLINE_IMAGE_BYTES) throw new HostError("bad_request", "此文件请点击链接查看");
+}
+
 const mb = (n: number) => `${(n / 1024 / 1024).toFixed(1)} MB`;
 
 /**
@@ -155,6 +160,7 @@ export async function readRemoteFile(roots: FileRoots, ask: RemoteFileAsk, devic
   if (!kind) throw new HostError("bad_request", `远程任务不能看程序和二进制文件（这是 ${ext} 文件），只能看文本、HTML、Markdown 和图片`);
   const info = await stat(where);
   if (info.isDirectory()) throw new HostError("bad_request", "这是一个文件夹，不是文件");
+  if (ask.inlineImage) checkInlineImage(kind, info.size);
   const max = kind === "text" ? MAX_TEXT_FILE_BYTES : REMOTE_FILE_MAX_BYTES;
   if (info.size > max) throw new HostError("bad_request", `文件太大（${mb(info.size)}），远程${kind === "text" ? "看文本文件" : ""}最多 ${mb(max)}`);
   const mtime = Math.floor(info.mtimeMs);
@@ -351,11 +357,11 @@ export class RemoteFiles {
   }
 
   /** A file of a remote task: fetched from A (or found unchanged there), kept here. `fetchId` names its progress events. */
-  fetch(taskId: Id, path: string, cwd?: string, fetchId?: string, pageAsset = false): Promise<RemoteFetchedFile> {
-    const k = `${taskId}\n${cwd ?? ""}\n${path}\n${pageAsset}`;
+  fetch(taskId: Id, path: string, cwd?: string, fetchId?: string, mode: FileMode = "file"): Promise<RemoteFetchedFile> {
+    const k = `${taskId}\n${cwd ?? ""}\n${path}\n${mode}`;
     const had = this.running.get(k);
     if (had) return had;
-    const run = this.fetchNow(taskId, path, cwd, fetchId, false, pageAsset).finally(() => this.running.delete(k));
+    const run = this.fetchNow(taskId, path, cwd, fetchId, false, mode).finally(() => this.running.delete(k));
     this.running.set(k, run);
     return run;
   }
@@ -365,7 +371,7 @@ export class RemoteFiles {
   }
 
   /** `again`: a second try that ignores the copy here (it was gone, or the file changed while it came). */
-  private async fetchNow(taskId: Id, path: string, cwd: string | undefined, fetchId: string | undefined, again = false, pageAsset = false): Promise<RemoteFetchedFile> {
+  private async fetchNow(taskId: Id, path: string, cwd: string | undefined, fetchId: string | undefined, again: boolean, mode: FileMode): Promise<RemoteFetchedFile> {
     const task = this.store.getTask(taskId);
     if (!task?.remote) throw new HostError("not_found", "这不是远程任务");
     const r = task.remote;
@@ -381,7 +387,7 @@ export class RemoteFiles {
       if (kept) return fromKept("授权已收回，显示的是上次取来的版本");
       throw new HostError("read_only", "授权已收回，不能再从那台电脑取文件");
     }
-    const body = (offset: number, extra: Partial<RemoteFileAsk> = {}): RemoteFileAsk => ({ taskId, path, ...(cwd ? { cwd } : {}), offset, ...(pageAsset ? { pageAsset: true } : {}), ...extra });
+    const body = (offset: number, extra: Partial<RemoteFileAsk> = {}): RemoteFileAsk => ({ taskId, path, ...(cwd ? { cwd } : {}), offset, ...(mode === "asset" ? { pageAsset: true } : mode === "inline" ? { inlineImage: true } : {}), ...extra });
     let first: RemoteFileAnswer;
     try {
       first = await this.ask<RemoteFileAnswer>(peer, REMOTE_KINDS.file, body(0, kept && !again ? { have: { size: kept.size, mtime: kept.mtime, sha256: kept.sha256 } } : {}), FILE_MS, `${name} 离线，取不到文件（回来后再打开一次）`);
@@ -395,22 +401,28 @@ export class RemoteFiles {
         throw new HostError("read_only", `${err.message}。如果这是对话里随消息发过的附件：${name} 上的 Studio 要更新到 ${REMOTE_FILES_SINCE} 或更新的版本，才能从这台电脑取`);
       throw err;
     }
+    // Older owners ignore inlineImage. Stop before fetching more chunks or writing the file.
+    if (mode === "inline") checkInlineImage(first.kind, first.size);
     const rel = first.rel;
     const at = join(this.dirOf(taskId), safeRel(rel));
     const dir = this.dirOf(taskId);
     if (!resolve(at).startsWith(resolve(dir) + sep)) throw new HostError("bad_request", `对方给的文件位置不对：${rel}`);
     this.stillHere(taskId);
     if (first.unchanged && existsSync(at) && index.files[rel]) {
-      index.asked[askedKey] = rel;
-      index.files[rel] = { ...index.files[rel]!, mtime: first.mtime };
-      this.saveIndex(taskId, index);
+      // Other previews may have finished while we waited. Never write the old index back over them.
+      if (index.asked[askedKey] !== rel || index.files[rel].mtime !== first.mtime) {
+        const current = this.index(taskId);
+        current.asked[askedKey] = rel;
+        current.files[rel] = { ...index.files[rel], mtime: first.mtime };
+        this.saveIndex(taskId, current);
+      }
       this.progress(fetchId, first.size, first.size);
       return { path: at, rel, kind: first.kind, size: first.size, device: name, cached: true, key: this.key(taskId) };
     }
     if (first.unchanged) {
       // A said unchanged but the copy here is gone: ask again for all of it.
       if (again) throw new HostError("runtime_error", "取文件出了错，再打开一次");
-      return this.fetchNow(taskId, path, cwd, fetchId, true, pageAsset);
+      return this.fetchNow(taskId, path, cwd, fetchId, true, mode);
     }
     if (first.size > REMOTE_FILE_MAX_BYTES) throw new HostError("bad_request", `文件太大（${mb(first.size)}），远程最多取 ${mb(REMOTE_FILE_MAX_BYTES)}`);
     const parts: Buffer[] = [Buffer.from(first.data ?? "", "base64")];
@@ -422,7 +434,7 @@ export class RemoteFiles {
         piece = await this.ask<RemoteFileAnswer>(peer, REMOTE_KINDS.file, body(received, { expect: { size: first.size, mtime: first.mtime } }), FILE_MS, `${name} 离线了，文件没取完（回来后再打开一次）`);
       } catch (err) {
         // Changed on A while it came: once more from the start.
-        if (err instanceof HostError && err.code === "conflict" && !again) return this.fetchNow(taskId, path, cwd, fetchId, true, pageAsset);
+        if (err instanceof HostError && err.code === "conflict" && !again) return this.fetchNow(taskId, path, cwd, fetchId, true, mode);
         throw err;
       }
       const buf = Buffer.from(piece.data ?? "", "base64");
@@ -455,7 +467,7 @@ export class RemoteFiles {
     if (!taskId) throw new HostError("not_found", "not found");
     const mime = PAGE_ASSET_TYPES[extOf(rel)];
     if (!mime) throw new HostError("not_found", "only a page's pictures, stylesheets, scripts and fonts are served here");
-    const f = await this.fetch(taskId, `${REMOTE_TASK_FOLDER}/${slash(rel)}`, undefined, undefined, true);
+    const f = await this.fetch(taskId, `${REMOTE_TASK_FOLDER}/${slash(rel)}`, undefined, undefined, "asset");
     return { path: f.path, mime };
   }
 }

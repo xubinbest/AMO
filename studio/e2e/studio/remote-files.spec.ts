@@ -6,6 +6,7 @@ import { crc32, deflateSync } from "node:zlib";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import type { RemoteState, Session, Task, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
+import { packedApp } from "../support/packed.js";
 import { launchStudio, screenshot, studioRoot, type Studio } from "../support/studio.js";
 
 // 远程, step 3 (plans/done/remote-session.md, 2026-10-29): two Studios on this machine (each its own AMO_HOME and data, the
@@ -16,15 +17,21 @@ import { launchStudio, screenshot, studioRoot, type Studio } from "../support/st
 // refused by A, saying why.
 
 const relay = (await import(pathToFileURL(join(studioRoot, "packages", "relay", "dist", "index.js")).href)) as typeof import("../../packages/relay/src/index.js");
-const account = (await import(pathToFileURL(join(studioRoot, "packages", "account", "dist", "index.js")).href)) as typeof import("../../packages/account/src/index.js");
+// Match the signed Mac app's Keychain helper when running against a package.
+const accountDir = packedApp && process.platform === "darwin"
+  ? join(packedApp, "AMO Studio.app", "Contents", "Resources", "app", "node_modules", "@amo-studio", "account")
+  : join(studioRoot, "packages", "account");
+const account = (await import(pathToFileURL(join(accountDir, "dist", "index.js")).href)) as typeof import("../../packages/account/src/index.js");
 
 let root = "";
 let store: InstanceType<typeof relay.RelayStore> | undefined;
 let server: Awaited<ReturnType<typeof relay.startRelayServer>> | undefined;
 const studios: Studio[] = [];
+const homes: string[] = [];
 
 test.afterEach(async () => {
   for (const s of studios.splice(0)) await s.close().catch(() => undefined);
+  for (const dir of homes.splice(0)) await account.logout({ env: { AMO_HOME: dir } });
   await server?.close();
   store?.close();
   server = undefined;
@@ -73,6 +80,7 @@ async function pairedStudios(prefix: string): Promise<{ a: Studio; b: Studio }> 
   const home = async (name: string, key: string, device: string) => {
     const dir = join(root, `home-${name}`);
     await account.saveAccount({ server: server!.url, name, key }, { env: { AMO_HOME: dir } });
+    homes.push(dir);
     account.setDeviceName(device, { env: { AMO_HOME: dir } });
     return dir;
   };
@@ -98,6 +106,68 @@ async function nextWindow(app: ElectronApplication, act: () => Promise<unknown>)
   await win.waitForLoadState("domcontentloaded");
   return win;
 }
+
+test("agent replies preview generated files on both computers without a click or a request to an outside site", async () => {
+  test.setTimeout(120_000);
+  const { a, b } = await pairedStudios("reply-images");
+  const project = a.workspace("Plan");
+  const output = join(project, "gorilla_output");
+  mkdirSync(output);
+  const cat = join(output, "cat.png");
+  const alt = join(output, "第二 张.png");
+  writeFileSync(cat, png(640, 360, [44, 128, 96]));
+  writeFileSync(alt, png(240, 120, [82, 112, 168]));
+  writeFileSync(join(output, "other.png"), png(210, 105, [194, 96, 68]));
+  const outside = join(a.root, "outside.png");
+  writeFileSync(outside, png(72, 72, [160, 92, 32]));
+  const calls: string[] = [];
+  for (const studio of [a, b]) await studio.page.route("https://example.invalid/**", (route) => {
+    calls.push(route.request().url());
+    return route.abort();
+  });
+  const text = [
+    "已生成图片。",
+    "- **在线地址**：https://example.invalid/assets/name@example.invalid/cat.jpg",
+    "- **本地文件**：`" + cat + "`",
+    "",
+    "![另一张图](" + pathToFileURL(alt).href + ")",
+    "[查看文件](gorilla_output\\other.png)",
+    "![重复](" + pathToFileURL(cat).href + ")",
+    "![外链](https://example.invalid/poster.jpg)",
+    "![已移走](gone.jpg)",
+    "`" + outside + "`",
+    "```",
+    "`gorilla_output/other.png`",
+    "```",
+  ].join("\n");
+  const ws = await a.api<Workspace>("POST", "/api/workspaces", { path: project });
+  const { task } = await a.api<{ task: Task }>("POST", "/api/tasks", { title: "生成图预览", workspaceId: ws.id, firstSession: { profileId: "codex-mock", text } });
+  const open = async (studio: Studio) => {
+    const card = studio.page.getByTestId("task-card").filter({ hasText: "生成图预览" });
+    await card.click();
+    const reply = studio.page.getByTestId("msg-agent").last();
+    await expect(reply).toContainText("MOCK", { timeout: 30_000 });
+    const pictures = reply.getByTestId("reply-image").locator("img");
+    await expect.poll(() => pictures.evaluateAll((images: HTMLImageElement[]) => images.map((image) => image.naturalWidth)), { timeout: 20_000 }).toEqual(studio === a ? [640, 240, 210, 72] : [640, 240, 210]);
+    await expect(reply.getByAltText("另一张图")).toBeVisible();
+    await expect(reply).toContainText("已移走");
+    await expect(reply).toContainText(cat);
+    await expect(studio.page.getByTestId("msg-user").locator("img")).toHaveCount(0);
+    return reply;
+  };
+  await open(a);
+  await a.api("POST", "/api/remote/grants", { taskId: task.id, account: "笔记本的我", device: (await b.api<RemoteState>("GET", "/api/remote")).device!.id });
+  const reply = await open(b);
+  const picture = reply.getByTestId("reply-image").first();
+  await picture.scrollIntoViewIfNeeded();
+  await screenshot(b.app, "studio", "remote-reply-image", b.page);
+  await picture.click({ button: "right" });
+  await expect(b.page.getByTestId("file-menu")).toContainText("另存为");
+  await b.page.keyboard.press("Escape");
+  const viewer = await nextWindow(b.app, () => picture.click());
+  await expect(viewer.getByTestId("file-preview-image")).toBeVisible();
+  expect(calls).toEqual([]);
+});
 
 test("B opens a remote task's Markdown, HTML and pictures: fetched from A with a progress bar, pictures beside them shown; other kinds and files outside the task's folder are refused, saying why", async () => {
   test.setTimeout(300_000);
