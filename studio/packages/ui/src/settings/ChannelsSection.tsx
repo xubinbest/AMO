@@ -254,7 +254,7 @@ export function ChannelPage({
         <CredentialMessage message={message} />
         {extra && <div className="channel-extra">{extra}</div>}
       </section>
-      <ModelDefaultsSection key={`defaults-${profile.id}`} link={link} settings={settings} profileId={profile.id} channel={isMac ? channel : undefined} />
+      <ModelDefaultsSection key={`defaults-${profile.id}`} link={link} settings={settings} profileId={profile.id} channel={channel} />
       <AutoCompactSection key={`compact-${profile.id}`} link={link} settings={settings} profile={profile} />
     </div>
   );

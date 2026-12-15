@@ -100,7 +100,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
   const [error, setError] = useState<FormErr | null>(null);
   const [test, setTest] = useState<ChannelBalance | null>(null);
   const [siteModels, setSiteModels] = useState<string[] | null>(null);
-  const [selection, setSelection] = useState<string[] | null>(() => isMac ? channel?.models ?? (d.kind === "dsh" ? [] : null) : null);
+  const [selection, setSelection] = useState<string[] | null>(() => d.kind === "dsh" ? (isMac ? channel?.models ?? [] : null) : channel?.models ?? null);
   const [fetchOnOpen, setFetchOnOpen] = useState(false);
   const [sourceRevision, setSourceRevision] = useState(0);
   const first = useRef<HTMLInputElement>(null);
@@ -270,10 +270,8 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
             <span>模型</span>
             <div className="settings-row">
               <input className="field mono" value={d.model} spellCheck={false} onChange={(e) => set({ model: e.target.value })} placeholder={isMac ? "填写型号 ID 或从上游选择" : d.kind === "claude" ? "留空用 Claude Code 自己的；例如 claude-opus-5-5" : "留空用 Codex 默认的；例如 gpt-5.6-sol"} aria-label="模型" data-testid="channel-model" />
-              {isMac && <>
-                <button type="button" className="btn-ghost small" disabled={busy} onClick={() => choose(false)}>多选</button>
-                <button type="button" className="btn-ghost small" disabled={busy || !canFetch} onClick={() => choose(true)}>从上游获取模型</button>
-              </>}
+              <button type="button" className="btn-ghost small" disabled={busy} onClick={() => choose(false)}>多选</button>
+              <button type="button" className="btn-ghost small" disabled={busy || !canFetch} onClick={() => choose(true)}>从上游获取模型</button>
             </div>
           </div>
         )}
@@ -415,7 +413,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
         <button type="button" className="btn-ghost small" onClick={onClose}>
           取消
         </button>
-        <button type="button" className="btn-primary small" disabled={busy || !d.label.trim() || !d.baseUrl.trim() || (isMac && (!editing || !!selection) && !chosen?.length) || (isMac && d.kind === "dsh" && !canFetch)} onClick={() => void save()} data-testid="channel-save">
+        <button type="button" className="btn-primary small" disabled={busy || !d.label.trim() || !d.baseUrl.trim() || ((!!selection || (isMac && !editing)) && !chosen?.length) || (isMac && d.kind === "dsh" && !canFetch)} onClick={() => void save()} data-testid="channel-save">
           {editing ? "保存" : "添加"}
         </button>
       </div>

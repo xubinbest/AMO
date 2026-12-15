@@ -21,6 +21,48 @@ test.afterEach(async () => {
   server = undefined;
 });
 
+test("Windows channel picker: fetch Codex models, refresh and reopen the selection", async () => {
+  const names = ["mock-fast", "mock-standard"];
+  server = createServer((req, res) => {
+    const ok = req.url === "/v1/models" && req.headers.authorization === "Bearer mock-channel-key";
+    res.writeHead(ok ? 200 : 403, { "content-type": "application/json" }).end(JSON.stringify({ data: names.map((id) => ({ id })) }));
+  });
+  await listenInStudioRange(server);
+  studio = await launchStudio();
+  const { page, app } = studio;
+  if (process.platform === "darwin") {
+    await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Win32" }));
+    await page.reload();
+  }
+  await page.getByRole("button", { name: "设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "设置" });
+  await dialog.getByRole("tab", { name: "模型" }).click();
+  await dialog.getByTestId("channel-add-codex").click();
+  const form = page.getByTestId("channel-dialog");
+  await form.getByTestId("channel-label").fill("测试 GPT");
+  await form.getByTestId("channel-url").fill(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`);
+  const fetch = form.getByRole("button", { name: "从上游获取模型" });
+  await expect(fetch).toBeDisabled();
+  await form.getByTestId("channel-key").fill("mock-channel-key");
+  await expect(form.getByTestId("channel-save")).toBeEnabled();
+  await fetch.click();
+  await expect(form.getByTestId("channel-save")).toBeDisabled();
+  await form.getByRole("checkbox", { name: "mock-fast" }).check();
+  await form.getByTestId("channel-save").click();
+  await expect(dialog.getByTestId("channel-title")).toHaveText("测试 GPT");
+  names.push("mock-new");
+  await dialog.getByTestId("fetch-models").click();
+  const picker = page.getByTestId("channel-model-dialog");
+  await expect(picker.getByRole("checkbox", { name: "mock-fast" })).toBeChecked();
+  await picker.getByRole("checkbox", { name: "mock-new" }).check();
+  await screenshot(app, "studio", "windows-channel-models", page);
+  await picker.getByTestId("save-models").click();
+  await expect(dialog.getByTestId("model-order-row")).toHaveCount(2);
+  await dialog.getByTestId("channel-edit").click();
+  await expect(form.getByRole("checkbox", { name: "mock-new" })).toBeChecked();
+  await expect(form.getByRole("checkbox", { name: "mock-fast" })).toBeChecked();
+});
+
 test("a third-party Codex channel: added in 设置 with its balance, runs a session, hidden from the pickers", async () => {
   studio = await launchStudio();
   const { page, app } = studio;
