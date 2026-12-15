@@ -9,14 +9,14 @@ import { ModelRow } from "../newtask/ModelRow.js";
 import { PresetChips } from "../newtask/PresetChips.js";
 import { useSettings } from "../settings/useSettings.js";
 import { McpPick, mcpToSend, useMcpOffer } from "../mcp/McpPick.js";
+import { RemoteModelPicker, useRemoteModelPick } from "./RemoteModelPicker.js";
 import { ASK_FIRST_HINT, ASK_FIRST_LABEL } from "../collab/release.js";
 
 // 新会话那一套 (2026-11-26, plans/cowork.md「通用的选会话 / 新建会话窗口」): the setup of a new session — its name, first
 // message, model (tiles and the drawer), effort, Fast, permissions, 预设, MCP, 先问 — taken out of the 新会话 dialog
 // (2026-11-17) so every place that starts a session (the dialog, 转到我的会话, 开这一方的主控, next 从对话里拉起协作) has the
 // same one. `useSessionSetup` keeps the choices; `SessionSetupFields` shows them; the caller puts them into its dialog and
-// sends `setup.input()`. A remote task's copy: the models and MCP its computer offers, its effort and permissions that
-// computer's (as before).
+// sends `setup.input()`. For a remote copy the owner offers the model, effort and MCP choices and sets permissions.
 
 export interface NewSessionRemote {
   /** The computer the task runs on. */
@@ -29,6 +29,7 @@ export interface NewSessionRemote {
   mcp: boolean;
   /** It takes the session's name (an older Studio names it itself). */
   sessionTitle: boolean;
+  modelChoices: boolean;
 }
 
 /** Where the MCP offered come from: the task the session goes into, or a new task's project (null: the common folder). */
@@ -71,6 +72,7 @@ function useSetupState({ link, profiles, remote, scope, init }: { link: HostLink
   const { choices } = useProfileChoices(link, remote ? "" : pick.profileId);
   const model = !remote && choices ? activeModel(choices, pick.model ? { model: pick.model } : {}) : undefined;
   // The MCP a session of this model would have there (a copy's: read on its computer, through the same route).
+  const remoteModel = useRemoteModelPick(link, remote?.modelChoices && !remote.blocked && pick.profileId && "task" in scope ? { task: scope.task, profile: pick.profileId } : null);
   const mcpOk = !remote || remote.mcp;
   const where: Record<string, string> = "task" in scope ? { task: scope.task } : scope.workspace ? { workspace: scope.workspace } : {};
   const whereKey = "task" in scope ? `task ${scope.task}` : `ws ${scope.workspace ?? ""}`;
@@ -83,7 +85,7 @@ function useSetupState({ link, profiles, remote, scope, init }: { link: HostLink
     const { mcp: _mcp, ...rest } = keep ?? {};
     setOptions(rest);
   }
-  return { title, setTitle, text, setText, pick, setPick, options, setOptions, drawer, setDrawer, morePerms, setMorePerms, mcpWant, setMcpWant, askFirst, setAskFirst, settings, choices, model, mcpOk, mcp, choose, remote };
+  return { title, setTitle, text, setText, pick, setPick, options, setOptions, drawer, setDrawer, morePerms, setMorePerms, mcpWant, setMcpWant, askFirst, setAskFirst, settings, choices, model, mcpOk, mcp, choose, remote, remoteModel };
 }
 
 /** The choices of a new session; `scope` says whose MCP are offered. */
@@ -95,7 +97,7 @@ export function useSessionSetup(opts: { link: HostLink; profiles: readonly Model
   const input = (): NewSessionInput => {
     const send = mcpToSend(mcp, mcpWant);
     const opts: SessionOptions = remote
-      ? { ...(send ? { mcp: send } : {}) }
+      ? { ...st.remoteModel.pick, ...(send ? { mcp: send } : {}) }
       : { ...(pick.model ? { model: pick.model } : {}), ...(options.effort ? { effort: options.effort } : {}), ...(options.fast !== undefined && model?.fast ? { fast: options.fast } : {}), ...(options.permission ? { permission: options.permission } : {}), ...(send ? { mcp: send } : {}) };
     if (!remote) {
       rememberProfile(pick.profileId);
@@ -196,7 +198,8 @@ export function SessionSetupFields({
                     </button>
                   ))}
                 </div>
-                <span className="settings-hint">只列 {remote.name} 允许的模型；思考强度和审批按那台电脑的设置（它的远程设置里定的权限）。</span>
+                {!remote.blocked && <RemoteModelPicker state={st.remoteModel} legacy={!remote.modelChoices} disabled={busy} />}
+                <span className="settings-hint">仅列出 {remote.name} 允许的渠道，审批权限由那台设备决定。</span>
               </>
             )
           ) : (

@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { DEFAULT_REMOTE_SECURITY, isCommon, titleFromText, NO_REMOTE_PROJECTS, REMOTE_KINDS, remoteCreateOpen, remoteStartFor, topicWorkspaceIds, type HostEvent, type Id, type PromptTemplate, type RemoteAllowedProjects, type RemoteCatalog, type RemoteCreateAnswer, type RemoteMcpList, type RemotePush, type RemoteSecurity, type RemoteStart, type Session, type SessionOptions, type Task } from "@amo-studio/protocol";
+import { DEFAULT_REMOTE_SECURITY, isCommon, titleFromText, NO_REMOTE_PROJECTS, REMOTE_KINDS, remoteCreateOpen, remoteStartFor, topicWorkspaceIds, type HostEvent, type Id, type PromptTemplate, type RemoteAllowedProjects, type RemoteCatalog, type RemoteModelPick, type RemoteCreateAnswer, type RemoteMcpList, type RemotePush, type RemoteSecurity, type RemoteStart, type Session, type SessionOptions, type Task } from "@amo-studio/protocol";
 import type { DeviceRef } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
 import { mcpForPeer, type RemoteContext, type RemoteGrants } from "./grants.js";
+import { checkedModel, modelChoices, modelPick } from "./model-choice.js";
 import type { TaskRequests } from "./requests.js";
 import { claimedText, heldOf, type Claimed } from "./uploads.js";
 import { PERSON } from "../../runtime/runtime.js";
@@ -29,7 +30,7 @@ const catalogStamp = (c: RemoteCatalog): string => {
   return JSON.stringify({ ...c, topics: byId(c.topics).map(({ lastUsed: _, ...t }) => t), projects: byId(c.projects).map(({ lastUsed: _, ...p }) => p) });
 };
 
-export interface GrantedTaskInput {
+export interface GrantedTaskInput extends RemoteModelPick {
   title: string;
   /** The task's 说明 (an allowed request puts the request there). */
   description?: string;
@@ -59,11 +60,11 @@ export async function startGrantedTask(ctx: RemoteContext, grants: RemoteGrants,
   grants.grant(task.id, to);
   granted?.(task);
   const permission = grants.permissionFor(input.profileId);
-  const options: SessionOptions | undefined = permission || input.mcp ? { ...(permission ? { permission } : {}), ...(input.mcp ? { mcp: input.mcp } : {}) } : undefined;
+  const options: SessionOptions = { ...modelPick(input), ...(permission ? { permission } : {}), ...(input.mcp ? { mcp: input.mcp } : {}) };
   try {
     // 远程 Reviewer (2026-11-02): its first turn is the device's — what the agent opens for the person shows there.
     grants.expectFirst(task.id, to);
-    const session = await host.tasks.addSession(task.id, { profileId: input.profileId, text: input.text, ...(input.attachments?.length ? { attachments: input.attachments } : {}), ...(options ? { options } : {}) }, PERSON);
+    const session = await host.tasks.addSession(task.id, { profileId: input.profileId, text: input.text, ...(input.attachments?.length ? { attachments: input.attachments } : {}), ...(Object.keys(options).length ? { options } : {}) }, PERSON);
     grants.markTurn(session.id, to);
     return { task, session };
   } catch (err) {
@@ -260,7 +261,7 @@ export class RemoteCreates {
         .filter((t) => !t.archivedAt)
         .map((t) => ({ id: t.id, title: t.title, workspaceIds: topicWorkspaceIds(t, tasks, workspaces).filter((id) => allowed.has(id)), lastUsed: last.get(t.id) ?? null })),
     );
-    return { name: this.ctx.deviceName(), topics, projects, allowCommon: this.allowedProjects().common, models: this.models().map((id) => ({ id, label: this.grants.labelOf(id) })), confirm: this.confirms(from), mcp: true };
+    return { name: this.ctx.deviceName(), topics, projects, allowCommon: this.allowedProjects().common, models: this.models().map((id) => ({ id, label: this.grants.labelOf(id) })), confirm: this.confirms(from), mcp: true, modelChoices: true };
   }
 
   /**
@@ -304,6 +305,19 @@ export class RemoteCreates {
     return { entries: mcpForPeer(list.entries), perSession: list.perSession, ...this.grants.lockedNote() };
   }
 
+  /** Read the currently allowed channel on demand, without probing every CLI on each catalog push. */
+  async choices(from: DeviceRef, profileId: unknown) {
+    const check = () => {
+      this.requireOwner(from);
+      if (!remoteCreateOpen({ workspaceIds: this.liveProjects(), common: this.allowedProjects().common })) throw new HostError("bad_request", "执行设备未允许远程创建任务");
+      if (typeof profileId !== "string" || !this.models().includes(profileId)) throw new HostError("bad_request", "该渠道不在远端允许的模型里");
+      return profileId;
+    };
+    const models = await modelChoices(this.ctx, check());
+    check();
+    return models;
+  }
+
   /** rt.create: checked against 远端允许的项目 and 远端允许的模型, then made, granted and started. */
   async create(from: DeviceRef, body: Record<string, unknown>): Promise<RemoteCreateAnswer> {
     this.requireOwner(from);
@@ -311,13 +325,7 @@ export class RemoteCreates {
     if (!remoteCreateOpen({ workspaceIds: this.liveProjects(), common: this.allowedProjects().common })) throw new HostError("bad_request", `${name} 还没勾远端允许的项目：在那台电脑的 远程 → 远程设置 里勾`);
     const text = textOf(body.text, "第一句话", TEXT_MAX, true);
     const title = textOf(body.title, "任务名", TITLE_MAX, false) || titleFromText(text);
-    let workspaceId: Id | null = null;
-    if (body.workspaceId === null || body.workspaceId === undefined || body.workspaceId === "") {
-      if (!this.allowedProjects().common) throw new HostError("bad_request", `${name} 不允许远程任务不选项目（公共文件夹）：选一个项目`);
-    } else {
-      if (typeof body.workspaceId !== "string" || !this.liveProjects().includes(body.workspaceId)) throw new HostError("bad_request", `这个项目不在 ${name} 远端允许的项目里（可能刚被取消勾选）`);
-      workspaceId = body.workspaceId;
-    }
+    const workspaceId = this.pickedProject(body.workspaceId);
     let topicId: Id | null = null;
     if (body.topicId !== null && body.topicId !== undefined && body.topicId !== "") {
       const topic = typeof body.topicId === "string" ? this.store.getTopic(body.topicId) : undefined;
@@ -327,6 +335,17 @@ export class RemoteCreates {
     if (!this.grants.allowed().profiles.length) throw new HostError("bad_request", `${name} 还没勾远端允许的模型：在那台电脑的 远程 → 远程设置 里勾`);
     const profileId = typeof body.profileId === "string" ? body.profileId : "";
     if (!this.models().includes(profileId)) throw new HostError("bad_request", `这个模型不在 ${name} 远端允许的模型里（或现在用不了）`);
+    const pick = await checkedModel(this.ctx, profileId, body);
+    if (pick.model) {
+      // A CLI lookup may outlive a grant or project change. Recheck before consuming attachments.
+      this.requireOwner(from);
+      this.pickedProject(workspaceId);
+      if (!this.models().includes(profileId)) throw new HostError("bad_request", "该渠道已不允许远程使用");
+      if (topicId) {
+        const topic = this.store.getTopic(topicId);
+        if (!topic || topic.archivedAt) throw new HostError("not_found", "执行设备上的专题已不可用");
+      }
+    }
     // 远程选 MCP (2026-11-17): only names this computer offers there (before the files are taken: a refusal leaves none).
     const mcp = this.ctx.host.mcp.chooseFor(workspaceId ?? this.ctx.host.commonWorkspace().id, null, this.grants.runtimeOf(profileId), this.grants.mcpAsked(body.mcp), {});
     // Pictures and files B sent first (rt.upload) become this computer's attachments (a DSH session takes no pictures).
@@ -335,11 +354,11 @@ export class RemoteCreates {
     // 安全: waits for a yes here (Focus, 远程) with what was picked and sent; nothing is made until then.
     if (this.confirms(from)) {
       const attached = claimed.images.length || claimed.files.length ? { attached: heldOf(claimed) } : {};
-      return { taskId: null, sessionId: null, waiting: this.requests.hold(from, { title, text, preset: { workspaceId, topicId, profileId, ...(mcp ? { mcp } : {}) }, ...attached }) };
+      return { taskId: null, sessionId: null, waiting: this.requests.hold(from, { title, text, preset: { workspaceId, topicId, profileId, ...pick, ...(mcp ? { mcp } : {}) }, ...attached }) };
     }
     let made;
     try {
-      made = await startGrantedTask(this.ctx, this.grants, from, { title, text: claimedText(text, claimed), workspaceId, topicId, profileId, ...(claimed.images.length ? { attachments: claimed.images.map((a) => a.id) } : {}), ...(mcp ? { mcp } : {}) });
+      made = await startGrantedTask(this.ctx, this.grants, from, { title, text: claimedText(text, claimed), workspaceId, topicId, profileId, ...pick, ...(claimed.images.length ? { attachments: claimed.images.map((a) => a.id) } : {}), ...(mcp ? { mcp } : {}) });
     } catch (err) {
       inbox.drop(claimed);
       throw err;

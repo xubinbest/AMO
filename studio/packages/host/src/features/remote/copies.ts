@@ -2,7 +2,8 @@ import { REMOTE_FORK_SINCE, REMOTE_KINDS, REMOTE_MCP_SINCE, REMOTE_ORDER_SINCE, 
 import type { DeviceRef } from "@amo-studio/relay";
 import type { SendMode, SendOptions } from "../../runtime/runtime.js";
 import { HostError } from "../../core/shared.js";
-import type { HostErrorCode } from "@amo-studio/protocol";
+import { modelPick } from "./model-choice.js";
+import type { RemoteModelChoices, HostErrorCode } from "@amo-studio/protocol";
 import type { HostEventInput } from "../../store/store.js";
 import { CommandError } from "./link.js";
 import type { RemoteContext } from "./grants.js";
@@ -228,6 +229,7 @@ export class RemoteCopies {
       ...(snap.sendNow ? { sendNow: true } : {}),
       // 2026-11-17: the files sent along in its conversation, and its MCP servers to pick from (an older A has neither).
       ...(snap.attachedFiles ? { attachedFiles: true } : {}),
+      ...(snap.modelChoices ? { modelChoices: true } : {}),
       ...(snap.sessionTitle ? { sessionTitle: true } : {}),
       ...(snap.mcp ? { mcp: true } : {}),
       // 拖拽排序 (2026-11-17): an older A neither reorders nor sends ranks; the list says to update it.
@@ -350,8 +352,8 @@ export class RemoteCopies {
         if (!t?.remote || !same(t.remote, peer)) return void later(() => this.syncTask(peer, p.task.id));
         if (t.remote.state !== "active" || t.archivedAt) return;
         const before = this.profilesStamp();
-        const { fork: _fork, sendNow: _sendNow, attachedFiles: _files, mcp: _mcp, sessionTitle: _title, order: _order, ...kept } = t.remote;
-        const remote: TaskRemote = { ...kept, profiles: p.profiles.map((x) => copyProfile(peer, x)), allowed: p.allowed.map((x) => remoteProfileId(peer.device, x)), ...(p.task.project !== undefined ? { project: p.task.project } : {}), ...(p.fork ? { fork: true } : {}), ...(p.sendNow ? { sendNow: true } : {}), ...(p.attachedFiles ? { attachedFiles: true } : {}), ...(p.mcp ? { mcp: true } : {}), ...(p.sessionTitle ? { sessionTitle: true } : {}), ...(p.order ? { order: true } : {}) };
+        const { fork: _fork, sendNow: _sendNow, attachedFiles: _files, mcp: _mcp, sessionTitle: _title, modelChoices: _models, order: _order, ...kept } = t.remote;
+        const remote: TaskRemote = { ...kept, profiles: p.profiles.map((x) => copyProfile(peer, x)), allowed: p.allowed.map((x) => remoteProfileId(peer.device, x)), ...(p.task.project !== undefined ? { project: p.task.project } : {}), ...(p.fork ? { fork: true } : {}), ...(p.sendNow ? { sendNow: true } : {}), ...(p.attachedFiles ? { attachedFiles: true } : {}), ...(p.mcp ? { mcp: true } : {}), ...(p.sessionTitle ? { sessionTitle: true } : {}), ...(p.modelChoices ? { modelChoices: true } : {}), ...(p.order ? { order: true } : {}) };
         this.publish({ type: "task.upserted", task: this.store.updateTask(t.id, { title: p.task.title, column: p.task.column, description: p.task.description ?? "", remote }) });
         this.profilesChanged(before);
         return;
@@ -640,6 +642,15 @@ export class RemoteCopies {
     return this.store.listSessions({ taskId: task.id }).filter((s) => s.rank !== before.get(s.id));
   }
 
+  async taskChoices(task: Task, profileId: Id): Promise<RemoteModelChoices> {
+    const r = task.remote;
+    if (!r || r.state !== "active") throw new HostError("read_only", "没有可用的远程授权");
+    if (!r.modelChoices) throw new HostError("bad_request", "请先更新执行设备的 Studio 才能选择具体型号");
+    const ref = parseRemoteProfileId(profileId);
+    if (!ref || ref.device !== r.device || !r.allowed.includes(profileId)) throw new HostError("bad_request", "该渠道不在远端允许的模型里");
+    return this.ask<RemoteModelChoices>(peerOf(task), REMOTE_KINDS.modelChoices, { taskId: task.id, profileId: ref.profileId }, 30_000);
+  }
+
   /** 新会话 in a copy: on A, on a model A allows (the first message goes with it); the copy of it comes back. */
   async start(task: Task, input: NewSessionInput, by?: MessageSender): Promise<Session> {
     const r = task.remote!;
@@ -648,6 +659,8 @@ export class RemoteCopies {
     if (!ref || ref.device !== r.device || !r.allowed.includes(input.profileId)) throw new HostError("bad_request", `这个模型不在 ${r.name} 允许远程使用的模型里`);
     const peer = peerOf(task);
     // 远程选 MCP (2026-11-17): the new session's MCP as picked here from A's list (A takes only its own names).
+    const pick = modelPick(input.options ?? {});
+    if (pick.model && !r.modelChoices) throw new HostError("bad_request", "请先更新执行设备的 Studio 才能选择具体型号");
     const mcp = mcpChoices(input.options?.mcp);
     if (mcp) this.canMcp(task);
     // Its name (新会话 dialog, 2026-11-17): an older A would name it itself, so it is not sent there.
@@ -655,7 +668,7 @@ export class RemoteCopies {
     if (title && !r.sessionTitle) throw new HostError("bad_request", `${r.name} 上的 Studio 要更新到 ${REMOTE_SESSION_TITLE_SINCE} 或更新的版本，才能从这台电脑给新会话起名`);
     const images = input.attachments?.length ? this.ctx.host.sessions.images(input.attachments) : [];
     const along = await sendAlong((p, k, b, ms, off) => this.ask(p, k, b, ms, off), peer, r.name, input.text ?? "", images);
-    const { session } = await this.ask<{ session: Session }>(peer, REMOTE_KINDS.start, { taskId: task.id, profileId: ref.profileId, ...(along.text.trim() ? { text: along.text } : {}), ...(along.uploads.length ? { uploads: along.uploads } : {}), ...(mcp ? { mcp } : {}), ...(title ? { title } : {}), ...notPerson(by) }, START_MS);
+    const { session } = await this.ask<{ session: Session }>(peer, pick.model ? REMOTE_KINDS.startPicked : REMOTE_KINDS.start, { taskId: task.id, profileId: ref.profileId, ...pick, ...(along.text.trim() ? { text: along.text } : {}), ...(along.uploads.length ? { uploads: along.uploads } : {}), ...(mcp ? { mcp } : {}), ...(title ? { title } : {}), ...notPerson(by) }, START_MS);
     const copy = this.store.getSession(session.id) ?? this.putSession(peer, session);
     void this.catchUp(peer, session.id).catch(() => undefined);
     return copy;

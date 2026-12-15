@@ -3,6 +3,7 @@ import { REMOTE_KINDS, TASK_DESCRIPTION_MAX, type Id, type RemoteAcceptInput, ty
 import type { DeviceRef } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
 import type { RemoteContext, RemoteGrants } from "./grants.js";
+import { checkedModel } from "./model-choice.js";
 import { startGrantedTask } from "./create.js";
 import { claimedOf, claimedText } from "./uploads.js";
 
@@ -146,6 +147,13 @@ export class TaskRequests {
     if (!allowed.profiles.length) throw new HostError("bad_request", "还没有选远端允许的模型：先在顶栏的「远程」→「远程设置」→「远端允许的模型」里勾上可以给远程任务用的模型");
     const profile = host.profiles.find((p) => p.id === input.profileId);
     if (!allowed.profiles.includes(input.profileId) || !profile || profile.unavailable) throw new HostError("bad_request", "这个模型不在远端允许的模型里（或现在用不了）");
+    // The request, not an arbitrary acceptance body, supplies the pick. A different channel starts fresh.
+    const keep = r.preset?.profileId === input.profileId && !input.useDefaultModel;
+    const pick = keep && r.preset?.model ? await checkedModel(this.ctx, input.profileId, r.preset) : {};
+    if (pick.model) {
+      this.take(id); // A second click or a withdrawal may have resolved it during the CLI lookup.
+      if (!this.ctx.peer(r, "owner") || !this.grants.allowed().profiles.includes(input.profileId)) throw new HostError("bad_request", "远程授权已改变，请重新确认");
+    }
     const topicId = typeof input.topicId === "string" && input.topicId ? input.topicId : null;
     // What B sent along with it (安全, held here): made part of the first message — a DSH session takes no pictures.
     const sent = claimedOf(r.attached, (aid) => host.attachments.get(aid));
@@ -160,7 +168,7 @@ export class TaskRequests {
       this.ctx,
       this.grants,
       { account: r.account, device: r.device },
-      { title: r.title, ...(r.preset ? {} : { description: r.text.length > TASK_DESCRIPTION_MAX ? `${r.text.slice(0, TASK_DESCRIPTION_MAX - 1)}…` : r.text }), text: claimedText(r.text, along), workspaceId: input.workspaceId, topicId, profileId: input.profileId, ...(along.images.length ? { attachments: along.images.map((a) => a.id) } : {}), ...(Object.keys(mcp).length ? { mcp } : {}) },
+      { title: r.title, ...(r.preset ? {} : { description: r.text.length > TASK_DESCRIPTION_MAX ? `${r.text.slice(0, TASK_DESCRIPTION_MAX - 1)}…` : r.text }), text: claimedText(r.text, along), workspaceId: input.workspaceId, topicId, profileId: input.profileId, ...pick, ...(along.images.length ? { attachments: along.images.map((a) => a.id) } : {}), ...(Object.keys(mcp).length ? { mcp } : {}) },
       (task) => (answered = this.answer(r, { state: "accepted", taskId: task.id })),
     );
     // The task and the grant stay: its session can be started on the task page (here or from the device).

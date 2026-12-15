@@ -39,6 +39,10 @@
 /* 2026-10-29 (远程创建): 「在这台电脑上 | 在别的设备上」 beside the question. */
 .draft-ask-row { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; }
 .draft-side { margin-left: auto; }
+.remote-model-picker { margin-block: 4px; gap: 6px 12px; }
+.remote-model-picker .inline-field { min-width: 0; max-width: 100%; }
+.remote-model-picker select { min-width: 0; max-width: min(330px, 55vw); }
+.remote-model-picker button { font-size: var(--fs-sm); }
 .remote-draft-note { padding-left: 50px; }
 .remote-draft-problem { color: var(--attention); font-size: var(--fs-sm); }
 .remote-draft-notice { color: var(--running-text); }

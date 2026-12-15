@@ -769,6 +769,87 @@ describe("远程创建 between two Hosts (plans/done/remote-page-and-new-task.md
     await expect(b.remote.create(A, { text: "x", topicId: null, workspaceId: null, profileId: "p" })).rejects.toThrow("A-PC 不在线");
   }, 90_000);
 
+  it("查询只读执行端的偏好，不泄漏 CLI 错误，旧客户端不指定型号时仍沿用默认值", async () => {
+    const { a, b } = await paired();
+    const A = toA(a);
+    a.remote.setAllowedProjects({ workspaceIds: [], common: true });
+    a.remote.setAllowed({ profiles: ["p"], defaultProfile: "p", permission: null });
+    a.remote.setSecurity({ sameAccount: "run", otherAccount: "run" });
+    a.service.config.updateSettings({ modelPrefs: { p: { model: "fake-slow", order: ["fake-slow"] } } });
+    const probe = vi.spyOn(a.service.config, "choices");
+    probe.mockRejectedValueOnce(new Error("private CLI details"));
+    await expect(b.remote.catalogChoices(A, "p")).rejects.toThrow("执行设备暂时读不到该渠道的型号，请重试或使用设备默认值");
+    const list = await b.remote.catalogChoices(A, "p");
+    expect(list[0]).toMatchObject({ id: "fake-slow", isDefault: true });
+    const made = await b.remote.create(A, { text: "沿用执行端设置", profileId: "p" });
+    expect(a.store.getSession(made.sessionId!)?.options?.model).toBe("fake-slow");
+    // A may revoke the channel while reading the CLI. Do not return the list after revocation.
+    const previous = await a.service.config.choices("p");
+    probe.mockImplementationOnce(async () => {
+      a.remote.setAllowed({ profiles: ["q"], defaultProfile: "q", permission: null });
+      return previous;
+    });
+    await expect(b.remote.catalogChoices(A, "p")).rejects.toThrow(/允许/);
+  }, 60_000);
+
+  it("远端仅列出允许渠道的型号和强度，创建和续开都按所选型号执行，权限仍由执行端决定", async () => {
+    const { a, b } = await paired();
+    const A = toA(a);
+    a.remote.setAllowedProjects({ workspaceIds: [], common: true });
+    a.remote.setAllowed({ profiles: ["p"], defaultProfile: "p", permission: "read-only" });
+    a.remote.setSecurity({ sameAccount: "run", otherAccount: "run" });
+    expect((await b.remote.catalog(A)).modelChoices).toBe(true);
+    await expect(b.remote.catalogChoices(A, "q")).rejects.toThrow(/允许/);
+    const choices = await b.remote.catalogChoices(A, "p");
+    const model = choices.find((m) => m.efforts.includes("low"))!;
+    expect(model).toBeDefined();
+    expect(choices.some((m) => m.id === "fake-slow")).toBe(true);
+    for (const m of choices) expect(Object.keys(m).every((k) => ["id", "label", "efforts", "defaultEffort", "isDefault"].includes(k))).toBe(true);
+
+    const draft = { text: "用明确指定的型号", profileId: "p", workspaceId: null, topicId: null, model: model.id, effort: "low", permission: "full" };
+    await expect(b.remote.create(A, { ...draft, model: "not-on-A" })).rejects.toThrow(/型号/);
+    await expect(b.remote.create(A, { ...draft, effort: "impossible" })).rejects.toThrow(/强度/);
+    await expect(b.remote.create(A, { ...draft, model: "fake-slow" })).rejects.toThrow(/强度/);
+    await expect(b.remote.create(A, { ...draft, model: undefined })).rejects.toThrow(/型号/);
+    expect(a.store.listTasks()).toEqual([]);
+    const created = await b.remote.create(A, draft);
+    expect(a.store.getSession(created.sessionId!)?.options).toMatchObject({ model: model.id, effort: "low", permission: "read-only" });
+    const copy = b.store.getTask(created.taskId!)!;
+    const profileId = remoteProfileId(A.device, "p");
+    expect(copy.remote?.modelChoices).toBe(true);
+    expect(await b.remote.copies.taskChoices(copy, profileId)).toEqual(choices);
+    const second = await b.service.tasks.addSession(copy.id, { profileId, options: { model: "fake-slow", permission: "full" } });
+    expect(a.store.getSession(second.id)?.options).toMatchObject({ model: "fake-slow", permission: "read-only" });
+    await expect(b.service.tasks.addSession(copy.id, { profileId, options: { model: "unknown" } })).rejects.toThrow(/型号/);
+    const old = { ...copy, remote: { ...copy.remote!, modelChoices: false } };
+    await expect(b.remote.copies.start(old, { profileId, options: { model: model.id } })).rejects.toThrow(/更新/);
+  }, 60_000);
+
+  it("待确认的型号在同意时再次校验，切换渠道或主动改用本机默认值时不带旧选择", async () => {
+    const { a, b } = await paired();
+    const A = toA(a);
+    a.remote.setAllowedProjects({ workspaceIds: [], common: true });
+    a.remote.setAllowed({ profiles: ["p", "q"], defaultProfile: "p", permission: null });
+    const model = (await b.remote.catalogChoices(A, "p")).find((m) => m.efforts.includes("low"))!.id;
+    const ask = async () => (await b.remote.create(A, { text: "请确认型号", profileId: "p", model, effort: "low" })).waiting!;
+    const first = await ask();
+    expect(first.preset).toMatchObject({ model, effort: "low" });
+    const accept = { workspaceId: a.service.commonWorkspace().id, profileId: "p" };
+    const choices = await a.service.config.choices("p");
+    vi.spyOn(a.service.config, "choices").mockResolvedValueOnce({ ...choices, models: [] });
+    await expect(a.remote.acceptRequest(first.id, accept)).rejects.toThrow(/型号/);
+    expect(a.store.listTasks()).toEqual([]);
+    expect(a.state().taskRequests[0]?.id).toBe(first.id);
+    await a.remote.acceptRequest(first.id, accept);
+    expect(a.store.listSessions({})[0]?.options).toMatchObject({ model, effort: "low" });
+    await a.remote.acceptRequest((await ask()).id, { ...accept, profileId: "q" });
+    await a.remote.acceptRequest((await ask()).id, { ...accept, useDefaultModel: true });
+    const all = a.store.listSessions({});
+    expect(all).toHaveLength(3);
+    expect(all.filter((s) => s.options?.effort === "low")).toHaveLength(1);
+    expect(all.find((s) => s.profileId === "q")?.options?.model).not.toBe(model);
+  }, 60_000);
+
   it("安全: another account's task waits for a yes on A with what B picked; allowed, it runs there; refused, B hears why", async () => {
     const { a, b } = await paired();
     const A = toA(a);

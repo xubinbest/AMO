@@ -4,6 +4,7 @@ import type { DeviceRef } from "@amo-studio/relay";
 import type { FeatureHost } from "../../core/feature.js";
 import type { RemoteUses } from "./service.js";
 import { HostError, boundedText } from "../../core/shared.js";
+import { checkedModel, modelChoices } from "./model-choice.js";
 import type { DeviceLink } from "./link.js";
 import { attachedFiles, itemForPeer, readRemoteFile, type FileRoots } from "./files.js";
 import { claimedText, type UploadInbox } from "./uploads.js";
@@ -259,7 +260,7 @@ export class RemoteGrants {
 
   private taskPush(task: Task): RemotePush {
     const allowed = this.allowedFor(task.id);
-    return { type: "task", task: this.view(task), profiles: this.profilesOf(task.id, allowed), allowed, fork: true, sendNow: true, attachedFiles: true, mcp: true, sessionTitle: true, order: true };
+    return { type: "task", task: this.view(task), profiles: this.profilesOf(task.id, allowed), allowed, fork: true, sendNow: true, attachedFiles: true, mcp: true, sessionTitle: true, modelChoices: true, order: true };
   }
 
   // ---- granting (the remote page, the task page)
@@ -368,7 +369,7 @@ export class RemoteGrants {
     const allowed = this.allowedFor(taskId);
     const sessions = this.store.listSessions({ taskId });
     const sessionProjects = Object.fromEntries(sessions.map((s) => [s.id, this.projectName(s.workspaceId)]));
-    return { task: this.view(task), sessions, sessionProjects, profiles: this.profilesOf(taskId, allowed), allowed, grantedAt: g.grantedAt, fork: true, sendNow: true, kinds: [...this.ctx.sessionKinds.keys()], attachedFiles: true, mcp: true, sessionTitle: true, order: true };
+    return { task: this.view(task), sessions, sessionProjects, profiles: this.profilesOf(taskId, allowed), allowed, grantedAt: g.grantedAt, fork: true, sendNow: true, kinds: [...this.ctx.sessionKinds.keys()], attachedFiles: true, mcp: true, sessionTitle: true, modelChoices: true, order: true };
   }
 
   /** The task's folder on this computer (its project's, or the common folder), as the device's paths are named from it. */
@@ -515,20 +516,33 @@ export class RemoteGrants {
           else await sessions.archive(s.id);
           return ok({ ok: true });
         }
+        case REMOTE_KINDS.modelChoices:
+        case REMOTE_KINDS.startPicked:
         case REMOTE_KINDS.start: {
           const taskId = id(b.taskId, "taskId");
-          this.grantFor(from, taskId);
-          const task = this.store.getTask(taskId);
-          if (!task || task.archivedAt) throw new HostError("read_only", "这个任务已经归档了");
           const profileId = id(b.profileId, "profileId");
-          if (!this.allowedFor(taskId).includes(profileId)) throw new HostError("bad_request", `${this.labelOf(profileId)} 不在 ${this.ctx.deviceName()} 允许远程使用的模型里`);
+          const check = () => {
+            this.grantFor(from, taskId);
+            const task = this.store.getTask(taskId);
+            if (!task || task.archivedAt) throw new HostError("read_only", "这个任务已经归档了");
+            if (!this.allowedFor(taskId).includes(profileId)) throw new HostError("bad_request", `${this.labelOf(profileId)} 不在 ${this.ctx.deviceName()} 允许远程使用的模型里`);
+            return task;
+          };
+          check();
+          if (kind === REMOTE_KINDS.modelChoices) {
+            const models = await modelChoices(this.ctx, profileId);
+            check();
+            return ok(models);
+          }
+          const pick = await checkedModel(this.ctx, profileId, b);
+          const task = check();
           const plain = typeof b.text === "string" && b.text.trim() ? boundedText(b.text, "text", 100_000) : "";
           const permission = this.permissionFor(profileId);
           // 远程选 MCP (2026-11-17): only names this computer offers the task's project (checked before the files are taken).
           const mcp = this.ctx.host.mcp.chooseFor(task.workspaceId, taskId, this.runtimeOf(profileId), this.mcpAsked(b.mcp), {});
           // Its name, as picked there (新会话 dialog, 2026-11-17).
           const title = typeof b.title === "string" && b.title.trim() ? boundedText(b.title, "title", 100).trim() : "";
-          const options: SessionOptions | undefined = permission || mcp ? { ...(permission ? { permission } : {}), ...(mcp ? { mcp } : {}) } : undefined;
+          const options: SessionOptions | undefined = permission || mcp || pick.model ? { ...pick, ...(permission ? { permission } : {}), ...(mcp ? { mcp } : {}) } : undefined;
           const claimed = this.ctx.inbox().claim(from, b.uploads, { noImages: this.ctx.host.profiles.find((p) => p.id === profileId)?.runtime === "dsh" });
           const text = claimedText(plain, claimed);
           try {

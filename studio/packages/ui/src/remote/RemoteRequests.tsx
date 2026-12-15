@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isCommon, peerPresence, REMOTE_PERMISSION_LABEL, RUNTIME_LABELS, type ModelProfile, type RemotePeer, type RemoteState, type RemoteTaskRequest, type Topic, type Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
+import { effortLabel } from "../lib/choices.js";
 import { relativeTime } from "../lib/status.js";
 import { Modal } from "../lib/Modal.js";
 
@@ -172,12 +173,16 @@ function AttachedLine({ attached }: { attached: NonNullable<RemoteTaskRequest["a
   );
 }
 
+function requestedModel(preset: NonNullable<RemoteTaskRequest["preset"]>): string {
+  return [preset.model, preset.effort && `思考强度${effortLabel(preset.effort)}`].filter(Boolean).join(" · ");
+}
+
 /** 安全 (2026-10-29): where a task created from another device would go and its model, as that device picked them. */
 function presetText(preset: NonNullable<RemoteTaskRequest["preset"]>, workspaces: readonly Workspace[], topics: readonly Topic[], profiles: readonly ModelProfile[]): string {
   const ws = preset.workspaceId ? workspaces.find((w) => w.id === preset.workspaceId) : null;
   const topic = preset.topicId ? topics.find((t) => t.id === preset.topicId) : null;
   const model = profiles.find((p) => p.id === preset.profileId);
-  return `那边选的：${ws ? `项目 ${ws.name}` : "公共目录"}${topic ? ` · 专题「${topic.title}」` : ""} · ${model ? profileLabel(model) : "（这个模型已经没有了）"}`;
+  return `那边选的：${ws ? `项目 ${ws.name}` : "公共目录"}${topic ? ` · 专题「${topic.title}」` : ""} · ${model ? profileLabel(model) : "（这个模型已经没有了）"}${preset.model ? ` · ${requestedModel(preset)}` : ""}`;
 }
 
 /** On A: where an allowed request's task goes and the model its session runs on (only 远端允许的模型). */
@@ -208,6 +213,7 @@ function AcceptDialog({
   });
   // A task created from another device (安全): where it picked; a request: the common folder and the default model.
   const preset = request.preset;
+  const [useDefaultModel, setUseDefaultModel] = useState(false);
   const presetPlace = preset?.workspaceId && places.some((w) => w.id === preset.workspaceId) ? preset.workspaceId : null;
   const [workspaceId, setWorkspaceId] = useState(presetPlace ?? common?.id ?? places[0]?.id ?? "");
   const [topicId, setTopicId] = useState(preset?.topicId && topics.some((t) => t.id === preset.topicId && !t.archivedAt) ? preset.topicId : "");
@@ -220,7 +226,7 @@ function AcceptDialog({
     setBusy(true);
     setError(null);
     try {
-      await call(link, "POST /api/remote/task-requests/:id/accept", { id: request.id }, { workspaceId, topicId: topicId || null, profileId });
+      await call(link, "POST /api/remote/task-requests/:id/accept", { id: request.id }, { workspaceId, topicId: topicId || null, profileId, ...(useDefaultModel ? { useDefaultModel: true } : {}) });
       onDone(`已同意：「${request.title}」开始跑了，${request.name} 那边能看到`);
     } catch (err) {
       setError(message(err));
@@ -256,7 +262,7 @@ function AcceptDialog({
         </select>
       </label>
       <label className="remote-request-field">
-        <span className="settings-label">模型</span>
+        <span className="settings-label">渠道</span>
         <select value={profileId} onChange={(e) => setProfileId(e.target.value)} disabled={!models.length} data-testid="remote-accept-model">
           {models.map((p) => (
             <option key={p.id} value={p.id}>
@@ -265,6 +271,17 @@ function AcceptDialog({
           ))}
         </select>
       </label>
+      {preset?.model && (
+        <label className="remote-request-field">
+          <span className="settings-label">型号</span>
+          {preset.profileId === profileId ? (
+            <select data-testid="remote-accept-model-id" value={useDefaultModel ? "default" : "requested"} onChange={(e) => setUseDefaultModel(e.target.value === "default")} disabled={busy}>
+              <option value="requested">{requestedModel(preset)}</option>
+              <option value="default">改用本机默认型号和思考强度</option>
+            </select>
+          ) : <span className="settings-hint">已切换渠道，使用新渠道的默认型号和思考强度。</span>}
+        </label>
+      )}
       {!models.length && (
         <span className="form-error" data-testid="remote-accept-no-model">
           还没有选远端允许的模型：先关掉这个对话框，在「远程」→「远程设置」→「远端允许的模型」里勾上可以给远程任务用的模型并保存。

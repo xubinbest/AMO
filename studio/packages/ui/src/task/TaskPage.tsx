@@ -581,7 +581,7 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
           link={link}
           task={task}
           profiles={profiles}
-          {...(copy ? { remote: { name: copy.name, allowed: task.remote!.allowed, blocked: copy.blocked, mcp: !!task.remote?.mcp, sessionTitle: !!task.remote?.sessionTitle } } : {})}
+          {...(copy ? { remote: { name: copy.name, allowed: task.remote!.allowed, blocked: copy.blocked, mcp: !!task.remote?.mcp, modelChoices: !!task.remote?.modelChoices, sessionTitle: !!task.remote?.sessionTitle } } : {})}
           busy={busy}
           onClose={() => setCreating(false)}
           onStart={(input) => void newSession(input)}

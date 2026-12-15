@@ -2,7 +2,7 @@
 // with it, and pairing requests. The Host keeps the connection (features/remote/); the remote page (顶栏「远程」, 设置 → 远程 until 2026-10-29) and Focus show this.
 // Needs the AMO platform's login (%APPDATA%\AMO\account.json): Studio has no login of its own.
 
-import type { ApprovalDecision } from "./api.js";
+import type { ApprovalDecision, ModelOption } from "./api.js";
 import type { AccountUsage, Id, MessageSender, Session, SessionItem, SessionRuntime, TaskColumn, Timestamp } from "./entities.js";
 import type { ChannelBalance } from "./channels.js";
 import type { QuestionReply } from "./questions.js";
@@ -229,6 +229,8 @@ export interface TaskRemote {
   mcp?: boolean;
   /** A takes a new session's name with rt.start (新会话 dialog, 2026-11-17); absent: an older A, which names it itself. */
   sessionTitle?: boolean;
+  /** The owner can list and validate the model and effort of a new session. */
+  modelChoices?: boolean;
   /** A reorders the task's sessions for this computer (rt.order, 2026-11-17); absent: an older A — the list cannot be dragged here. */
   order?: boolean;
 }
@@ -401,6 +403,11 @@ export const REMOTE_KINDS = {
   mcpSet: "rt.mcp-set",
   /** B → A (2026-11-17): the MCP servers a task created there (the catalog's) would have. {workspaceId (A's; null: the common folder), profileId} → RemoteMcpList. A says it in RemoteCatalog.mcp. */
   createMcp: "rt.create-mcp",
+  /** Lazy lookup on an allowed channel, optionally scoped to a granted task. */
+  modelChoices: "rt.model-choices",
+  /** Older owners must reject an explicit pick instead of silently running a different model. */
+  createPicked: "rt.create-picked",
+  startPicked: "rt.start-picked",
   /**
    * B → A (拖拽排序, 2026-11-17, the user: 远端也做): the order of a task's sessions side by side, as PUT
    * /api/tasks/:id/session-order takes it; the sessions whose place changed come back with their own pushes. {taskId,
@@ -457,6 +464,7 @@ export interface RemoteTaskSnapshot {
   mcp?: true;
   /** A takes `title` with rt.start (2026-11-17). An older A leaves it out. */
   sessionTitle?: true;
+  modelChoices?: true;
   /** A answers rt.order and its sessions carry their rank (2026-11-17). An older A leaves it out. */
   order?: true;
 }
@@ -531,6 +539,7 @@ export interface RemoteCommandBodies {
   "rt.answer": { sessionId: Id; itemId: Id; reply: QuestionReply };
   "rt.interrupt": { sessionId: Id };
   /** `mcp` (2026-11-17): the new session's MCP choices, names of A's list only. */
+  "rt.start-picked": RemoteCommandBodies["rt.start"] & RemoteModelPick;
   "rt.start": { taskId: Id; profileId: Id; text?: string; uploads?: RemoteUpload[]; mcp?: Record<string, boolean>; /** The session's name (2026-11-17, RemoteTaskSnapshot.sessionTitle). */ title?: string; /** As rt.send's. */ by?: MessageSender };
   "rt.fork": RemoteForkAsk;
   "rt.mcp": { sessionId: Id } | { taskId: Id; profileId: Id };
@@ -545,6 +554,8 @@ export interface RemoteCommandBodies {
   "rt.drop": { taskId: Id };
   "rt.catalog": Record<string, never>;
   "rt.create": RemoteCreateAsk;
+  "rt.create-picked": RemoteCreateAsk;
+  "rt.model-choices": { profileId: Id; taskId?: Id };
   "rt.upload": RemoteUploadAsk;
 }
 
@@ -554,7 +565,7 @@ export type RemotePush =
   | { type: "granted"; taskId: Id; grantedAt: Timestamp }
   | { type: "revoked"; taskId: Id; reason: string }
   /** The task's title, description or column changed, or what new sessions may run on. */
-  | { type: "task"; task: RemoteTaskView; profiles: RemoteTaskSnapshot["profiles"]; allowed: Id[]; fork?: true; sendNow?: true; attachedFiles?: true; mcp?: true; sessionTitle?: true; order?: true }
+  | { type: "task"; task: RemoteTaskView; profiles: RemoteTaskSnapshot["profiles"]; allowed: Id[]; fork?: true; sendNow?: true; attachedFiles?: true; mcp?: true; sessionTitle?: true; modelChoices?: true; order?: true }
   /** `project`: the session's project name on A (null: the common folder; 2026-11-09, an older A leaves it out). */
   | { type: "session"; session: Session; project?: string | null }
   /** An item appended or changed. */
@@ -784,13 +795,15 @@ export interface RemoteTaskRequest {
    * 安全 (2026-10-29): a task the device created from its new-task page that waits for a yes here — where it goes and the
    * model, as picked there (the accept dialog starts from them). Absent: a request (the device only wrote what to do).
    */
-  preset?: { workspaceId: Id | null; topicId: Id | null; profileId: Id; /** The MCP choices picked there (2026-11-17). */ mcp?: Record<string, boolean> };
+  preset?: RemoteModelPick & { workspaceId: Id | null; topicId: Id | null; profileId: Id; /** The MCP choices picked there (2026-11-17). */ mcp?: Record<string, boolean> };
   /** What B sent along with it (kept on A until it is allowed or refused): pictures by A's attachment id, files by A's path. */
   attached?: { images: Array<{ id: Id; name: string }>; files: Array<{ id: Id; path: string; name: string; startLine?: number | null; endLine?: number | null; note?: string }> };
 }
 
 /** On A: what allowing a request needs — where the task goes and the model its session runs on. */
 export interface RemoteAcceptInput {
+  /** The owner explicitly chose to discard the requested model and effort. */
+  useDefaultModel?: boolean;
   workspaceId: Id;
   topicId?: Id | null;
   profileId: Id;
@@ -815,8 +828,18 @@ export const NO_REMOTE_PROJECTS: RemoteAllowedProjects = { workspaceIds: [], com
 /** Whether a paired device may create tasks on this computer at all. */
 export const remoteCreateOpen = (p: RemoteAllowedProjects | null | undefined): boolean => !!p && (p.workspaceIds.length > 0 || p.common);
 
+/** Only fields needed by the remote picker. Never include credentials, endpoints or permissions. */
+export type RemoteModelChoices = Array<Pick<ModelOption, "id" | "label" | "efforts" | "isDefault" | "defaultEffort">>;
+
+export interface RemoteModelPick {
+  model?: string;
+  effort?: string;
+}
+
 /** A → B: what B may pick creating a task on A (rt.catalog). Ids are A's own. */
 export interface RemoteCatalog {
+  /** Absent on older owners, which use the channel defaults. */
+  modelChoices?: true;
   /** A's device name. */
   name: string;
   /** A's live topics, most recently worked in first; `workspaceIds`: its projects (编辑专题's 常用项目 and its tasks'), only allowed ones. */
@@ -834,7 +857,7 @@ export interface RemoteCatalog {
 }
 
 /** B → A: the task to create (rt.create). */
-export interface RemoteCreateAsk {
+export interface RemoteCreateAsk extends RemoteModelPick {
   /** Empty: from the first sentence, as here. */
   title?: string;
   /** The first sentence: the session's first message. */
@@ -987,6 +1010,8 @@ export interface RemoteRoutes {
   "PUT /api/remote/usage-share": { req: { account: string; device: string; on: boolean }; res: RemoteState };
   /** 远程创建, on B: what a paired device (one that allowed this computer) lets this computer pick creating a task there. `?account=&device=` */
   "GET /api/remote/catalog": { req: void; res: RemoteCatalog };
+  /** ?profile= and either account + device (new task) or task (new session). */
+  "GET /api/remote/model-choices": { req: void; res: RemoteModelChoices };
   /** 远程创建, on B (问题 #1): the device's templates for a task created there in that project (rt.createTemplates). `?account=&device=&workspace=` (no workspace: the common folder) */
   "GET /api/remote/catalog/prompt-templates": { req: void; res: import("./prompt-templates.js").PromptTemplate[] };
   /** A remote copy's templates as its own computer offers them (rt.templates). */

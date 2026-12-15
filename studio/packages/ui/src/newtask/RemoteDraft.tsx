@@ -14,6 +14,7 @@ import { ChoiceRow } from "./ChoiceRow.js";
 import type { TaskDraft } from "./draft.js";
 import { catalogProblem, catalogProjectChoices, catalogTopicChoices, defaultProject, keptPicks, PRESENCE_TAG, remoteTargets, targetKey } from "./remoteTargets.js";
 import { readStored, writeStored } from "../lib/stored.js";
+import { RemoteModelPicker, useRemoteModelPick } from "../sessionpick/RemoteModelPicker.js";
 import { McpPick, mcpToSend, useMcpOffer } from "../mcp/McpPick.js";
 
 // 新任务页的「在别的设备上」 (plans/done/remote-page-and-new-task.md 4.1, 2026-10-29): 设备 first (paired devices that allowed
@@ -163,6 +164,7 @@ export function RemoteDraft({
   };
 
   const problem = catalog ? catalogProblem(catalog) : null;
+  const remoteModel = useRemoteModelPick(link, target && online && catalog?.modelChoices && !problem && profileId ? { account: target.account, device: target.device, profile: profileId } : null);
   // 远程选 MCP (2026-11-17): which of that computer's MCP servers the task's session gets, read there for the project and
   // model picked; what is changed here goes with the task (an older Studio there lists none: greyed).
   const [mcpWant, setMcpWant] = useState<Record<string, boolean>>({});
@@ -205,7 +207,7 @@ export function RemoteDraft({
     try {
       const images = attach.images.flatMap((i) => (i.id ? [i.id] : []));
       const text = withFileRefs(draft.text.trim(), attach.files.map(attach.refOf));
-      const made = await call(link, "POST /api/remote/create", {}, { account: target.account, device: target.device, title: draft.title.trim(), text, topicId, workspaceId: projectId, profileId, ...(images.length ? { attachments: images } : {}), ...(catalog.mcp && mcpToSend(mcp, mcpWant) ? { mcp: mcpToSend(mcp, mcpWant)! } : {}) });
+      const made = await call(link, "POST /api/remote/create", {}, { account: target.account, device: target.device, title: draft.title.trim(), text, topicId, workspaceId: projectId, profileId, ...remoteModel.pick, ...(images.length ? { attachments: images } : {}), ...(catalog.mcp && mcpToSend(mcp, mcpWant) ? { mcp: mcpToSend(mcp, mcpWant)! } : {}) });
       rememberDevice(target.key);
       attach.reset();
       onDone();
@@ -357,12 +359,15 @@ export function RemoteDraft({
           />
           <div className="model-row" role="group" aria-label="模型">
             {(catalog && !problem ? catalog.models : []).map((m) => (
-              <button key={m.id} type="button" className="chip" aria-pressed={m.id === profileId} onClick={() => setProfileId(m.id)} data-testid="remote-draft-model">
+              <button key={m.id} type="button" className="chip" aria-pressed={m.id === profileId} onClick={() => setProfileId(m.id)} disabled={busy} data-testid="remote-draft-model">
                 {m.label}
               </button>
             ))}
-            {catalog && !problem && <span className="drawer-note">只列 {catalog.name} 远端允许的模型</span>}
+            {catalog && !problem && <span className="drawer-note">只列 {catalog.name} 允许的渠道</span>}
           </div>
+          {catalog && !problem && profileId && online && (
+            <RemoteModelPicker state={remoteModel} legacy={!catalog.modelChoices} disabled={busy} />
+          )}
           {catalog && !problem && profileId && (
             <div className="model-row remote-draft-mcp" data-testid="remote-draft-mcp">
               <span className="drawer-note">MCP</span>

@@ -1,5 +1,5 @@
 import { extname, isAbsolute } from "node:path";
-import { PREVIEW_IMAGE_TYPES, REMOTE_KINDS, REMOTE_TASK_FOLDER, type ForkRequest, type ForkTurn, type HostEvent, type Id, type ModelProfile, type NewSessionInput, type PromptTemplate, type RemoteConnection, type RemoteIncomingRequest, type RemoteOutgoingRequest, type RemotePeer, type RemoteAcceptInput, type RemoteCatalog, type RemoteCreateAnswer, type RemoteCreateResult, type RemoteFetchedFile, type RemoteListAnswer, type RemoteMcpList, type RemoteOnlineDevices, type RemotePingResult, type RemotePush, type RemoteState, type Session, type Task, type MessageSender } from "@amo-studio/protocol";
+import { PREVIEW_IMAGE_TYPES, REMOTE_KINDS, REMOTE_TASK_FOLDER, type ForkRequest, type ForkTurn, type HostEvent, type Id, type ModelProfile, type NewSessionInput, type PromptTemplate, type RemoteConnection, type RemoteIncomingRequest, type RemoteOutgoingRequest, type RemotePeer, type RemoteAcceptInput, type RemoteCatalog, type RemoteModelChoices, type RemoteCreateAnswer, type RemoteCreateResult, type RemoteFetchedFile, type RemoteListAnswer, type RemoteMcpList, type RemoteOnlineDevices, type RemotePingResult, type RemotePush, type RemoteState, type Session, type Task, type MessageSender } from "@amo-studio/protocol";
 import { serverLabel, type Account, type Device } from "@amo-studio/account";
 import type { DeviceEvent, DeviceRef, OnlineDevice, PairRequest, PeerView } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
@@ -12,6 +12,7 @@ import { RemoteGrants, type Answer, type RemoteContext, type SessionKind } from 
 import { mcpChoices, RemoteCopies } from "./copies.js";
 import { TaskAsks, TaskRequests } from "./requests.js";
 import { LocalTeam, type EmbeddedRelay } from "./local-team.js";
+import { modelPick } from "./model-choice.js";
 import { RemoteCreates } from "./create.js";
 import { sendAlong, UploadInbox } from "./uploads.js";
 import { RemoteUsageCopies, RemoteUsageSender } from "./usage.js";
@@ -59,7 +60,7 @@ export interface RemoteOptions extends TeamLinkOptions {
  * The features remote and its parts (the context's host: grants, copies, views, uploads…) use: what A answers about a
  * granted task reads the Review, packs, files and templates there, and starts or sends into its sessions.
  */
-export type RemoteUses = "attachments" | "channels" | "chatFiles" | "gitReview" | "mcp" | "openIn" | "promptTemplates" | "sessions" | "tasks" | "viewPacks";
+export type RemoteUses = "attachments" | "channels" | "chatFiles" | "config" | "gitReview" | "mcp" | "openIn" | "promptTemplates" | "sessions" | "tasks" | "viewPacks";
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const same = (a: DeviceRef, b: DeviceRef) => a.account === b.account && a.device === b.device;
@@ -350,7 +351,10 @@ export class RemoteFeature extends Feature<RemoteUses> {
     if (f.kind === REMOTE_KINDS.createTemplates) return said(() => ({ templates: this.creates.templates(f.from, body.workspaceId) }));
     if (f.kind === REMOTE_KINDS.createMcp) return said(() => this.creates.mcp(f.from, body));
     if (f.kind === REMOTE_KINDS.upload) return said(() => this.inbox.receive(f.from, body));
-    if (f.kind === REMOTE_KINDS.create) return this.creates.create(f.from, body).then((made): Answer => ({ kind: REMOTE_KINDS.ok, body: made }), failed);
+    if (f.kind === REMOTE_KINDS.modelChoices && body.taskId === undefined) {
+      return this.creates.choices(f.from, body.profileId).then((models): Answer => ({ kind: REMOTE_KINDS.ok, body: models }), failed);
+    }
+    if (f.kind === REMOTE_KINDS.create || f.kind === REMOTE_KINDS.createPicked) return this.creates.create(f.from, body).then((made): Answer => ({ kind: REMOTE_KINDS.ok, body: made }), failed);
     // Step 4: a request for a task, or taking one back.
     if (f.kind === REMOTE_KINDS.request) return said(() => ({ request: this.taskRequests.receive(f.from, body) }));
     if (f.kind === REMOTE_KINDS.withdraw) return said(() => (this.taskRequests.withdraw(f.from, body.requestId), { ok: true }));
@@ -742,6 +746,11 @@ export class RemoteFeature extends Feature<RemoteUses> {
     return this.copies.ask<RemoteCatalog>(peer, REMOTE_KINDS.catalog, {}, 30_000, `${p.name} 不在线`);
   }
 
+  async catalogChoices(peer: DeviceRef, profileId: Id): Promise<RemoteModelChoices> {
+    const p = this.creatable(peer);
+    return this.copies.ask<RemoteModelChoices>(peer, REMOTE_KINDS.modelChoices, { profileId }, 30_000, `${p.name} 不在线`);
+  }
+
   /** The device's templates for a task created there in that project (null: the common folder); 问题 #1. */
   async catalogTemplates(peer: DeviceRef, workspaceId: Id | null): Promise<PromptTemplate[]> {
     const p = this.creatable(peer);
@@ -761,12 +770,13 @@ export class RemoteFeature extends Feature<RemoteUses> {
    */
   async create(peer: DeviceRef, body: Record<string, unknown>): Promise<RemoteCreateResult> {
     const p = this.creatable(peer);
+    const pick = modelPick(body);
     // Pictures and files go first (2026-10-29 evening); A writes the 引用文件 block again with its own paths.
     const images = Array.isArray(body.attachments) && body.attachments.length ? this.host.sessions.images(body.attachments as Id[]) : [];
     const along = await sendAlong((pr, kind, b, ms, off) => this.copies.ask(pr, kind, b, ms, off), peer, p.name, typeof body.text === "string" ? body.text : "", images);
-    const ask = { title: typeof body.title === "string" ? body.title : "", text: along.text, topicId: body.topicId ?? null, workspaceId: body.workspaceId ?? null, profileId: body.profileId, ...(along.uploads.length ? { uploads: along.uploads } : {}), ...(mcpChoices(body.mcp) ? { mcp: mcpChoices(body.mcp) } : {}) };
+    const ask = { title: typeof body.title === "string" ? body.title : "", text: along.text, topicId: body.topicId ?? null, workspaceId: body.workspaceId ?? null, profileId: body.profileId, ...pick, ...(along.uploads.length ? { uploads: along.uploads } : {}), ...(mcpChoices(body.mcp) ? { mcp: mcpChoices(body.mcp) } : {}) };
     // Starting the session takes longest (as rt.start).
-    const made = await this.copies.ask<RemoteCreateAnswer>(peer, REMOTE_KINDS.create, ask, 90_000, `${p.name} 不在线，任务没建`);
+    const made = await this.copies.ask<RemoteCreateAnswer>(peer, pick.model ? REMOTE_KINDS.createPicked : REMOTE_KINDS.create, ask, 90_000, `${p.name} 不在线，任务没建`);
     // 安全 (2026-10-29): it waits for a yes there — kept with this computer's requests (撤回 there too).
     if (made.waiting || !made.taskId) {
       if (made.waiting) this.asks.apply(peer, made.waiting);

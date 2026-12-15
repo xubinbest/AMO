@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import type { ModelProfile, RemoteState, Session, SessionItem, Task, Topic, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
+import { packedApp } from "../support/packed.js";
 import { launchStudio, screenshot, studioRoot, type Studio } from "../support/studio.js";
 
 // 远程创建 (plans/done/remote-page-and-new-task.md 4.1, 2026-10-29): two Studios on this machine (each its own AMO_HOME and
@@ -15,15 +16,22 @@ import { launchStudio, screenshot, studioRoot, type Studio } from "../support/st
 // session runs on A, and B's page opens the copy.
 
 const relay = (await import(pathToFileURL(join(studioRoot, "packages", "relay", "dist", "index.js")).href)) as typeof import("../../packages/relay/src/index.js");
-const account = (await import(pathToFileURL(join(studioRoot, "packages", "account", "dist", "index.js")).href)) as typeof import("../../packages/account/src/index.js");
+// The signed Mac app reads Keychain entries through its own helper. Seed them with the same identity.
+const accountDir = packedApp && process.platform === "darwin"
+  ? join(packedApp, "AMO Studio.app", "Contents", "Resources", "app", "node_modules", "@amo-studio", "account")
+  : join(studioRoot, "packages", "account");
+const account = (await import(pathToFileURL(join(accountDir, "dist", "index.js")).href)) as typeof import("../../packages/account/src/index.js");
 
 let root = "";
 let store: InstanceType<typeof relay.RelayStore> | undefined;
 let server: Awaited<ReturnType<typeof relay.startRelayServer>> | undefined;
 const studios: Studio[] = [];
+const homes: string[] = [];
 
 test.afterEach(async () => {
   for (const s of studios.splice(0)) await s.close().catch(() => undefined);
+  // Test accounts on macOS keep their credentials outside the temporary home, in Keychain.
+  for (const dir of homes.splice(0)) await account.logout({ env: { AMO_HOME: dir } });
   await server?.close();
   store?.close();
   server = undefined;
@@ -58,6 +66,7 @@ async function twoPaired(): Promise<{ a: Studio; b: Studio }> {
   const home = async (name: string, key: string, device: string) => {
     const dir = join(root, `home-${name}`);
     await account.saveAccount({ server: server!.url, name, key }, { env: { AMO_HOME: dir } });
+    homes.push(dir);
     account.setDeviceName(device, { env: { AMO_HOME: dir } });
     return dir;
   };
@@ -192,6 +201,20 @@ test("A ticks a project and a model; B creates a task on A from its new-task pag
   expect(made).toMatchObject({ workspaceId: allowed.id, topicId: topic.id, column: "doing" });
   expect(aState.sessions.filter((s) => s.taskId === made.id).map((s) => s.profileId)).toEqual(["codex-mock"]);
   expect((await a.api<RemoteState>("GET", "/api/remote")).grants).toMatchObject([{ taskId: made.id, account: "笔记本的我" }]);
+  // Existing remote tasks use the same owner-side picker when starting another session.
+  await b.page.getByTestId("new-session-toggle").click();
+  const dialog = b.page.getByTestId("new-session-dialog");
+  await dialog.getByTestId("remote-model-id").selectOption("mock-model", { timeout: 30_000 });
+  await dialog.getByTestId("remote-model-effort").selectOption("low");
+  await dialog.getByTestId("remote-start").click();
+  await expect(dialog).toHaveCount(0);
+  const started = await until(
+    () => a.api<{ sessions: Session[] }>("GET", "/api/state"),
+    (s) => s.sessions.filter((item) => item.taskId === made.id).length === 2,
+    "new session on A",
+  );
+  expect(started.sessions.some((s) => s.taskId === made.id && s.options?.model === "mock-model" && s.options.effort === "low")).toBe(true);
+
   // B's board: the remote card (the task page returns to the board: 远程 is a dialog).
   await b.page.getByTestId("back").click();
   const card = b.page.getByTestId("task-card").filter({ hasText: "在台式机上整理掉落表" });
@@ -212,6 +235,9 @@ test("安全: B is another account, so its task waits on A — B is told before 
   await expect(b.page.getByTestId("remote-draft-how")).toContainText("要 A 台式机 那边同意后才建任务、开跑");
   await expect(b.page.getByTestId("remote-draft-start")).toContainText("发给那边确认");
   await b.page.getByTestId("remote-draft").getByRole("group", { name: "项目" }).getByRole("button", { name: /可以远程的项目/ }).click();
+  // The mock CLI on A supplies its exact model and supported efforts. The request must retain both.
+  await b.page.getByTestId("remote-model-id").selectOption("mock-model", { timeout: 30_000 });
+  await b.page.getByTestId("remote-model-effort").selectOption("low");
   // A file goes along (2026-10-29 evening): picked here, sent before the task.
   const notes = join(b.workspace("B 的文件"), "掉落说明.txt");
   writeFileSync(notes, "Boss 掉率 5%");
@@ -237,6 +263,8 @@ test("安全: B is another account, so its task waits on A — B is told before 
   const accept = a.page.getByTestId("remote-accept-dialog");
   await expect(accept.getByTestId("remote-accept-workspace")).toHaveValue(allowed.id);
   await expect(accept.getByTestId("remote-accept-model")).toHaveValue("codex-mock");
+  await expect(card.getByTestId("remote-task-request-preset")).toContainText("mock-model");
+  await expect(accept.getByTestId("remote-accept-model-id")).toHaveValue("requested");
   await screenshot(a.app, "studio", "remote-create-confirm", a.page);
   await accept.getByTestId("remote-accept-confirm").click();
   await expect(aRemote.getByTestId("remote-task-request")).toHaveCount(0);
@@ -255,6 +283,8 @@ test("安全: B is another account, so its task waits on A — B is told before 
     Boolean,
     "the first message on A",
   );
+  const running = (await a.api<{ sessions: Session[] }>("GET", "/api/state")).sessions.find((s) => s.taskId === madeTask.id);
+  expect(running?.options).toMatchObject({ model: "mock-model", effort: "low" });
   const ref = /- (.+掉落说明\.txt)/.exec((first as { text: string }).text)?.[1];
   expect(ref && readFileSync(ref, "utf8")).toBe("Boss 掉率 5%");
   await expect(bRemote.getByTestId("remote-ask")).toContainText("A 台式机 同意了「等台式机点头再跑」", { timeout: 30_000 });
