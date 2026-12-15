@@ -107,6 +107,8 @@ export interface RemoteState {
   asks: RemoteTaskRequest[];
   /** 远端允许的项目 (plans/done/remote-page-and-new-task.md 4.1, 2026-10-29): where paired devices may create tasks here. */
   allowedProjects: RemoteAllowedProjects;
+  /** Local owner only. Never send these paths over the device channel. */
+  projectSetup?: RemoteProjectSetup;
   /** 安全 (2026-10-29): whether a task a paired device creates here starts at once or waits for a yes here. */
   security: RemoteSecurity;
   /**
@@ -363,6 +365,7 @@ export const REMOTE_KINDS = {
   drop: "rt.drop",
   /** B → A (新任务页的远程模式, 2026-10-29): where B may create a task on A and on which models. {} → RemoteCatalog */
   catalog: "rt.catalog",
+  project: "rt.project",
   /**
    * B → A: create a task there now (no one on A says yes: 远端允许的项目 and 远端允许的模型 limit it), granted to B,
    * its session started with `text`. RemoteCreateAsk → RemoteCreateAnswer
@@ -553,6 +556,7 @@ export interface RemoteCommandBodies {
   "rt.withdraw": { requestId: string };
   "rt.drop": { taskId: Id };
   "rt.catalog": Record<string, never>;
+  "rt.project": RemoteProjectAsk;
   "rt.create": RemoteCreateAsk;
   "rt.create-picked": RemoteCreateAsk;
   "rt.model-choices": { profileId: Id; taskId?: Id };
@@ -816,6 +820,47 @@ export interface RemoteAcceptInput {
 // first sentence — the same path an allowed request (step 4) takes.
 
 /** On A: 远端允许的项目. Neither a project nor `common`: paired devices cannot create tasks here. */
+/** One owner-selected root. Only the local settings route accepts paths. */
+export interface RemoteProjectConfig {
+  root: string;
+  peers: Array<{ account: string; device: string; auto: boolean }>;
+  folders: string[];
+}
+
+export interface RemoteProjectAsk {
+  revision: string;
+  mode: "new" | "existing";
+  name: string;
+}
+
+export interface RemoteProjectResult {
+  id: Id;
+  name: string;
+  state: "pending" | "approved" | "refused" | "revoked";
+  workspaceId?: Id;
+}
+
+export interface RemoteProjectRecord extends RemoteProjectResult {
+  mode: RemoteProjectAsk["mode"];
+  account: string;
+  device: string;
+  createdAt: Timestamp;
+}
+
+export interface RemoteProjectSetup {
+  config: RemoteProjectConfig;
+  records: RemoteProjectRecord[];
+}
+
+/** Per-device offer. Only the root's last component and explicitly offered folder names leave the owner. */
+export interface RemoteProjectOffer {
+  label: string;
+  revision: string;
+  auto: boolean;
+  folders: string[];
+  latest?: RemoteProjectResult;
+}
+
 export interface RemoteAllowedProjects {
   /** A's projects (workspace ids) paired devices may create tasks in. */
   workspaceIds: Id[];
@@ -838,6 +883,7 @@ export interface RemoteModelPick {
 
 /** A → B: what B may pick creating a task on A (rt.catalog). Ids are A's own. */
 export interface RemoteCatalog {
+  projectRoot?: RemoteProjectOffer;
   /** Absent on older owners, which use the channel defaults. */
   modelChoices?: true;
   /** A's device name. */
@@ -1004,6 +1050,9 @@ export interface RemoteRoutes {
   "POST /api/remote/task-requests/:id/refuse": { req: { reason?: string }; res: RemoteState };
   /** 远程创建 (2026-10-29), on A: 远端允许的项目 — where paired devices may create tasks on this computer. */
   "PUT /api/remote/allowed-projects": { req: RemoteAllowedProjects; res: RemoteState };
+  "PUT /api/remote/project-root": { req: RemoteProjectConfig; res: RemoteState };
+  "POST /api/remote/project-requests/:id": { req: { action: "approve" | "refuse" | "revoke" }; res: RemoteState };
+  "POST /api/remote/project": { req: RemoteProjectAsk & { account: string; device: string }; res: RemoteProjectResult };
   /** 安全 (2026-10-29): which paired devices' tasks start without a yes here. */
   "PUT /api/remote/security": { req: RemoteSecurity; res: RemoteState };
   /** 远程额度 (2026-11-06), on A: whether a paired device of another account sees this computer's quota (off: it is cleared there at once). */

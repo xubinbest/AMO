@@ -38,6 +38,8 @@ describe("remoteWaiting (the dot on the top bar's 远程)", () => {
   const req = (state: "pending" | "accepted" | "refused") => ({ id: `rq_${state}`, title: "t", text: "x", account: "a", device: "d", name: "A", state, createdAt: "" });
   it("counts pairing requests, requests for tasks to answer here, and refusals not put away", () => {
     expect(remoteWaiting(null)).toBe(0);
+    const project = { account: "同事", device: "pc", name: "Demo", id: "pr", mode: "new", createdAt: "", state: "pending" } as const;
+    expect(remoteWaiting({ ...state([]), projectSetup: { config: { root: "/demo", peers: [], folders: [] }, records: [project, { ...project, id: "old", state: "approved" }] } })).toBe(1);
     expect(remoteWaiting(state([]))).toBe(0);
     expect(remoteWaiting({ ...state([]), taskRequests: [req("pending")], asks: [req("pending"), req("accepted"), req("refused")] })).toBe(2);
   });

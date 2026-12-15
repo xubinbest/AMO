@@ -79,6 +79,7 @@
 .remote-fold-btn:hover { color: var(--text); }
 .remote-fold-mark { width: 12px; color: var(--text-faint); font-size: 11px; }
 .remote-subsection { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-m); background: var(--panel); }
+.project-root-path { flex: 1; min-width: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .remote-subheading { font-size: 13px; font-weight: 600; }
 .remote-device-name { font-size: var(--fs-sm); font-weight: 600; }
 .remote-allowed-list { display: flex; flex-wrap: wrap; gap: 4px 14px; }

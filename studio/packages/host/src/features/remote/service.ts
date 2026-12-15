@@ -1,5 +1,5 @@
 import { extname, isAbsolute } from "node:path";
-import { PREVIEW_IMAGE_TYPES, REMOTE_KINDS, REMOTE_TASK_FOLDER, type ForkRequest, type ForkTurn, type HostEvent, type Id, type ModelProfile, type NewSessionInput, type PromptTemplate, type RemoteConnection, type RemoteIncomingRequest, type RemoteOutgoingRequest, type RemotePeer, type RemoteAcceptInput, type RemoteCatalog, type RemoteModelChoices, type RemoteCreateAnswer, type RemoteCreateResult, type RemoteFetchedFile, type RemoteListAnswer, type RemoteMcpList, type RemoteOnlineDevices, type RemotePingResult, type RemotePush, type RemoteState, type Session, type Task, type MessageSender } from "@amo-studio/protocol";
+import { PREVIEW_IMAGE_TYPES, REMOTE_KINDS, REMOTE_TASK_FOLDER, type ForkRequest, type ForkTurn, type HostEvent, type Id, type ModelProfile, type NewSessionInput, type PromptTemplate, type RemoteConnection, type RemoteIncomingRequest, type RemoteOutgoingRequest, type RemotePeer, type RemoteAcceptInput, type RemoteCatalog, type RemoteProjectResult, type RemoteModelChoices, type RemoteCreateAnswer, type RemoteCreateResult, type RemoteFetchedFile, type RemoteListAnswer, type RemoteMcpList, type RemoteOnlineDevices, type RemotePingResult, type RemotePush, type RemoteState, type Session, type Task, type MessageSender } from "@amo-studio/protocol";
 import { serverLabel, type Account, type Device } from "@amo-studio/account";
 import type { DeviceEvent, DeviceRef, OnlineDevice, PairRequest, PeerView } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
@@ -14,6 +14,7 @@ import { TaskAsks, TaskRequests } from "./requests.js";
 import { LocalTeam, type EmbeddedRelay } from "./local-team.js";
 import { modelPick } from "./model-choice.js";
 import { RemoteCreates } from "./create.js";
+import { RemoteProjectRoot } from "./project-root.js";
 import { sendAlong, UploadInbox } from "./uploads.js";
 import { RemoteUsageCopies, RemoteUsageSender } from "./usage.js";
 
@@ -60,7 +61,7 @@ export interface RemoteOptions extends TeamLinkOptions {
  * The features remote and its parts (the context's host: grants, copies, views, uploads…) use: what A answers about a
  * granted task reads the Review, packs, files and templates there, and starts or sends into its sessions.
  */
-export type RemoteUses = "attachments" | "channels" | "chatFiles" | "config" | "gitReview" | "mcp" | "openIn" | "promptTemplates" | "sessions" | "tasks" | "viewPacks";
+export type RemoteUses = "attachments" | "channels" | "chatFiles" | "config" | "gitReview" | "mcp" | "openIn" | "projects" | "promptTemplates" | "sessions" | "tasks" | "viewPacks";
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const same = (a: DeviceRef, b: DeviceRef) => a.account === b.account && a.device === b.device;
@@ -113,11 +114,12 @@ export class RemoteFeature extends Feature<RemoteUses> {
   readonly grants = new RemoteGrants(this.context);
   /** Step 2 as B: the copies of tasks granted to this computer. */
   readonly copies = new RemoteCopies(this.context);
+  readonly projectRoot = new RemoteProjectRoot(this.context);
   /** Step 4 as A: tasks paired devices ask this computer to run. */
   readonly taskRequests = new TaskRequests(this.context, this.grants);
   /** Step 4 as B: tasks this computer asked paired devices to run. */
   /** 远程创建 as A (2026-10-29): what paired devices may pick creating a task here, and creating it. */
-  readonly creates = new RemoteCreates(this.context, this.grants, this.taskRequests);
+  readonly creates = new RemoteCreates(this.context, this.grants, this.taskRequests, this.projectRoot);
   /** 远程额度 (2026-11-06): as A, this computer's cached quota to its own account's devices; as B, what they pushed. */
   private readonly usageOut = new RemoteUsageSender(this.context, this.grants);
   readonly usage = new RemoteUsageCopies();
@@ -347,6 +349,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
       }
     };
     // 远程创建 (2026-10-29): what the device may pick, and the task made here now.
+    if (f.kind === REMOTE_KINDS.project) return said(() => this.projectRoot.receive(f.from, body));
     if (f.kind === REMOTE_KINDS.catalog) return said(() => this.creates.serveCatalog(f.from));
     if (f.kind === REMOTE_KINDS.createTemplates) return said(() => ({ templates: this.creates.templates(f.from, body.workspaceId) }));
     if (f.kind === REMOTE_KINDS.createMcp) return said(() => this.creates.mcp(f.from, body));
@@ -460,6 +463,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
       if (p.role === "owner") {
         this.grants.dropPeer(p);
         this.taskRequests.dropPeer(p);
+        this.projectRoot.dropPeer(p);
         // Paired again later, it starts unticked.
         if (this.usageOut.shared().some((d) => same(d, p))) this.usageOut.setShared(p, false);
       } else {
@@ -554,6 +558,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
       taskRequests: this.taskRequests.pending(),
       asks: this.asks.list(),
       allowedProjects: this.creates.allowedProjects(),
+      projectSetup: this.projectRoot.state(),
       security: this.creates.security(),
       syncing: this.copies.syncState(),
       usage: this.usage.list(),
@@ -746,6 +751,12 @@ export class RemoteFeature extends Feature<RemoteUses> {
     return this.copies.ask<RemoteCatalog>(peer, REMOTE_KINDS.catalog, {}, 30_000, `${p.name} 不在线`);
   }
 
+  async requestProject(peer: DeviceRef, input: Record<string, unknown>): Promise<RemoteProjectResult> {
+    const p = this.creatable(peer);
+    const { revision, mode, name } = input;
+    return this.copies.ask<RemoteProjectResult>(peer, REMOTE_KINDS.project, { revision, mode, name }, 30_000, `${p.name} 不在线`);
+  }
+
   async catalogChoices(peer: DeviceRef, profileId: Id): Promise<RemoteModelChoices> {
     const p = this.creatable(peer);
     return this.copies.ask<RemoteModelChoices>(peer, REMOTE_KINDS.modelChoices, { profileId }, 30_000, `${p.name} 不在线`);
@@ -810,7 +821,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
   /** As A: allows a request — the task made, granted, its session started. */
   async acceptRequest(id: string, input: unknown): Promise<RemoteState> {
     this.requireStarted();
-    await this.taskRequests.accept(id, (input ?? {}) as RemoteAcceptInput);
+    await this.taskRequests.accept(id, (input ?? {}) as RemoteAcceptInput, (from, project) => this.creates.pickedProject(from, project));
     return this.state();
   }
 

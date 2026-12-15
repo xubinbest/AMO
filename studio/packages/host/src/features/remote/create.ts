@@ -4,6 +4,7 @@ import type { DeviceRef } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
 import { mcpForPeer, type RemoteContext, type RemoteGrants } from "./grants.js";
 import { checkedModel, modelChoices, modelPick } from "./model-choice.js";
+import type { RemoteProjectRoot } from "./project-root.js";
 import type { TaskRequests } from "./requests.js";
 import { claimedText, heldOf, type Claimed } from "./uploads.js";
 import { PERSON } from "../../runtime/runtime.js";
@@ -93,6 +94,7 @@ export class RemoteCreates {
     private readonly ctx: RemoteContext,
     private readonly grants: RemoteGrants,
     private readonly requests: TaskRequests,
+    private readonly projectRoot: RemoteProjectRoot,
   ) {}
 
   private get store() {
@@ -149,8 +151,9 @@ export class RemoteCreates {
   }
 
   /** The allowed projects that are still there (an archived one is skipped until it comes back). */
-  private liveProjects(): Id[] {
-    return this.allowedProjects().workspaceIds.filter((id) => {
+  private liveProjects(from: DeviceRef): Id[] {
+    const ids = new Set([...this.allowedProjects().workspaceIds, ...this.projectRoot.granted(from)]);
+    return [...ids].filter((id) => {
       const ws = this.store.getWorkspace(id);
       return !!ws && !ws.archivedAt && !isCommon(ws);
     });
@@ -251,7 +254,7 @@ export class RemoteCreates {
       touch(t.topicId, t.updatedAt);
     }
     const byLast = <T extends { lastUsed: string | null }>(list: T[]) => list.sort((a, b) => (b.lastUsed ?? "").localeCompare(a.lastUsed ?? ""));
-    const allowed = new Set(this.liveProjects());
+    const allowed = new Set(this.liveProjects(from));
     const projects = byLast(
       [...allowed].map((id) => ({ id, name: this.store.getWorkspace(id)!.name, lastUsed: last.get(id) ?? null })),
     );
@@ -261,7 +264,8 @@ export class RemoteCreates {
         .filter((t) => !t.archivedAt)
         .map((t) => ({ id: t.id, title: t.title, workspaceIds: topicWorkspaceIds(t, tasks, workspaces).filter((id) => allowed.has(id)), lastUsed: last.get(t.id) ?? null })),
     );
-    return { name: this.ctx.deviceName(), topics, projects, allowCommon: this.allowedProjects().common, models: this.models().map((id) => ({ id, label: this.grants.labelOf(id) })), confirm: this.confirms(from), mcp: true, modelChoices: true };
+    const projectRoot = this.projectRoot.offer(from);
+    return { ...(projectRoot ? { projectRoot } : {}), name: this.ctx.deviceName(), topics, projects, allowCommon: this.allowedProjects().common, models: this.models().map((id) => ({ id, label: this.grants.labelOf(id) })), confirm: this.confirms(from), mcp: true, modelChoices: true };
   }
 
   /**
@@ -271,24 +275,19 @@ export class RemoteCreates {
    */
   templates(from: DeviceRef, workspaceId: unknown): PromptTemplate[] {
     this.requireOwner(from);
-    const name = this.ctx.deviceName();
+    const id = this.pickedProject(from, workspaceId);
     const list = this.ctx.host.promptTemplates;
-    if (workspaceId === null || workspaceId === undefined || workspaceId === "") {
-      if (!this.allowedProjects().common) throw new HostError("bad_request", `${name} 不允许远程任务不选项目（公共文件夹）：选一个项目`);
-      return list.list().filter((t) => t.workspaceId === null);
-    }
-    if (typeof workspaceId !== "string" || !this.liveProjects().includes(workspaceId)) throw new HostError("bad_request", `这个项目不在 ${name} 远端允许的项目里（可能刚被取消勾选）`);
-    return list.list(workspaceId);
+    return id === null ? list.list().filter((t) => t.workspaceId === null) : list.list(id);
   }
 
   /** The allowed project a device picked (null: the common folder, when allowed), else refused saying why. */
-  private pickedProject(workspaceId: unknown): Id | null {
+  pickedProject(from: DeviceRef, workspaceId: unknown): Id | null {
     const name = this.ctx.deviceName();
     if (workspaceId === null || workspaceId === undefined || workspaceId === "") {
       if (!this.allowedProjects().common) throw new HostError("bad_request", `${name} 不允许远程任务不选项目（公共文件夹）：选一个项目`);
       return null;
     }
-    if (typeof workspaceId !== "string" || !this.liveProjects().includes(workspaceId)) throw new HostError("bad_request", `这个项目不在 ${name} 远端允许的项目里（可能刚被取消勾选）`);
+    if (typeof workspaceId !== "string" || !this.liveProjects(from).includes(workspaceId)) throw new HostError("bad_request", `这个项目不在 ${name} 远端允许的项目里（可能刚被取消勾选）`);
     return workspaceId;
   }
 
@@ -298,7 +297,7 @@ export class RemoteCreates {
    */
   mcp(from: DeviceRef, body: Record<string, unknown>): RemoteMcpList {
     this.requireOwner(from);
-    const workspaceId = this.pickedProject(body.workspaceId);
+    const workspaceId = this.pickedProject(from, body.workspaceId);
     const profileId = typeof body.profileId === "string" ? body.profileId : "";
     if (!this.models().includes(profileId)) throw new HostError("bad_request", `这个模型不在 ${this.ctx.deviceName()} 远端允许的模型里（或现在用不了）`);
     const list = this.ctx.host.mcp.offered(workspaceId ?? this.ctx.host.commonWorkspace().id, null, this.grants.runtimeOf(profileId));
@@ -309,7 +308,7 @@ export class RemoteCreates {
   async choices(from: DeviceRef, profileId: unknown) {
     const check = () => {
       this.requireOwner(from);
-      if (!remoteCreateOpen({ workspaceIds: this.liveProjects(), common: this.allowedProjects().common })) throw new HostError("bad_request", "执行设备未允许远程创建任务");
+      if (!remoteCreateOpen({ workspaceIds: this.liveProjects(from), common: this.allowedProjects().common })) throw new HostError("bad_request", "执行设备未允许远程创建任务");
       if (typeof profileId !== "string" || !this.models().includes(profileId)) throw new HostError("bad_request", "该渠道不在远端允许的模型里");
       return profileId;
     };
@@ -322,10 +321,10 @@ export class RemoteCreates {
   async create(from: DeviceRef, body: Record<string, unknown>): Promise<RemoteCreateAnswer> {
     this.requireOwner(from);
     const name = this.ctx.deviceName();
-    if (!remoteCreateOpen({ workspaceIds: this.liveProjects(), common: this.allowedProjects().common })) throw new HostError("bad_request", `${name} 还没勾远端允许的项目：在那台电脑的 远程 → 远程设置 里勾`);
+    if (!remoteCreateOpen({ workspaceIds: this.liveProjects(from), common: this.allowedProjects().common })) throw new HostError("bad_request", `${name} 还没勾远端允许的项目：在那台电脑的 远程 → 远程设置 里勾`);
     const text = textOf(body.text, "第一句话", TEXT_MAX, true);
     const title = textOf(body.title, "任务名", TITLE_MAX, false) || titleFromText(text);
-    const workspaceId = this.pickedProject(body.workspaceId);
+    const workspaceId = this.pickedProject(from, body.workspaceId);
     let topicId: Id | null = null;
     if (body.topicId !== null && body.topicId !== undefined && body.topicId !== "") {
       const topic = typeof body.topicId === "string" ? this.store.getTopic(body.topicId) : undefined;
@@ -339,7 +338,7 @@ export class RemoteCreates {
     if (pick.model) {
       // A CLI lookup may outlive a grant or project change. Recheck before consuming attachments.
       this.requireOwner(from);
-      this.pickedProject(workspaceId);
+      this.pickedProject(from, workspaceId);
       if (!this.models().includes(profileId)) throw new HostError("bad_request", "该渠道已不允许远程使用");
       if (topicId) {
         const topic = this.store.getTopic(topicId);

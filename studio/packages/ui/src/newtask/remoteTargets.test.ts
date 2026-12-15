@@ -58,6 +58,12 @@ describe("remote targets", () => {
 });
 
 describe("rows from a catalog", () => {
+  it("directs a device without any existing project to the owner's root before a task can start", () => {
+    const projectRoot = { label: "Team", revision: "v", auto: false, folders: [] };
+    expect(catalogProblem(catalog({ projects: [], projectRoot }))).toContain("添加项目");
+    expect(catalogProblem(catalog({ projects: [], projectRoot: { ...projectRoot, latest: { id: "r", state: "pending", name: "Demo" } } }))).toContain("确认");
+  });
+
   it("says what the other computer has not ticked", () => {
     expect(catalogProblem(catalog())).toBeNull();
     expect(catalogProblem(catalog({ projects: [] }))).toBe("A 台式机 还没勾远端允许的项目：在那台电脑的 远程 → 远程设置 里勾");

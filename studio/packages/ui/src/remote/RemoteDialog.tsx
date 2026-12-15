@@ -5,6 +5,7 @@ import { ConfirmDialog } from "../lib/ConfirmDialog.js";
 import { relativeTime } from "../lib/status.js";
 import { copyStatus, useRemote } from "./remote.js";
 import { AskRows, IncomingTaskRequests } from "./RemoteRequests.js";
+import { IncomingProjects, ProjectSettings } from "./RemoteProjects.js";
 import { TeamPanel } from "./TeamPanel.js";
 import { PairDialog } from "./PairDialog.js";
 import { Modal } from "../lib/Modal.js";
@@ -209,7 +210,7 @@ export function RemoteDialog({
   const showTeam = teamOpen ?? (!!remote.localTeam && !remote.localTeam.running && remote.account.server === remote.localTeam.local);
   const devices = devicesOf(remote.peers);
   const copies = tasks.filter((t) => t.remote && !t.archivedAt);
-  const waiting = remote.incoming.length + remote.taskRequests.length;
+  const waiting = remote.incoming.length + remote.taskRequests.length + (remote.projectSetup?.records.filter((r) => r.state === "pending").length ?? 0);
   const outgoing = remote.outgoing;
   const retryIn = connection.retryAt ? Math.max(0, Math.ceil((Date.parse(connection.retryAt) - Date.now()) / 1000)) : null;
   // 关键字筛选 (2026-11-01, 问题 #5): narrows the granted tasks and those on other devices (and the requests sent) by
@@ -298,6 +299,7 @@ export function RemoteDialog({
                     ))}
                   </div>
                 )}
+                {remote.projectSetup && <IncomingProjects link={link} setup={remote.projectSetup} peers={remote.peers} busy={busy} run={run} />}
                 <IncomingTaskRequests link={link} remote={remote} workspaces={workspaces} topics={topics} profiles={profiles} busy={busy} run={run} />
               </div>
             )}
@@ -475,10 +477,12 @@ export function RemoteDialog({
               </span>
             )}
             <DeviceName link={link} remote={remote} busy={busy} run={run} />
+            {remote.projectSetup && <ProjectSettings key={JSON.stringify(remote.projectSetup.config)} link={link} setup={remote.projectSetup} peers={remote.peers} busy={busy} run={run} />}
             <Security key={JSON.stringify(remote.security)} security={remote.security ?? DEFAULT_REMOTE_SECURITY} account={remote.account.name} busy={busy} onSave={(next) => void run(() => call(link, "PUT /api/remote/security", {}, next), "已保存安全设置")} />
             <AllowedModels key={JSON.stringify(remote.allowed)} allowed={remote.allowed} profiles={profiles} busy={busy} onSave={(next) => void run(() => call(link, "PUT /api/remote/allowed", {}, next), "已保存远端允许的模型")} />
             <AllowedProjects
               key={JSON.stringify(remote.allowedProjects)}
+              individual={!!remote.projectSetup?.config.peers.length}
               allowed={remote.allowedProjects ?? NO_REMOTE_PROJECTS}
               workspaces={workspaces}
               busy={busy}
@@ -731,7 +735,7 @@ function AllowedModels({ allowed, profiles, busy, onSave }: { allowed: RemoteAll
  * the projects a paired device may create tasks in from its new-task page (「在别的设备上」), and whether it may leave
  * the project out (the common folder). Nothing ticked: it cannot create tasks here at all.
  */
-function AllowedProjects({ allowed, workspaces, busy, onSave }: { allowed: RemoteAllowedProjects; workspaces: readonly Workspace[]; busy: boolean; onSave(next: RemoteAllowedProjects): void }) {
+function AllowedProjects({ allowed, individual, workspaces, busy, onSave }: { individual: boolean; allowed: RemoteAllowedProjects; workspaces: readonly Workspace[]; busy: boolean; onSave(next: RemoteAllowedProjects): void }) {
   const [picked, setPicked] = useState<string[]>(allowed.workspaceIds);
   const [common, setCommon] = useState(allowed.common);
   const projects = projectWorkspaces(workspaces);
@@ -743,6 +747,7 @@ function AllowedProjects({ allowed, workspaces, busy, onSave }: { allowed: Remot
   return (
     <div className="remote-subsection" aria-label="远端允许的项目" data-testid="remote-allowed-projects">
       <span className="remote-subheading">远端允许的项目</span>
+      {individual && <span className="settings-hint remote-warning">这里勾选的项目对所有已获准配对的设备开放。只给创建者使用的项目无需勾选。</span>}
       <span className="settings-hint">配对的设备在它的新任务页选「在别的设备上」时，能把任务建在这台电脑的哪些项目里（直接开跑还是先等你确认，见上面的「安全」；模型照上面的「远端允许的模型」）。</span>
       <div className="remote-allowed-list">
         <label className="remote-allowed-item" data-testid="remote-allowed-common">
@@ -760,7 +765,7 @@ function AllowedProjects({ allowed, workspaces, busy, onSave }: { allowed: Remot
       {projects.length === 0 && <span className="settings-hint">这台电脑还没有添加项目，只能勾公共文件夹。</span>}
       <div className="settings-row">
         <span className={open ? "settings-hint" : "settings-hint remote-allowed-closed"} data-testid="remote-allowed-projects-state">
-          {open ? `别的设备可以在${common ? (picked.length ? `公共文件夹和 ${picked.length} 个项目` : "公共文件夹") : ` ${picked.length} 个项目`}里建任务。` : "! 一个都不勾：别的设备不能在这台电脑上建任务。"}
+          {open ? `别的设备可以在${common ? (picked.length ? `公共文件夹和 ${picked.length} 个项目` : "公共文件夹") : ` ${picked.length} 个项目`}里建任务。` : individual ? "未开放共用项目。各设备仍可使用单独授权的项目。" : "! 一个都不勾：别的设备不能在这台电脑上建任务。"}
         </span>
         <span className="spacer" />
         <button type="button" className="btn-primary small" disabled={busy || !changed} onClick={() => onSave({ workspaceIds: picked, common })} data-testid="remote-allowed-projects-save">

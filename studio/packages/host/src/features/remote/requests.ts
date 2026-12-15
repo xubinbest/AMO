@@ -136,7 +136,7 @@ export class TaskRequests {
    * session started on the model picked — one of 远端允许的模型, with their permissions — with the request as its first
    * message. The device's board shows it once granted, and the session as it starts.
    */
-  async accept(id: Id, input: RemoteAcceptInput): Promise<RemoteTaskRequest> {
+  async accept(id: Id, input: RemoteAcceptInput, checkProject: (from: DeviceRef, id: Id) => void): Promise<RemoteTaskRequest> {
     const r = this.take(id);
     const peer = this.ctx.peer(r, "owner");
     if (!peer) throw new HostError("bad_request", `已经不和 ${r.name} 配对了，不能授权给它`);
@@ -154,6 +154,8 @@ export class TaskRequests {
       this.take(id); // A second click or a withdrawal may have resolved it during the CLI lookup.
       if (!this.ctx.peer(r, "owner") || !this.grants.allowed().profiles.includes(input.profileId)) throw new HostError("bad_request", "远程授权已改变，请重新确认");
     }
+    // A private grant may have lapsed while waiting for approval. The owner can still explicitly choose another project.
+    if (r.preset?.workspaceId === input.workspaceId) checkProject(r, input.workspaceId);
     const topicId = typeof input.topicId === "string" && input.topicId ? input.topicId : null;
     // What B sent along with it (安全, held here): made part of the first message — a DSH session takes no pictures.
     const sent = claimedOf(r.attached, (aid) => host.attachments.get(aid));

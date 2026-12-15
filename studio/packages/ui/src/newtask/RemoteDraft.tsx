@@ -10,6 +10,7 @@ import { withFileRefs } from "../attach/refs.js";
 import { MentionList, useComposerMentions } from "../attach/useMentions.js";
 import { PromptTemplateDialog } from "../attach/PromptTemplateDialog.js";
 import { topicProject } from "./choices.js";
+import { RemoteProjectBar } from "./RemoteProjectBar.js";
 import { ChoiceRow } from "./ChoiceRow.js";
 import type { TaskDraft } from "./draft.js";
 import { catalogProblem, catalogProjectChoices, catalogTopicChoices, defaultProject, keptPicks, PRESENCE_TAG, remoteTargets, targetKey } from "./remoteTargets.js";
@@ -78,6 +79,8 @@ export function RemoteDraft({
   const [projectId, setProjectId] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
   const pickedByHand = useRef(false);
+  const [projectRequest, setProjectRequest] = useState<{ key: string; id: string } | null>(null);
+  const pendingProject = projectRequest?.key === deviceKey && !!catalog?.projectRoot;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -100,6 +103,8 @@ export function RemoteDraft({
         setLoaded({ key, catalog: c, error: null });
         setTopicId(null);
         setProjectId(defaultProject(c));
+        const latest = c.projectRoot?.latest;
+        setProjectRequest(latest?.state === "pending" ? { key, id: latest.id } : null);
         setProfileId(c.models[0]?.id ?? null);
         pickedByHand.current = false;
       })
@@ -127,6 +132,19 @@ export function RemoteDraft({
       }),
     [deviceKey],
   );
+
+  // Wait for the project in the catalog even if the acknowledgement and the push arrive out of order.
+  // A deliberate project choice in the meantime wins over a late approval.
+  useEffect(() => {
+    if (!catalog || projectRequest?.key !== deviceKey) return;
+    const result = catalog.projectRoot?.latest;
+    if (catalog.projectRoot && (result?.id !== projectRequest.id || result.state === "pending")) return;
+    setProjectRequest(null);
+    if (result?.state === "approved" && result.workspaceId && catalog.projects.some((p) => p.id === result.workspaceId)) {
+      pickedByHand.current = true;
+      setProjectId(result.workspaceId);
+    }
+  }, [catalog, projectRequest, deviceKey]);
 
   useEffect(() => input.current?.focus(), []);
 
@@ -195,6 +213,7 @@ export function RemoteDraft({
     if (!target) return setError("先选一台设备。");
     if (!online) return setError(`${target.name} 不在线：要它开着 Studio、连上团队服务器才能在它上面建任务。`);
     if (!catalog) return setError(loadError ?? `还在从 ${target.name} 读取能选的项目和模型，稍等一下。`);
+    if (pendingProject) return setError("新项目正在等待确认。要在已有项目中创建任务，请手动选择项目。");
     if (problem) return setError(problem);
     if (!draft.text.trim()) return setError("写一句话再开始。");
     if (projectId === null && noCommon) return setError(`先选一个项目：${noCommon}。`);
@@ -232,7 +251,7 @@ export function RemoteDraft({
 
   const projectName = catalog?.projects.find((p) => p.id === projectId)?.name;
   const topicTitle = catalog?.topics.find((t) => t.id === topicId)?.title;
-  const where = target && catalog ? `在 ${catalog.name} 上${projectName ? `的 ${projectName} 里` : "的公共目录里"}运行${topicTitle ? ` · 放进那边的「${topicTitle}」` : ""}` : target ? `在 ${target.name} 上运行` : "";
+  const where = target && catalog ? `在 ${catalog.name} 上${projectName ? `的 ${projectName} 里` : catalog.allowCommon ? "的公共目录里" : "选定项目后"}运行${topicTitle ? ` · 放进那边的「${topicTitle}」` : ""}` : target ? `在 ${target.name} 上运行` : "";
 
   return (
     <>
@@ -255,8 +274,11 @@ export function RemoteDraft({
             </button>
           ))}
         </div>
+        {target && online && catalog?.projectRoot && (
+          <RemoteProjectBar key={target.key + catalog.projectRoot.revision} link={link} target={target} offer={catalog.projectRoot} busy={busy} onRequest={(id) => setProjectRequest(id ? { key: target.key, id } : null)} />
+        )}
         <label className="pick-row">
-          <span className="pick-lab">名称</span>
+          <span className="pick-lab">{catalog?.projectRoot ? "任务名" : "名称"}</span>
           <input className="draft-title" value={draft.title} onChange={(e) => update({ title: e.target.value })} placeholder="可不填，用第一句话当名字" aria-label="任务名" maxLength={100} />
         </label>
         {!target ? (
@@ -298,6 +320,7 @@ export function RemoteDraft({
               selected={projectId}
               noneDisabled={noCommon}
               onPick={(id) => {
+                setProjectRequest(null);
                 pickedByHand.current = true;
                 setProjectId(id);
               }}
@@ -380,8 +403,8 @@ export function RemoteDraft({
             图片和文件开始时一起传到那台电脑（每个最多 20 MB，文件夹先打包）；权限照那台电脑「远端允许的模型」里定的。
           </span>
           <span className="spacer" />
-          <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !online || !catalog || !!problem} data-testid="remote-draft-start">
-            {busy ? (catalog?.confirm ? "正在发送…" : "正在开始…") : catalog?.confirm ? "发给那边确认" : "开始"} <kbd>↵</kbd>
+          <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !online || !catalog || !!problem || pendingProject} data-testid="remote-draft-start">
+            {busy ? (catalog?.confirm ? "正在发送…" : "正在开始…") : pendingProject ? "等待项目确认" : catalog?.confirm ? "发给那边确认" : "开始"} <kbd>↵</kbd>
           </button>
         </div>
       </div>
@@ -389,7 +412,7 @@ export function RemoteDraft({
       <div className="foot-hints">
         <span data-testid="remote-draft-how">{catalog?.confirm ? `要 ${catalog.name} 那边同意后才建任务、开跑（它的远程设置 → 安全）；同意后这台电脑的看板上出现远程任务卡` : "任务建在那台电脑上，会话在那边跑；这台电脑的看板上出现远程任务卡"}</span>
         <span className="foot-where" data-testid="scope-hint">
-          {where}
+          {pendingProject ? "等待新项目，或手动选择其他项目" : where}
         </span>
       </div>
       {notice && (

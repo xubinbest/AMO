@@ -43,6 +43,9 @@
 .remote-model-picker .inline-field { min-width: 0; max-width: 100%; }
 .remote-model-picker select { min-width: 0; max-width: min(330px, 55vw); }
 .remote-model-picker button { font-size: var(--fs-sm); }
+.remote-project-bar { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-m); background: var(--panel); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.remote-project-bar strong { color: var(--primary); }
+.remote-project-bar .field, .remote-project-bar select { flex: 1; min-width: min(220px, 100%); max-width: 100%; }
 .remote-draft-note { padding-left: 50px; }
 .remote-draft-problem { color: var(--attention); font-size: var(--fs-sm); }
 .remote-draft-notice { color: var(--running-text); }

@@ -49,6 +49,15 @@ export function remoteRoutes(service: HostService): Route[] {
     route("PUT /api/remote/allowed", ({ body }) => service.remote.setAllowed(body)),
     // 远程创建 (2026-10-29): 远端允许的项目 on A; on B, a paired device's catalog and creating a task on it.
     route("PUT /api/remote/allowed-projects", ({ body }) => service.remote.setAllowedProjects(body)),
+    route("PUT /api/remote/project-root", ({ body }) => {
+      service.remote.projectRoot.configure(obj(body));
+      return service.remote.state();
+    }),
+    route("POST /api/remote/project-requests/:id", ({ params, body }) => {
+      service.remote.projectRoot.answer(params.id!, obj(body).action);
+      return service.remote.state();
+    }),
+    route("POST /api/remote/project", ({ body }) => service.remote.requestProject(peer(body), obj(body))),
     route("PUT /api/remote/security", ({ body }) => service.remote.setSecurity(body)),
     route("PUT /api/remote/usage-share", ({ body }) => {
       const on = obj(body).on;

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -84,6 +84,58 @@ async function twoPaired(): Promise<{ a: Studio; b: Studio }> {
   await until(() => b.api<RemoteState>("GET", "/api/remote"), (s) => s.peers[0]?.online === true, "B sees A online");
   return { a, b };
 }
+
+test("remote project root: only A selects the parent, and B gets the approved project without sharing it globally", async () => {
+  test.setTimeout(120_000);
+  const { a, b } = await twoPaired();
+  const parent = realpathSync.native(a.workspace("TeamProjects"));
+  // Even with a valid fallback, a pending project must not accidentally send the task to the common folder.
+  await a.api("PUT", "/api/remote/allowed-projects", { workspaceIds: [], common: true });
+  await a.api("PUT", "/api/remote/allowed", { profiles: ["codex-mock"], defaultProfile: null, permission: null });
+  const remote = await openRemote(a.page);
+  await remote.getByTestId("remote-settings-open").click();
+  const settings = a.page.getByTestId("project-settings");
+  if (process.platform === "darwin") {
+    await a.app.evaluate((_, answer) => {
+      Object.assign(globalThis, { __amoPickDirectory: { started: [], answer } });
+    }, parent);
+    await settings.getByTestId("project-root-choose").click();
+  } else {
+    await a.api("PUT", "/api/remote/project-root", { root: parent, folders: [], peers: [] });
+  }
+  await expect(settings.getByTestId("project-root")).toHaveText(parent);
+  await settings.getByTestId("project-permission").selectOption("confirm");
+  await settings.getByTestId("project-root-save").click();
+  await expect(a.page.getByTestId("remote-settings-message")).toHaveText("已保存远程创建项目设置");
+  await screenshot(a.app, "studio", "remote-project-settings", a.page);
+  await a.page.getByTestId("remote-settings-close").click();
+
+  await b.page.getByRole("button", { name: "+ 新任务" }).click();
+  await b.page.getByTestId("draft-side").getByRole("button", { name: "在别的设备上" }).click();
+  const draft = b.page.getByTestId("remote-draft");
+  const bar = draft.getByTestId("remote-project-bar");
+  await expect(bar).toContainText("TeamProjects");
+  await expect(bar).not.toContainText(parent);
+  await bar.getByTestId("remote-project-new").click();
+  await bar.getByLabel("新项目名").fill("UnityDemo");
+  await screenshot(b.app, "studio", "remote-project-new", b.page);
+  await bar.getByTestId("remote-project-submit").click();
+  await expect(bar).toContainText("等待 A 台式机");
+  await expect(b.page.getByTestId("remote-draft-start")).toBeDisabled();
+  expect(existsSync(join(parent, "UnityDemo"))).toBe(false);
+  await expect(remote.getByTestId("project-request")).toContainText("UnityDemo");
+  await screenshot(a.app, "studio", "remote-project-request", a.page);
+  await remote.getByTestId("project-approve").click();
+  await expect(draft.getByRole("group", { name: "项目" }).getByRole("button", { name: /UnityDemo/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(b.page.getByTestId("remote-draft-start")).toBeEnabled();
+  const project = (await a.api<{ workspaces: Workspace[] }>("GET", "/api/state")).workspaces.find((w) => w.name === "UnityDemo")!;
+  expect(project.path).toBe(join(parent, "UnityDemo"));
+  expect((await a.api<RemoteState>("GET", "/api/remote")).allowedProjects.workspaceIds).toEqual([]);
+  await b.page.getByTestId("remote-draft-text").fill("列出项目计划");
+  await b.page.getByTestId("remote-draft-start").click();
+  await expect(b.page.getByTestId("remote-draft-waiting")).toBeVisible();
+  expect((await a.api<RemoteState>("GET", "/api/remote")).taskRequests[0]?.preset?.workspaceId).toBe(project.id);
+});
 
 test("A ticks a project and a model; B creates a task on A from its new-task page: made in the topic and project, running on A, the copy opened on B", async () => {
   test.setTimeout(300_000);

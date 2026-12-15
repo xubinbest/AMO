@@ -35,6 +35,7 @@ export const PRESENCE_TAG: Record<PeerPresence, string> = { online: "", lost: "�
 
 /** What stops creating anything there, whatever is picked: nothing allowed on that computer. */
 export function catalogProblem(c: RemoteCatalog): string | null {
+  if (!c.projects.length && !c.allowCommon && c.projectRoot) return c.projectRoot.latest?.state === "pending" ? "项目确认后即可创建任务" : "请先在上方添加项目";
   if (!c.projects.length && !c.allowCommon) return `${c.name} 还没勾远端允许的项目：在那台电脑的 远程 → 远程设置 里勾`;
   if (!c.models.length) return `${c.name} 还没勾远端允许的模型：在那台电脑的 远程 → 远程设置 里勾`;
   return null;

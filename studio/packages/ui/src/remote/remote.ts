@@ -19,7 +19,7 @@ export function useRemote(link: HostLink | null): RemoteState | null {
  * pairing requests and requests for tasks to answer here (step 4), and refusals of this computer's requests not yet put
  * away.
  */
-export const remoteWaiting = (remote: RemoteState | null): number => (remote ? remote.incoming.length + (remote.taskRequests?.length ?? 0) + (remote.asks?.filter((r) => r.state === "refused").length ?? 0) : 0);
+export const remoteWaiting = (remote: RemoteState | null): number => (remote ? remote.incoming.length + (remote.taskRequests?.length ?? 0) + (remote.projectSetup?.records.filter((r) => r.state === "pending").length ?? 0) + (remote.asks?.filter((r) => r.state === "refused").length ?? 0) : 0);
 
 /**
  * The top bar's 「远程」 (2026-10-29): hidden when this Host has no remote at all (the Reviewer's, tests), 「远程 · 关」
