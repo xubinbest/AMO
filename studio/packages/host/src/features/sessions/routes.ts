@@ -11,6 +11,8 @@ const startsOver = (body: unknown) => ({ startOver: (body as { startOver?: unkno
 export function sessionsRoutes(service: HostService): Route[] {
   return [
     route("PATCH /api/sessions/:id/options", ({ params, body }) => service.sessions.updateSessionOptions(params.id!, body)),
+    route("POST /api/sessions/:id/switch-preview", ({ params, body }) => service.sessions.switches.preview(params.id!, obj(body))),
+    route("POST /api/sessions/:id/switch", ({ params, body }) => service.sessions.switches.confirm(params.id!, obj(body))),
     // 远程副本 (remoteCopy, http/route.ts): renamed on A (RemoteCopies.renameSession, 2026-10-30); its options are A's.
     // 先问 (2026-11-25, Session.askFirst): with the name or on its own.
     route("PATCH /api/sessions/:id", async ({ params, body }) => {

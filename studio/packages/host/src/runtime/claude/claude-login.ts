@@ -32,6 +32,7 @@ export function sessionClaudeLogin(store: Store, sessionId: string): ClaudeLogin
 
 export function rememberSessionLogin(store: Store, sessionId: string, login: ClaudeLogin): void {
   if (login === "local") store.setKv(sessionKey(sessionId), "local");
+  else store.deleteKv(sessionKey(sessionId));
 }
 
 /** The person's Claude Code config dir: their CLAUDE_CONFIG_DIR if they set one, else ~/.claude. */

@@ -19,7 +19,6 @@
 | [mcp-sse-bridge.md](mcp-sse-bridge.md) | SSE 的 MCP 在 DeepSeek、Codex 会话里也能用（本地转接） | 11-09 先做了带不上就跳过并说明，转接没开工 |
 | [agent-collab-direction.md](agent-collab-direction.md) | 后续方向：agent 协作层、任务管家 + 全景、中转协作信道、协作模板 | 11-13 只聊了方向，11-15 整理成文；第一刀和协作模板的 4 个问题没定。方向 1 的 session 卡 = 白板（11-20） |
 | [desk-team.md](desk-team.md) | 团队共享工作台（放在团队服务器上） | 12-02 只提了想法；先做单机的工作台（`plans/desk.md`），没开工 |
-| [model-switch.md](model-switch.md) | 换模型接着做（R3-27）：分支到别家的模型，带一份挑过的对话记录 | 12-07 方案和草图做完，三条推荐用户同意过；当天用户定四家之间切换先不做，没写代码 |
 | [claude-account-safety-fixes.md](claude-account-safety-fixes.md) | Claude 官方账号用 AMO：额度不再读令牌、挡住别人用订阅、说明改写等 8 条（R5-12 的报告 [claude-account-safety-report.md](claude-account-safety-report.md) 和它的建议） | 12-09 报告做完，用户定先不做，没开工 |
 | [fastshell.md](fastshell.md) | 快速命令：Host 里的 `shell_run` / `shell_batch`，常驻 Git Bash 并行跑一批命令（别人那份 AMO 的交接文档 [fastshell-implementation.md](fastshell-implementation.md)） | 12-09 用户定先登记不搬；没写代码，重新开工前先用自己的 Codex 工作做小试 |
 | [userlayer/](userlayer/README.md) | 三层架构和 9 种表达（`README.md`）、全景（`panorama.md`）、全景的框架（`framework.md`），连同原型和预览脚本 | 11-20 从 `plans/userlayer/` 挪来：11-19 用户定中间层先只试白板。全景停在 P1，测试功能开关留着，会话抽屉在分支 `studio/panorama` 没合 |

@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { listenInStudioRange } from "./ports.js";
-import { MOCK_ASK_QUESTIONS, MOCK_MARKDOWN, MOCK_PLAN } from "./mock-model.js";
+import { MOCK_ASK_QUESTIONS, MOCK_MARKDOWN, MOCK_PLAN, withoutSwitchHistory } from "./mock-model.js";
 
 // Local stand-in for the Anthropic Messages API, used as ANTHROPIC_BASE_URL so the Claude Agent SDK (and the Claude
 // Code CLI it runs) can be exercised end to end without spending model budget. Same directives as the Responses mock.
@@ -199,6 +199,7 @@ const personText = (m: Message | undefined) =>
  * test's own `[[slow]]`, which is not what the person says now.
  */
 function withoutCard(text: string): string {
+  text = withoutSwitchHistory(text);
   const card = text.indexOf("## 你在 AMO Studio 里的角色");
   const at = card < 0 ? -1 : text.lastIndexOf("【AMO：你的任务有变化】", card);
   return at < 0 ? text : text.slice(0, at).trim();

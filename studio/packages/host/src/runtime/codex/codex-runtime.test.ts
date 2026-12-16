@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Attachment, HostEvent, ModelProfile, Session, SessionItem, Workspace } from "@amo-studio/protocol";
 import { Store } from "../../store/store.js";
+import { saveSessionChannels } from "../../core/session-channels.js";
 import { describeReview, CodexRuntime } from "./codex-runtime.js";
 import { FakeServers } from "./fake-servers.test-support.js";
 import { CodexRpcClient } from "./rpc-client.js";
@@ -455,6 +456,43 @@ describe("CodexRuntime", () => {
     await until(() => fake.calls.filter((c) => c.method === "thread/resume").length > before, "resume after reconnect");
     await runtime.sendMessage(s.id, "after reconnect");
     await until(() => lastAgent(s.id)?.markdown === "FAKE: after reconnect", "reply after reconnect");
+  });
+
+  it("after switching, recreates an empty thread lost on reconnect and skips the tools reload despite the other channel's turns", async () => {
+    // The source has a turn, but the new native thread has not had its first prompt yet.
+    const stale = vi.fn(() => true);
+    servers = new FakeServers(PROFILES);
+    runtime = new CodexRuntime({ store, servers, profiles: PROFILES, amoToolsStale: stale });
+    const s = await runtime.startSession({ taskId, topicId: null, profileId: "p-default", workspace, text: "source" });
+    await until(idle(s.id));
+    const profileId = "p-ds";
+    const runtimeRef = await runtime.prepareSwitch({ ...session(s.id), profileId, runtimeRef: null });
+    const switched = store.updateSession(s.id, { profileId, runtimeRef });
+    runtime.switched(switched);
+    saveSessionChannels(store, s.id, { parked: [], retired: [], pending: { history: "source", seen: 0, fresh: true, destination: profileId } });
+    servers.handles.get(profileId)!.client.close();
+    await runtime.sendMessage(s.id, "after reconnect");
+    await until(() => lastAgent(s.id)?.markdown === "FAKE: after reconnect");
+    expect(session(s.id).runtimeRef).not.toBe(runtimeRef);
+    expect(stale).not.toHaveBeenCalled();
+    const calls = servers.fakes.get(profileId)!.calls;
+    expect(calls.filter((c) => c.method === "thread/start")).toHaveLength(2);
+    expect(calls.filter((c) => c.method === "thread/unsubscribe")).toHaveLength(0);
+    expect(calls.find((c) => c.method === "turn/start")?.params).toMatchObject({ threadId: session(s.id).runtimeRef });
+  });
+
+  it("unsubscribes an abandoned target and keeps an empty source usable if switching failed", async () => {
+    Object.assign(servers, { handle: (id: string) => servers.handles.get(id) ?? null });
+    const s = await runtime.startSession({ taskId, topicId: null, profileId: "p-default", workspace });
+    await runtime.releaseSwitch(s);
+    const target = { ...s, profileId: "p-ds", runtimeRef: null };
+    const ref = await runtime.prepareSwitch(target);
+    await runtime.abortSwitch({ ...target, runtimeRef: ref });
+    expect(servers.fakes.get("p-ds")!.calls.filter((c) => c.method === "thread/unsubscribe").map((c) => c.params)).toEqual([{ threadId: ref }]);
+    await runtime.sendMessage(s.id, "still here");
+    await until(() => lastAgent(s.id)?.markdown === "FAKE: still here");
+    expect(session(s.id).profileId).toBe(s.profileId);
+    expect(session(s.id).runtimeRef).not.toBe(s.runtimeRef);
   });
 
   it("closes pending approvals when the connection drops and picks up the replay after reconnecting", async () => {

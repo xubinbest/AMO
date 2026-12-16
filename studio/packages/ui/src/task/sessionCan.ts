@@ -1,8 +1,18 @@
-import { capabilitiesOf, type RuntimeCapabilities, type Session } from "@amo-studio/protocol";
+import { capabilitiesOf, ENDED_STATUSES, type RuntimeCapabilities, type Session } from "@amo-studio/protocol";
 
 // What a session's menu and composer offer as its runtime allows (R4-35, protocol/runtime-capabilities.ts).
 
 type Shown = Pick<Session, "runtime" | "kind" | "archivedAt" | "writer">;
+
+/** Switching the channel detaches the current native thread. Only Studio may still be writing to it. */
+export function channelSwitchBlock(session: Shown & Pick<Session, "status" | "wake">): string | null {
+  if (session.runtime === "remote" || session.archivedAt || session.writer === "archived") return "只能在本机可写的会话里切换渠道";
+  if (session.kind === "sub") return "子 agent 不能切换渠道";
+  if (session.writer !== "workbench") return "请先结束终端接管或共享";
+  if (session.wake?.loop) return "请先停止循环";
+  if (session.wake?.limit?.autoContinue) return "请先关闭额度恢复后自动继续";
+  return ENDED_STATUSES.includes(session.status) ? null : "这一轮结束后可以切换渠道";
+}
 
 /** The ⋯ menu. `forkRuntime`: the runtime it really runs on (a copy's, as the computer it runs on says). */
 export function menuCan(session: Shown, forkRuntime: Session["runtime"] | undefined): { fork: boolean; noFork: string | null; terminal: "shared" | "handoff" | null } {

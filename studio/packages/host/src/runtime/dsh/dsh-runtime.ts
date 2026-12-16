@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { ApprovalRules } from "../../core/approval-rules.js";
 import { join } from "node:path";
+import { stripSwitchHistory } from "../../core/switch-history.js";
 import { inTurn, titleFromText, type AccountUsage, type ApprovalDecision, type Attachment, type DshCheck, type FolderAccessStatus, type Id, type ModelOption, type ModelProfile, type ProfileChoices, type QuestionReply, type Session, type SessionOptions, type UserDelivery, type Workspace, type McpApply, type McpServerSpec, type MessageSender } from "@amo-studio/protocol";
 import type { Store } from "../../store/store.js";
 import { newId } from "../../store/store.js";
@@ -48,6 +49,7 @@ const ACCOUNT_SIGN_IN = "DSH 桌面版还没有登录 DeepSeek 账号：打开 D
 const NO_KEY = "还没有 DeepSeek 的 API Key：在 设置 → 模型 → DeepSeek 里填上，或者改用 DSH 桌面版登录的账号";
 import { blockText, DshTranscript, toolOutput, type AcpUpdate } from "./transcript.js";
 import { DshSubagents } from "./subagents.js";
+import { DSH_PERMISSION_CHANGED, prepareAcpSwitch } from "./switch.js";
 import { grantFailurePath, windowsFolderAccess, type FolderAccess, type FolderAccessState } from "./folder-access.js";
 import { shellHelpEnv, withoutHostEnv } from "../agent-env.js";
 import { acpServer, mcpFits, mcpSkippedNotice, type McpSkipped, type McpSource, type McpTransports } from "../mcp-launch.js";
@@ -258,6 +260,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   private readonly live = new Map<Id, Live>();
   /** Sessions whose process is being started or resumed. */
   private readonly starting = new Map<Id, Promise<Live>>();
+  private readonly preparing = new Map<Id, AcpConnection>();
+  private readonly releasing = new Map<Id, Promise<void>>();
   /** What each session was last told about MCP servers left out (said again only when it changes). */
   private readonly mcpTold = new Map<Id, string>();
   private closing = false;
@@ -285,6 +289,42 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   // ---- operations -------------------------------------------------------------------------------------------------
+
+  async releaseSwitch(session: Session): Promise<void> {
+    const live = this.live.get(session.id);
+    if (this.closing || this.preparing.has(session.id) || this.starting.has(session.id) || inTurn(this.requireSession(session.id).status) ||
+      live?.inflight || live?.auto || live?.queue.length || live?.waiting.size || live?.transcript.toolsRunning() || this.subagents.busy(session.id)) {
+      throw Object.assign(new Error("DeepSeek 还有任务在运行或等待处理，请结束后再切换渠道。"), { code: "conflict" });
+    }
+    await this.release(session.id);
+  }
+
+  async prepareSwitch(target: Session): Promise<string> {
+    if (this.closing || this.preparing.has(target.id) || this.starting.has(target.id) || this.live.has(target.id) || this.releasing.has(target.id)) {
+      throw Object.assign(new Error("DeepSeek 还在使用这个会话，请稍后再切换渠道。"), { code: "conflict" });
+    }
+    const workspace = this.store.getWorkspace(target.workspaceId);
+    if (!workspace) throw new Error(`workspace ${target.workspaceId} not found`);
+    const profile = this.profile(target.profileId);
+    const model = target.options.model ?? profile.model ?? undefined;
+    if (model && !this.routeAllowed(profile, model)) throw Object.assign(new Error("这个型号与 DeepSeek 的登录方式不匹配，请重新选择。"), { code: "bad_request" });
+    const conn = this.spawn(workspace.path, profile, dshPermissionMode(target.options.permission), target.id, model);
+    this.preparing.set(target.id, conn);
+    try {
+      await this.initialize(conn);
+      return await prepareAcpSwitch<{ configOptions?: ConfigOption[] }>(conn, workspace.path, target.runtimeRef, async (acpId, setup) => {
+        this.remember(setup.configOptions, profile, conn);
+        const applied: Live["applied"] = {};
+        await this.applyOptions(target.id, { conn, acpId, applied }, model ? { ...target, options: { ...target.options, model } } : target);
+        if (model && applied.model !== model) throw Object.assign(new Error("这个渠道没有提供所选型号，请重新选择。"), { code: "bad_request" });
+      });
+    } catch (err) {
+      throw this.explain(err);
+    } finally {
+      await conn.close(5_000);
+      this.preparing.delete(target.id);
+    }
+  }
 
   async startSession(input: { taskId: Id | null; topicId: Id | null; squadId?: Id; profileId: Id; workspace: Workspace; title?: string; text?: string; by?: MessageSender; options?: SessionOptions }): Promise<Session> {
     const profile = this.profile(input.profileId);
@@ -325,7 +365,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const live = this.adopt(session, conn, {}, permission, image, options.model);
     live.mcpKey = extra.key;
     this.tellSkippedMcp(session.id, skipped);
-    await this.applyOptions(session.id, live);
+    this.starting.set(session.id, Promise.resolve(live));
+    await this.applyOptions(session.id, live).finally(() => this.starting.delete(session.id));
     if (input.text) {
       const first = this.options.firstMessage?.(session.id, input.text);
       await this.sendMessage(session.id, first?.text ?? input.text, [], { by: input.by });
@@ -338,7 +379,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const session = this.writable(sessionId);
     // Read the images first: a missing file fails the send before anything is shown or queued.
     const blocks = imageBlocks(images);
-    if (!session.title) this.updateSession(sessionId, { title: titleFromText(text) || "图片" });
+    if (!session.title) this.updateSession(sessionId, { title: titleFromText(stripSwitchHistory(text)) || "图片" });
     const shown = images.map((a) => ({ id: a.id, path: a.path }));
     return this.deliver(session, blocks, text, options, (mode, live, delivery) => {
       const item = { type: "user" as const, text, ...(shown.length ? { images: shown } : {}), ...(delivery ? { delivery } : {}), ...(options.by ? { by: options.by } : {}) };
@@ -480,17 +521,21 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
    */
   async setOptions(sessionId: Id, options: SessionOptions): Promise<Session> {
     const before = this.requireSession(sessionId);
-    const updated = this.updateSession(sessionId, { options });
     const from = dshPermissionMode(before.options.permission);
     const to = dshPermissionMode(options.permission);
     const live = this.live.get(sessionId);
-    if (from !== to && before.runtimeRef) {
-      const message =
-        to === "danger-full-access"
-          ? "已切到完全访问：DSH 再要权限时 Studio 直接同意（正在等的也一并同意）"
-          : "DSH 把会话开始时的权限记在会话里，已经开始的会话收紧权限不会生效（放宽到完全访问可以）；要更严的权限，请新开一个会话";
-      this.appendItem(sessionId, { type: "notice", level: "info", message }, { method: "dsh/permission", ...(live?.inflight ? live.transcript.turnRef() : {}) });
-    }
+    // canParkDshSession must see the notice whenever it sees the new setting.
+    const updated = this.store.transaction(() => {
+      const session = this.updateSession(sessionId, { options });
+      if (from !== to && before.runtimeRef) {
+        const message =
+          to === "danger-full-access"
+            ? "已切到完全访问：DSH 再要权限时 Studio 直接同意（正在等的也一并同意）"
+            : "DSH 把会话开始时的权限记在会话里，已经开始的会话收紧权限不会生效（放宽到完全访问可以）；要更严的权限，请新开一个会话";
+        this.appendItem(sessionId, { type: "notice", level: "info", message }, { method: DSH_PERMISSION_CHANGED, ...(live?.inflight ? live.transcript.turnRef() : {}) });
+      }
+      return session;
+    });
     if (!live) return updated;
     if (to === "danger-full-access") for (const w of [...live.waiting.values()]) this.settleWaiting(sessionId, live, w, "allow");
     // Not while DSH goes on by itself either: a restart would cut it off (it restarts when that turn ends).
@@ -626,7 +671,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   /** Host shutdown: every DSH process ends (its sessions resume on the next message). */
   async closeAll(): Promise<void> {
     this.closing = true;
-    await Promise.all([...this.live.keys()].map((id) => this.release(id)));
+    for (const conn of this.preparing.values()) conn.kill();
+    await Promise.all([...this.releasing.values(), ...[...this.live.keys()].map((id) => this.release(id))]);
     this.subagents.close();
   }
 
@@ -688,7 +734,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     if (patch) args.push("--patch", patch);
     const logFile = join(this.options.dir, "logs", `${label}.log`);
     rotateLog(logFile);
-    const conn = new AcpConnection({ command, args, cwd, env, logFile }, (method, params) => this.onRequest(method, params));
+    const conn: AcpConnection = new AcpConnection({ command, args, cwd, env, logFile }, (method, params) => this.onRequest(conn, method, params));
     this.spawnedOn.set(conn, this.optionsKey(profile));
     return conn;
   }
@@ -706,12 +752,15 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   /** The session's process, started and resumed when there is none. */
   private ensureLive(session: Session): Promise<Live> {
+    if (this.preparing.has(session.id)) return Promise.reject(Object.assign(new Error("正在切换渠道，请稍后再试。"), { code: "conflict" }));
     const existing = this.live.get(session.id);
     if (existing?.conn.alive) return Promise.resolve(existing);
     const pending = this.starting.get(session.id);
     if (pending) return pending;
     const p = (async () => {
       if (!session.runtimeRef) throw new Error(`session ${session.id} has no DSH session`);
+      const closing = this.releasing.get(session.id);
+      if (closing) await closing;
       const workspace = this.store.getWorkspace(session.workspaceId);
       if (!workspace) throw new Error(`workspace ${session.workspaceId} not found`);
       const permission = dshPermissionMode(session.options.permission);
@@ -734,7 +783,12 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       const live = this.adopt(session, conn, {}, permission, image, session.options.model);
       live.mcpKey = extra.key;
       this.tellSkippedMcp(session.id, skipped);
-      await this.applyOptions(session.id, live);
+      try {
+        await this.applyOptions(session.id, live);
+      } catch (err) {
+        await this.release(session.id);
+        throw this.explain(err);
+      }
       return live;
     })().finally(() => this.starting.delete(session.id));
     this.starting.set(session.id, p);
@@ -745,7 +799,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const live: Live = { conn, acpId: session.runtimeRef!, permission, applied, inflight: false, queue: [], images, imageKey: this.imageKey(this.options.profiles.find((p) => p.id === session.profileId) ?? null), model, transcript: new DshTranscript(this.makeCore(), session.id, this.store.getWorkspace(session.workspaceId)?.path, this.subagents), waiting: new Map(), idleTimer: null, measuredAt: 0, auto: null, mcpKey: "" };
     this.live.set(session.id, live);
     conn.on("notification", (method, params) => {
-      if (method !== "session/update") return;
+      if (method !== "session/update" || this.live.get(session.id) !== live) return;
       const p = params as { sessionId?: string; update?: AcpUpdate };
       if (p.sessionId !== live.acpId || !p.update) return;
       if (!live.inflight) this.autonomous(session.id, live, p.update);
@@ -938,9 +992,17 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   /** Ends the session's process (when it is idle or archived, or for a new permission). */
-  private async release(sessionId: Id): Promise<void> {
+  private release(sessionId: Id): Promise<void> {
+    const pending = this.releasing.get(sessionId);
+    if (pending) return pending;
     const live = this.live.get(sessionId);
-    if (!live) return;
+    if (!live) return Promise.resolve();
+    const done = this.end(sessionId, live).finally(() => this.releasing.delete(sessionId));
+    this.releasing.set(sessionId, done);
+    return done;
+  }
+
+  private async end(sessionId: Id, live: Live): Promise<void> {
     this.live.delete(sessionId);
     if (live.idleTimer) clearTimeout(live.idleTimer);
     for (const w of live.waiting.values()) this.settleWaiting(sessionId, live, w, "cancelled");
@@ -1098,8 +1160,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     this.armIdle(sessionId, live);
   }
 
-  private async applyOptions(sessionId: Id, live: Live): Promise<void> {
-    const session = this.store.getSession(sessionId);
+  private async applyOptions(sessionId: Id, live: Pick<Live, "conn" | "acpId" | "applied">, session = this.store.getSession(sessionId)): Promise<void> {
     const opts = session?.options ?? {};
     const profile = (session && this.options.profiles.find((p) => p.id === session.profileId)) ?? null;
     // A channel with its own names: a model it does not list (picked before the list was set) stays on its default.
@@ -1173,10 +1234,10 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   // ---- approvals --------------------------------------------------------------------------------------------------
 
-  private async onRequest(method: string, params: unknown): Promise<unknown> {
+  private async onRequest(conn: AcpConnection, method: string, params: unknown): Promise<unknown> {
     if (method !== "session/request_permission") throw new AcpError(`Studio does not handle ${method}`, -32601);
     const p = params as { sessionId?: string; toolCall?: { toolCallId?: string; title?: string; rawInput?: unknown }; options?: Array<{ optionId: string; kind: string; name?: string }> };
-    const entry = [...this.live.entries()].find(([, l]) => l.acpId === p.sessionId);
+    const entry = [...this.live.entries()].find(([, l]) => l.conn === conn && l.acpId === p.sessionId);
     if (!entry) return { outcome: { outcome: "cancelled" } };
     const [sessionId, live] = entry;
     const shown = live.transcript.approvalText(p.toolCall?.toolCallId, p.toolCall);

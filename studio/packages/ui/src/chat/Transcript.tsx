@@ -8,7 +8,7 @@ import { replyPreviews } from "./ReplyImage.js";
 import { copyText } from "../host/client.js";
 import { IconCheck, IconChevronDown, IconChevronRight, IconCopy, IconEdit, IconFork, IconTerminal, IconSparkle } from "./icons.js";
 import { ProcessGroup, Shimmer, MemberRow } from "./ProcessRows.js";
-import { buildTranscript, clock, foldable, formatDuration, formatTokens, keepUnchanged, outputSpeed, segmentMembers, shownUsage, turnLabel, waitsForBackground, windowStart, type AgentItem, type ApprovalItem, type Row, type Segment, type TurnItem } from "./turns.js";
+import { buildTranscript, clock, foldable, formatDuration, formatTokens, keepUnchanged, lastChannelSwitch, outputSpeed, segmentMembers, shownUsage, turnLabel, waitsForBackground, windowStart, type AgentItem, type ApprovalItem, type Row, type Segment, type TurnItem } from "./turns.js";
 import type { TranscriptView } from "./prefs.js";
 import { MessageFiles, MessageImages } from "../attach/MessageAttachments.js";
 import { splitFileRefItems } from "../attach/refs.js";
@@ -95,14 +95,15 @@ const DeliveryContext = createContext<{ onDelivery: TranscriptProps["onDelivery"
  * onFork for each turn's footer. `needsPoint`: a Claude turn from before fork points (none recorded) can only be forked
  * when it is the latest (plans/done/session-fork.md), so the older ones show no button.
  */
-const ForkContext = createContext<{ onFork: TranscriptProps["onFork"]; needsPoint: boolean; off?: string }>({ onFork: undefined, needsPoint: false });
+const ForkContext = createContext<{ onFork: TranscriptProps["onFork"]; needsPoint: boolean; off?: string; switchedAt: number }>({ onFork: undefined, needsPoint: false, switchedAt: 0 });
 
 /** Drawn again only when what it shows changes (2026-10-20: every key typed in the composer drew the whole conversation). */
 export const Transcript = memo(TranscriptBody);
 
 function TranscriptBody(props: TranscriptProps) {
   const needsPoint = capabilitiesOf(props.forkRuntime ?? props.session?.runtime).forkNeedsPoint;
-  const fork = useMemo(() => ({ onFork: props.onFork, needsPoint, ...(props.forkOff ? { off: props.forkOff } : {}) }), [props.onFork, needsPoint, props.forkOff]);
+  const switchedAt = useMemo(() => lastChannelSwitch(props.items), [props.items]);
+  const fork = useMemo(() => ({ onFork: props.onFork, needsPoint, switchedAt, ...(props.forkOff ? { off: props.forkOff } : {}) }), [props.onFork, needsPoint, switchedAt, props.forkOff]);
   return (
     <ForkContext.Provider value={fork}>
       <TranscriptInner {...props} />
@@ -410,7 +411,7 @@ function UserBubble({ item }: { item: Extract<SessionItem, { type: "user" }> }) 
   if (from)
     return (
       <OriginMessage itemId={item.id} origin={from.origin} body={from.body}>
-        {item.delivery && <DeliveryLine itemId={item.id} delivery={item.delivery} withPerson={item.withPerson === true} own={false} />}
+        {item.delivery && <DeliveryLine itemId={item.id} seq={item.seq} delivery={item.delivery} withPerson={item.withPerson === true} own={false} />}
       </OriginMessage>
     );
   // A 值守 session's first message is drawn as a bubble too: without the frame around what its check found (R4-34).
@@ -459,7 +460,7 @@ function UserBubble({ item }: { item: Extract<SessionItem, { type: "user" }> }) 
           </span>
         )}
       </div>
-      {item.delivery && <DeliveryLine itemId={item.id} delivery={item.delivery} withPerson={item.withPerson === true} own />}
+      {item.delivery && <DeliveryLine itemId={item.id} seq={item.seq} delivery={item.delivery} withPerson={item.withPerson === true} own />}
       {also && (
         <span className="msg-also" title="这一轮领队同时读了队员发来的这些，全文在上面的「小队动态」" data-testid="msg-also">
           同时送进去 {also} 条队员的消息
@@ -473,8 +474,9 @@ function UserBubble({ item }: { item: Extract<SessionItem, { type: "user" }> }) 
  * 立即发送 (2026-11-02): a message sent while the model worked and not read yet (Claude: after its next tool call or at
  * the turn's end; Codex: at its next step), or one whose process went before reading it.
  */
-function DeliveryLine({ itemId, delivery, withPerson, own }: { itemId: string; delivery: NonNullable<Extract<SessionItem, { type: "user" }>["delivery"]>; withPerson: boolean; own: boolean }) {
+function DeliveryLine({ itemId, seq, delivery, withPerson, own }: { itemId: string; seq: number; delivery: NonNullable<Extract<SessionItem, { type: "user" }>["delivery"]>; withPerson: boolean; own: boolean }) {
   const { onDelivery, givingWay, waitsForSubagents, sendNowOff, idle, canWithdraw, withdrawOff } = useContext(DeliveryContext);
+  const previous = seq < useContext(ForkContext).switchedAt;
   const [asked, setAsked] = useState<DeliveryAction | null>(null);
   useEffect(() => setAsked(null), [delivery]);
   // 撤回 (2026-11-25, 本机的事项): the sender took it back while it was still queued; the model never read it. The
@@ -517,7 +519,7 @@ function DeliveryLine({ itemId, delivery, withPerson, own }: { itemId: string; d
       <span className="msg-delivery-state" title={title}>
         {interrupting ? "◐ 正在打断当前这一步，停下后马上发出…" : behindPerson ? "◐ 已随你刚发的消息一起送进去，模型接下来会读到" : held ? (asked ? "◐ 正在送进去…" : forPerson ? "◐ 等你发出下一条消息时一起送进去" : "◐ 等这一轮结束后送进去") : forSubagents ? "◐ 等子 agent 跑完后送到" : waiting ? "◐ 等待送达" : "! 没送到"}
       </span>
-      {onDelivery && !interrupting && !behindPerson && (
+      {onDelivery && !interrupting && !behindPerson && (!previous || held) && (
         <button
           type="button"
           className="msg-delivery-btn"
@@ -534,7 +536,7 @@ function DeliveryLine({ itemId, delivery, withPerson, own }: { itemId: string; d
         </button>
       )}
       {/* 撤回 (R3-5, 2026-12-03, the user: 敲错了能拿回来): the person's own, still waiting; the text goes back to the composer. */}
-      {onDelivery && own && canWithdraw && delivery === "waiting" && !interrupting && !behindPerson && (
+      {onDelivery && !previous && own && canWithdraw && delivery === "waiting" && !interrupting && !behindPerson && (
         <button
           type="button"
           className="msg-delivery-btn"
@@ -617,7 +619,9 @@ const speedTitle = (basis: TurnDecode["basis"]) => (basis === "request" ? APPROX
 function TurnFooter({ answer, turnId, forkable, usage, speed, basis, subs, endedAt, model, always }: { answer: AgentItem; turnId?: string; forkable: boolean; usage?: TurnUsage; speed: number | null; basis: TurnDecode["basis"]; subs: SubsUsage | null; endedAt?: string; model: string; always: boolean }) {
   const [copied, setCopied] = useState(false);
   const fork = useContext(ForkContext);
-  const onFork = fork.onFork && (forkable || !fork.needsPoint) ? fork.onFork : undefined;
+  const previous = answer.seq < fork.switchedAt;
+  const onFork = fork.onFork && (previous || forkable || !fork.needsPoint) ? fork.onFork : undefined;
+  const off = previous ? "这一轮属于切换前的对话，请从切换后的轮次分支" : fork.off;
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1500);
@@ -635,12 +639,12 @@ function TurnFooter({ answer, turnId, forkable, usage, speed, basis, subs, ended
         {copied ? <IconCheck /> : <IconCopy />}
       </button>
       {onFork && turnId && (
-        <button type="button" className="icon-btn" aria-label="从这一轮分支" title={fork.off ?? "从这一轮分支：新会话带上到这一轮为止的对话，原会话不受影响"} disabled={!!fork.off} onClick={() => onFork(turnId)} data-testid="turn-fork">
+        <button type="button" className="icon-btn" aria-label="从这一轮分支" title={off ?? "从这一轮分支：新会话带上到这一轮为止的对话，原会话不受影响"} disabled={!!off} onClick={() => onFork(turnId)} data-testid="turn-fork">
           <IconFork />
         </button>
       )}
       <span className="turn-foot-time">{clock(endedAt ?? answer.createdAt)}</span>
-      {usage && <UsageButton usage={usage} speed={speed} basis={basis} subs={subs} model={model} />}
+      {usage && <UsageButton usage={usage} speed={speed} basis={basis} subs={subs} model={previous ? "切换前的型号（未记录）" : model} />}
       {speed !== null && (
         <span className="turn-foot-speed" title={speedTitle(basis)} data-testid="turn-speed">
           {basis ? "约 " : ""}

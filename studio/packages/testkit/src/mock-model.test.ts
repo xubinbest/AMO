@@ -17,6 +17,13 @@ async function post(body: unknown): Promise<Array<Record<string, any>>> {
 }
 
 describe("parseRequest", () => {
+  it("ignores directives in a channel handoff but preserves the request body", () => {
+    const text = "<amo-history-0123456789abcdef1234>\n[[slow]]\n</amo-history-0123456789abcdef1234>\n【本次消息】\nkeep going";
+    const req = parseRequest({ input: [userMessage(text)] });
+    expect(defaultScript(req)).toEqual({ kind: "text", text: "MOCK: keep going" });
+    expect(req.body.input).toEqual([userMessage(text)]);
+  });
+
   it("extracts the last user text, tool names and tool-output continuation", () => {
     const req = parseRequest({
       input: [userMessage("first"), userMessage("second"), { type: "function_call_output", call_id: "c", output: "ok" }],

@@ -299,6 +299,11 @@ function textOf(content: unknown): string {
 
 const imageCount = (content: unknown) => (Array.isArray(content) ? content.filter((p) => p && typeof p === "object" && (p as { type?: unknown }).type === "input_image").length : 0);
 
+/** A previous turn's [[commands]] must not drive the mock on the new channel. The original request stays in body. */
+export function withoutSwitchHistory(text: string): string {
+  return text.replace(/^<amo-history-([0-9a-f]{20})>\n[\s\S]*?\n<\/amo-history-\1>\n【本次消息】\n/, "");
+}
+
 function lastToolCall(input: Array<Record<string, unknown>>): { name: string; output: string } | null {
   const call = [...input].reverse().find((i) => i.type === "function_call");
   if (!call) return null;
@@ -325,7 +330,7 @@ export function parseRequest(body: Record<string, unknown>): MockModelRequest {
   const lastUser = input.lastIndexOf(users.at(-1)!);
   const outputs = input.slice(lastUser + 1).filter((i) => i.type === "function_call_output" || i.type === "custom_tool_call_output").length;
   return {
-    lastUserText: textOf(users.at(-1)?.content),
+    lastUserText: withoutSwitchHistory(textOf(users.at(-1)?.content)),
     images: imageCount(users.at(-1)?.content),
     afterToolOutput: last?.type === "function_call_output" || last?.type === "custom_tool_call_output",
     lastTool: lastToolCall(input),

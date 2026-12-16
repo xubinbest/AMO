@@ -129,7 +129,7 @@ export class HostService extends EventEmitter<HostServiceEvents> {
   /** 审批规则 (R5-3, 2026-12-09): commands the person lets models run without asking. */
   readonly permissions: PermissionsFeature = new PermissionsFeature(this);
   /** The runtimes of this computer, plus "remote" for copies of tasks paired devices granted it (远程 step 2). */
-  readonly runtime: SessionRuntimeApi;
+  readonly runtime: RuntimeRouter;
 
   constructor(
     readonly store: Store,

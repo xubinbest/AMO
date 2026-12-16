@@ -127,11 +127,11 @@ test("Claude sessions offer Claude Code's models, efforts and permission modes",
   await expect(summary).toContainText("只做计划");
   // Five effort bars, as Claude Code offers them.
   await expect(summary.getByTestId("effort").getByRole("button")).toHaveCount(5);
-  // Models switch within the same account only.
+  // The model buttons stay on this channel. Moving channels has its own preview.
   await page.getByTestId("switch-model").click();
   const models = page.getByRole("dialog", { name: "换型号" });
   await expect(models.getByRole("group", { name: "型号" }).getByRole("button")).toHaveText(["Mmock-claude", "Mmock-claude-b"]);
-  await expect(models).toContainText("要换到别家的模型，新开一个会话。");
+  await expect(models.getByTestId("switch-channel")).toBeVisible();
   await models.getByRole("button", { name: /mock-claude-b/ }).click();
   await expect(summary).toContainText("mock-claude-b");
   await expect(page.getByTestId("options-note")).toContainText("立即生效");

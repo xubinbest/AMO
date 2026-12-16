@@ -20,7 +20,7 @@ export function useSlashCommands(input: {
   const [caret, setCaret] = useState<number | null>(null);
   const [highlight, setHighlight] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const [list, setList] = useState<{ sessionId: string; at: number; commands: SlashCommand[]; note?: string } | null>(null);
+  const [list, setList] = useState<{ key: string; at: number; commands: SlashCommand[]; note?: string } | null>(null);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
     const reset = () => setList(null);
@@ -30,23 +30,26 @@ export function useSlashCommands(input: {
   const typing = caret === null ? null : slashAt(text, caret);
   const query = typing && dismissed !== text ? typing.query : null;
   const sessionId = session?.id ?? null;
-  const fresh = !!list && list.sessionId === sessionId && Date.now() - list.at < STALE_MS;
+  // A channel switch keeps the Studio session id, but the runtime's commands can all change.
+  const key = `${sessionId}/${session?.profileId}`;
+  const current = list?.key === key ? list : null;
+  const fresh = !!current && Date.now() - current.at < STALE_MS;
 
   const load = useCallback(async (): Promise<SlashCommand[]> => {
     if (!sessionId) return [];
     setLoading(true);
     try {
       const r = await call(link, "GET /api/sessions/:id/commands", { id: sessionId });
-      setList({ sessionId, at: Date.now(), commands: r.commands, ...(r.note ? { note: r.note } : {}) });
+      setList({ key, at: Date.now(), commands: r.commands, ...(r.note ? { note: r.note } : {}) });
       return r.commands;
     } catch {
       // Not again at once: the menu says so, and the next `/` after a minute asks again.
-      setList({ sessionId, at: Date.now(), commands: [], note: "读不到命令列表" });
+      setList({ key, at: Date.now(), commands: [], note: "读不到命令列表" });
       return [];
     } finally {
       setLoading(false);
     }
-  }, [link, sessionId]);
+  }, [link, sessionId, key]);
 
   useEffect(() => {
     if (query !== null && !fresh && !loading) void load();
@@ -54,9 +57,9 @@ export function useSlashCommands(input: {
   useEffect(() => {
     setDismissed(null);
     setHighlight(0);
-  }, [sessionId]);
+  }, [key]);
 
-  const commands = list?.sessionId === sessionId ? list.commands : [];
+  const commands = current?.commands ?? [];
   const groups = useMemo(() => (query === null ? [] : slashGroups(commands, query)), [commands, query]);
   const flat = groups.flatMap((g) => g.commands);
   const hl = Math.min(highlight, Math.max(flat.length - 1, 0));
@@ -76,9 +79,9 @@ export function useSlashCommands(input: {
   };
 
   return {
-    open: query !== null && (flat.length > 0 || loading || (!!list && fresh)),
+    open: query !== null && (flat.length > 0 || loading || fresh),
     loading: loading && !commands.length,
-    note: list?.note,
+    note: current?.note,
     groups,
     highlight: hl,
     choose,

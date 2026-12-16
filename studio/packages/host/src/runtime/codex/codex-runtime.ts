@@ -1,5 +1,6 @@
 import type { ApprovalRules } from "../../core/approval-rules.js";
 import { randomUUID } from "node:crypto";
+import { stripSwitchHistory } from "../../core/switch-history.js";
 import { inTurn, titleFromText, type ApprovalDecision, type Attachment, type Id, type ModelOption, type ModelProfile, type ProfileChoices, type QuestionReply, type Session, type SessionOptions, type SlashCommand, type SlashCommandList, type SlashCommandResult, type UserDelivery, type Workspace, type AccountUsage, type codex, type MessageSender } from "@amo-studio/protocol";
 import type { Store } from "../../store/store.js";
 import { codexThreadParams, profileGone, type CodexConfig } from "../profiles.js";
@@ -7,6 +8,7 @@ import { McpIdentities } from "../../mcp/identity.js";
 import { codexAutoCompactConfig } from "../compact.js";
 import { CODEX_DEFAULT_PERMISSION, codexPermission, codexPermissions } from "../choices.js";
 import type { CliRecord } from "../../core/purging.js";
+import { sessionChannels } from "../../core/session-channels.js";
 import { RecordInUse, RuntimeBase, STOP_GRACE_MS, type AskOnceRequest, type ForkSpec, type RuntimeEvents, type SendOptions } from "../runtime.js";
 import { withDelivery } from "../items.js";
 import type { CodexServerHandle } from "./server-manager.js";
@@ -36,6 +38,7 @@ const AMO_RELIST_WAIT_MS = 5_000;
 /** What the runtime needs from the server manager; CodexServerManager satisfies it, tests can fake it. */
 export interface CodexServers {
   ensure(profileId: string): Promise<CodexServerHandle>;
+  handle?(profileId: string): CodexServerHandle | null;
   on(event: "ready", listener: (handle: CodexServerHandle) => void): unknown;
   /** Studio's MCP servers that are on but Codex cannot take (server-manager.ts). */
   unsupportedMcp?(): Array<{ name: string; type: string }>;
@@ -66,7 +69,7 @@ export interface CodexRuntimeOptions {
    * forked or resumed: its developer instructions, so a Codex session knows its place from the first turn. `roleGiven`
    * notes what the thread was loaded with (core/role.ts, threadLoaded: what it still lacks comes with its next message).
    */
-  roleInstructions?: (who: { sessionId: Id } | { taskId: Id | null; topicId: Id | null; squadId?: Id; workspaceId: Id; kind: "main" | "fork"; tools?: SessionOptions["tools"] }) => string | undefined;
+  roleInstructions?: (who: { sessionId: Id } | { id?: Id; title?: string; taskId: Id | null; topicId: Id | null; squadId?: Id; workspaceId: Id; kind: "main" | "fork"; tools?: SessionOptions["tools"] }) => string | undefined;
   roleGiven?: (sessionId: Id, how: "started" | "resumed" | { from: Id; cut: boolean }) => void;
   /**
    * AMO MCP 瘦身 (plans/mcp-size.md, 2026-11-26): whether the thread's AMO tools should be listed anew before this turn
@@ -91,6 +94,8 @@ export class CodexRuntime extends RuntimeBase {
   private readonly attached = new WeakSet<CodexServerHandle["client"]>();
   /** Threads a (re)connected server has still to resume, by session: runs it, or waits for it (resubscribe, threadReady). */
   private readonly toResume = new Map<Id, () => Promise<void>>();
+  /** Empty threads have no rollout. Recreate a lost one only on the person's next send, after checking the login. */
+  private readonly missingEmpty = new Map<Id, string>();
   private readonly usageCache = new Map<Id, AccountUsage>();
   private readonly modelCache = new Map<Id, { at: number; models: ModelOption[] }>();
   private readonly listingModels = new Map<string, Promise<ModelOption[]>>();
@@ -140,6 +145,64 @@ export class CodexRuntime extends RuntimeBase {
 
   // ---- operations -------------------------------------------------------------------------------------------------
 
+  async releaseSwitch(from: Session): Promise<void> {
+    await this.toResume.get(from.id)?.();
+    const st = this.state.get(from.id);
+    if (st?.activeTurnId || st?.sent.size || st?.by.size || this.pendingApprovals(from.id).length) throw new Error("Codex 还有未结束的请求，请稍后再切换");
+    const handle = this.options.servers.handle?.(from.profileId);
+    if (handle && from.runtimeRef) {
+      await handle.client.request("thread/unsubscribe", { threadId: from.runtimeRef });
+      // If opening the target fails, the old binding is still current. Reload it on the next send.
+      if (this.emptyThread(from)) this.missingEmpty.set(from.id, from.runtimeRef);
+      else {
+        const resume = async () => {
+          if (this.toResume.get(from.id) !== resume) return;
+          if (this.findByThread(from.runtimeRef!)?.id === from.id) await this.resumeThread(handle, from, Promise.resolve(null));
+          if (this.toResume.get(from.id) === resume) this.toResume.delete(from.id);
+        };
+        this.toResume.set(from.id, resume);
+      }
+    }
+    this.state.delete(from.id);
+  }
+
+  async prepareSwitch(target: Session): Promise<string> {
+    const profile = this.profile(target.profileId);
+    const handle = await this.handleFor(profile.id, true);
+    const token = this.options.identities?.tokenFor(target.id);
+    // Until commit, looking up this id would still give the previous CLI's role card.
+    const developerInstructions = token ? this.options.roleInstructions?.({ id: target.id, title: target.title, taskId: target.taskId, topicId: target.topicId, squadId: target.squadId,
+      workspaceId: target.workspaceId, kind: target.kind === "fork" ? "fork" : "main", tools: target.options.tools }) : undefined;
+    const params = {
+      ...this.permissions(target.options), ...this.threadParams(profile, token),
+      ...(target.options.model ? { model: target.options.model } : {}),
+      ...(developerInstructions ? { developerInstructions } : {}),
+    };
+    if (target.runtimeRef) {
+      const { thread } = await handle.client.request("thread/resume", { threadId: target.runtimeRef, excludeTurns: true, ...params });
+      if (thread.id !== target.runtimeRef || thread.status.type === "active") {
+        await this.abortSwitch({ ...target, runtimeRef: thread.id });
+        throw new Error("目标 Codex 线程仍在运行或无法恢复");
+      }
+      return thread.id;
+    }
+    const workspace = this.store.getWorkspace(target.workspaceId);
+    if (!workspace) throw new Error("项目已经不存在");
+    const { thread } = await handle.client.request("thread/start", { cwd: workspace.path, ...params });
+    return thread.id;
+  }
+
+  switched(target: Session): void {
+    this.toResume.delete(target.id);
+    this.missingEmpty.delete(target.id);
+    this.state.delete(target.id);
+  }
+
+  async abortSwitch(target: Session): Promise<void> {
+    const handle = this.options.servers.handle?.(target.profileId);
+    if (handle && target.runtimeRef) await handle.client.request("thread/unsubscribe", { threadId: target.runtimeRef });
+  }
+
   /** Creates a main session in a task and starts its Codex thread; sends `text` as the first turn when given. */
   async startSession(input: { taskId: Id | null; topicId: Id | null; squadId?: Id; profileId: Id; workspace: Workspace; title?: string; text?: string; by?: MessageSender; options?: SessionOptions }): Promise<Session> {
     const profile = this.profile(input.profileId);
@@ -188,11 +251,20 @@ export class CodexRuntime extends RuntimeBase {
 
   /** `extra`: more input (a skill); `again`: the row of a message sent again (重新发送), reused instead of a new one. */
   private async send(sessionId: Id, text: string, images: readonly Attachment[], extra: readonly codex.v2.UserInput[], options: SendOptions = {}, again?: Id): Promise<{ mode: "start" | "steer" }> {
-    const session = this.writable(sessionId);
+    let session = this.writable(sessionId);
     const handle = await this.threadReady(session);
+    if (this.missingEmpty.get(sessionId) === session.runtimeRef && this.emptyThread(session)) {
+      const ref = await this.prepareSwitch({ ...session, runtimeRef: null });
+      if (this.store.getSession(sessionId)?.runtimeRef !== session.runtimeRef) {
+        await this.abortSwitch({ ...session, runtimeRef: ref });
+        throw new Error("会话已变化，请重新发送");
+      }
+      session = this.updateSession(sessionId, { runtimeRef: ref });
+      this.missingEmpty.delete(sessionId);
+    }
     const st = this.sessionState(sessionId);
     const input: codex.v2.UserInput[] = [...(text ? [{ type: "text" as const, text, text_elements: [] }] : []), ...images.map((a) => ({ type: "localImage" as const, path: a.path })), ...extra];
-    if (!session.title) this.updateSession(sessionId, { title: titleFromText(text) || "图片" });
+    if (!session.title) this.updateSession(sessionId, { title: titleFromText(stripSwitchHistory(text)) || "图片" });
     // The person's next message is the answer to request_user_input_async (the card, or typed by hand).
     this.asks.closeAsync(sessionId);
     const setDelivery = (itemId: Id, delivery: UserDelivery | undefined) => this.updateItem(itemId, (it) => (it.type === "user" ? withDelivery(it, delivery) : it));
@@ -695,10 +767,13 @@ export class CodexRuntime extends RuntimeBase {
   /** One thread of resubscribe; a failure is a line in the log (what is done in the session then says so itself). */
   private async resubscribeOne(handle: CodexServerHandle, s: Session, loaded: Promise<ReadonlySet<string> | null>): Promise<void> {
     try {
+      if (!s.runtimeRef || this.findByThread(s.runtimeRef)?.id !== s.id) return;
       // A restarted app-server loads the thread again; only then does the identity header need setting again. Without
       // its turns (R3-11, 2026-12-04): every live thread's whole history came back, to be parsed on the Host's event
       // loop right after it started, and only its status is read here (Studio keeps the items itself).
       const r = await this.resumeThread(handle, s, loaded);
+      if (this.findByThread(s.runtimeRef)?.id !== s.id) return;
+      this.missingEmpty.delete(s.id);
       // Turn events may have been missed while disconnected; take the status from the server's view.
       const active = (r.thread as { status?: { type?: string } }).status?.type === "active";
       const st = this.sessionState(s.id);
@@ -711,6 +786,10 @@ export class CodexRuntime extends RuntimeBase {
       // Cut off from outside (the Host or the app-server went down mid-turn): red until a message carries it on.
       if (!active && inTurn(current)) this.setStatus(s.id, "interrupted");
     } catch (err) {
+      if (s.runtimeRef && this.findByThread(s.runtimeRef)?.id === s.id && /no rollout found|thread not found/i.test(String(err)) && this.emptyThread(s)) {
+        this.missingEmpty.set(s.id, s.runtimeRef);
+        return;
+      }
       this.emit("log", `thread/resume failed for ${s.id}: ${String(err)}`);
     }
   }
@@ -823,6 +902,11 @@ export class CodexRuntime extends RuntimeBase {
     return { config: { ...codexAutoCompactConfig(this.store, this.store.getSession(sessionId)?.profileId), ...(ids ? McpIdentities.threadConfig(ids.tokenFor(sessionId)) : {}) } };
   }
 
+  /** Turns in Studio can belong to a previous channel. A resumed thread, even a fork, has its own rollout. */
+  private emptyThread(session: Session): boolean {
+    return sessionChannels(this.store, session.id).pending?.fresh ?? (session.kind === "main" && !this.store.findItems(session.id, "turn", {}, { limit: 1 }).length);
+  }
+
   /**
    * AMO MCP 瘦身 (plans/mcp-size.md「清单怎么跟上」, 2026-11-26): an app-server lists a thread's MCP tools when it loads the
    * thread, and not again (config/mcpServer/reload did nothing, 11-25). Unloaded — its last subscriber gone, thread/closed
@@ -832,7 +916,7 @@ export class CodexRuntime extends RuntimeBase {
    */
   private async reloadForAmoTools(session: Session, handle: CodexServerHandle): Promise<void> {
     const threadId = session.runtimeRef;
-    if (!threadId || session.writer !== "workbench" || !this.store.findItems(session.id, "turn", {}, { limit: 1 }).length) return;
+    if (!threadId || session.writer !== "workbench" || this.emptyThread(session)) return;
     if (!this.options.amoToolsStale?.(session.id)) return;
     let stop = (): void => undefined;
     const closed = new Promise<boolean>((resolve) => {

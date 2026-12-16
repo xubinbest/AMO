@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Session, SessionRuntime, Task } from "@amo-studio/protocol";
-import { composerCan, menuCan, runningWords } from "./sessionCan.js";
+import { channelSwitchBlock, composerCan, menuCan, runningWords } from "./sessionCan.js";
 import { canFork } from "./SessionThread.js";
 
 // R4-35 moved these from the runtime's name to what it says it can do, changing nothing the person sees: the conditions as
@@ -20,6 +20,23 @@ const sessions: Shown[] = RUNTIMES.flatMap((runtime) =>
 );
 
 describe("what a session's menu and composer offer (R4-35)", () => {
+  it("switches channels only between turns on writable local sessions, including forks", () => {
+    const idle = { runtime: "codex", kind: "main", status: "idle", writer: "workbench", archivedAt: null } as const;
+    for (const status of ["idle", "completed", "interrupted", "error"] as const) {
+      expect(channelSwitchBlock({ ...idle, status })).toBeNull();
+      expect(channelSwitchBlock({ ...idle, kind: "fork", status })).toBeNull();
+    }
+    for (const status of ["running", "awaiting-approval", "awaiting-answer", "awaiting-review"] as const) expect(channelSwitchBlock({ ...idle, status })).toBeTruthy();
+    for (const writer of ["terminal-shared", "terminal-handoff", "archived"] as const) expect(channelSwitchBlock({ ...idle, writer })).toBeTruthy();
+    expect(channelSwitchBlock({ ...idle, archivedAt: "2026-12-16T10:00:00.000Z" })).toBeTruthy();
+    expect(channelSwitchBlock({ ...idle, runtime: "remote" })).toBeTruthy();
+    expect(channelSwitchBlock({ ...idle, kind: "sub" })).toBeTruthy();
+    expect(channelSwitchBlock({ ...idle, wake: { loop: { at: "", reason: "", prompt: "" } } })).toContain("停止循环");
+    const limit = { resetsAt: null, message: "", autoContinue: true };
+    expect(channelSwitchBlock({ ...idle, wake: { limit } })).toContain("自动继续");
+    expect(channelSwitchBlock({ ...idle, wake: { limit: { ...limit, autoContinue: false } } })).toBeNull();
+  });
+
   it.each(RUNTIMES)("%s: the ⋯ menu as before", (runtime) => {
     for (const s of sessions.filter((x) => x.runtime === runtime)) {
       // A copy runs on what the other computer names, or that is not known.

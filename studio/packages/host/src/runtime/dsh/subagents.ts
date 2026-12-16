@@ -139,6 +139,13 @@ export class DshSubagents {
     this.watch(child, row?.id ?? null, null);
   }
 
+  /** Completed agents stay watched in case DSH sends them another message. */
+  busy(rootId: Id): boolean {
+    for (const p of this.pending.values()) if (this.rootOf(p.childId) === rootId) return true;
+    for (const w of this.watched.values()) if (w.rootId === rootId && (w.turn || this.core.store.getSession(w.childId)?.status === "running")) return true;
+    return false;
+  }
+
   /** The process of main session `rootId` ended: what its agents last wrote is read, those still running stopped. */
   stopTree(rootId: Id): void {
     for (const [key, p] of this.pending) {

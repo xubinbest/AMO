@@ -61,6 +61,13 @@ function make(): AgyWake {
 const wakeOf = () => store.getSession(session.id)!.wake;
 
 describe("AgyWake", () => {
+  it("does not wake a session that now belongs to another runtime", async () => {
+    wake.limitHit(session.id, RESET, "q");
+    store.updateSession(session.id, { runtime: "codex", profileId: "codex-default", runtimeRef: "codex-1" });
+    await vi.advanceTimersByTimeAsync(Date.parse(RESET) - T0.getTime() + AGY_LIMIT_GRACE_MS);
+    expect(sent).toEqual([]);
+  });
+
   it("waits for the reset, then sends Studio's message once, a minute after it", async () => {
     wake.limitHit(session.id, RESET, "Individual quota reached. … Resets in 3h53m40s.");
     expect(wakeOf()).toEqual({ limit: { resetsAt: RESET, message: "Individual quota reached. … Resets in 3h53m40s.", autoContinue: true } });

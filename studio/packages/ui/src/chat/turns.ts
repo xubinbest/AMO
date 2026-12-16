@@ -1,4 +1,4 @@
-import type { SessionItem, ToolKind, TurnUsage } from "@amo-studio/protocol";
+import { CHANNEL_SWITCHED, type SessionItem, type ToolKind, type TurnUsage } from "@amo-studio/protocol";
 
 // How a session's items read as a conversation, after DSH's chat (ui-chat conversation-nodes):
 // each turn is the person's message, the work (thinking and tool calls, foldable), the final answer and a footer.
@@ -31,6 +31,9 @@ export interface Segment {
 }
 
 export const turnIdOf = (item: SessionItem): string | undefined => (item.type === "turn" ? item.turnId : item.raw?.turnId);
+
+/** Earlier items are still visible, but belong to a different native conversation. */
+export const lastChannelSwitch = (items: readonly SessionItem[]): number => items.findLast((i) => i.type === "notice" && i.raw?.method === CHANNEL_SWITCHED)?.seq ?? 0;
 
 const isMember = (item: SessionItem): item is ProcessMember =>
   item.type === "reasoning" || item.type === "tool" || item.type === "subagent" || (item.type === "approval" && item.state !== "pending");
@@ -384,6 +387,9 @@ export function sessionStats(items: readonly SessionItem[]): { turns: number; st
           context = { used: i.usage.context, window, percent: window ? Math.min(100, Math.round((i.usage.context / window) * 100)) : null };
         }
       }
+    } else if (i.type === "notice" && i.raw?.method === CHANNEL_SWITCHED) {
+      // Totals belong to the Studio session, context size to the native thread that reported it.
+      context = null;
     } else if (i.type === "tool") steps++;
     else if (i.type === "subagent" && i.usage) subTokens += totalTokens(i.usage);
   }

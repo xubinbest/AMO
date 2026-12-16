@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionItem } from "@amo-studio/protocol";
+import { CHANNEL_SWITCHED, type SessionItem } from "@amo-studio/protocol";
 import { backgroundToShow, latestSuggestion } from "./ComposerExtras.js";
 import { compactionLabel } from "./CliRows.js";
 
@@ -32,6 +32,16 @@ describe("composer extras", () => {
     expect(latestSuggestion([suggestion, turn, bg("running")])).toBe("再跑一遍测试");
     expect(latestSuggestion([suggestion, user])).toBeNull();
     expect(latestSuggestion([])).toBeNull();
+  });
+
+  it("does not ask a different CLI for old command output or offer the former channel's suggestion", () => {
+    const old = bg("completed", "2026-10-14T00:55:00.000Z");
+    const suggestion: SessionItem = { ...base(), type: "suggestion", text: "好" };
+    const switched: SessionItem = { ...base(), type: "notice", level: "info", message: "切换渠道", raw: { runtime: "codex", method: CHANNEL_SWITCHED } };
+    const current = bg("running");
+    const items = [old, suggestion, switched, current];
+    expect(latestSuggestion(items)).toBeNull();
+    expect(backgroundToShow(items, Date.parse("2026-10-14T01:00:00.000Z"), new Set())).toEqual([current]);
   });
 
   it("words a compaction by how it went", () => {

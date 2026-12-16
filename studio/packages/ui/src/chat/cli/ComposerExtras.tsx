@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { BackgroundOutput, SessionItem } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../../host/client.js";
-import { formatDuration } from "../turns.js";
+import { formatDuration, lastChannelSwitch } from "../turns.js";
 import { IconChevronDown, IconChevronRight, IconTerminal, IconX } from "../icons.js";
 import { readStored, writeStored } from "../../lib/stored.js";
 
@@ -16,9 +16,10 @@ const STATE_LABEL: Record<BackgroundItem["state"], string> = { running: "运行�
 
 /** Background commands to list: running ones, and ones that ended a little while ago. */
 export function backgroundToShow(items: readonly SessionItem[], now: number, dismissed: ReadonlySet<string>): BackgroundItem[] {
+  const after = lastChannelSwitch(items);
   return items.filter(
     (i): i is BackgroundItem =>
-      i.type === "background" && !dismissed.has(i.id) && (i.state === "running" || (!!i.endedAt && now - Date.parse(i.endedAt) < KEEP_FINISHED_MS)),
+      i.type === "background" && i.seq > after && !dismissed.has(i.id) && (i.state === "running" || (!!i.endedAt && now - Date.parse(i.endedAt) < KEEP_FINISHED_MS)),
   );
 }
 

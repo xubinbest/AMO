@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { createSdkMcpServer, deleteSession, forkSession, getSessionInfo, getSessionMessages, query, renameSession, tool, type HookCallbackMatcher, type HookEvent, type SDKMessage, type SDKSessionInfo, type SDKUserMessage, type SlashCommand as SdkSlashCommand } from "@anthropic-ai/claude-agent-sdk";
+import { stripSwitchHistory } from "../../core/switch-history.js";
 import { inTurn, titleFromText, parseSlashCommand, type ApprovalDecision, type Attachment, type ChatSettings, type Id, type ModelOption, type ModelProfile, type ProfileChoices, type QuestionReply, type Session, type SessionItem, type SessionOptions, type UserDelivery, type SlashCommandList, type SlashCommandResult, type Workspace, type AccountStaying, type AccountUsage, type McpApply, type OutsideSessionList, type OutsideSessionPreview, type MessageSender } from "@amo-studio/protocol";
 import { step } from "../../core/stalls.js";
 import { readChatSettings } from "../chat-settings.js";
@@ -18,6 +19,7 @@ import { claudeAutoCompactEnv } from "../compact.js";
 import { spawnClaudeProcess } from "../priority.js";
 import { localClaudeHome, readClaudeLogin, rememberSessionLogin, sessionClaudeLogin } from "./claude-login.js";
 import { keepsProcess, studioCanWake } from "./wake.js";
+import { sessionChannels } from "../../core/session-channels.js";
 import { AccountMoves } from "../account-moves.js";
 import { shellHelpEnv } from "../agent-env.js";
 import { agentsMdInstructions } from "./project-instructions.js";
@@ -422,7 +424,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     if (slash) this.lastCommand.set(sessionId, slash.name);
     // Read the images first: a missing file fails the send before anything is shown or queued.
     const content = messageContent(text, images);
-    if (!session.title) this.updateSession(sessionId, { title: titleFromText(text) || "图片" });
+    if (!session.title) this.updateSession(sessionId, { title: titleFromText(stripSwitchHistory(text)) || "图片" });
     return this.deliver(session, content, options, (mode, delivery) => {
       const shown = images.map((a) => ({ id: a.id, path: a.path }));
       return this.appendItem(sessionId, { type: "user", text, ...(shown.length ? { images: shown } : {}), ...(delivery ? { delivery } : {}), ...(options.by ? { by: options.by } : {}) }, { method: mode === "queue" ? "user/queued" : "user" }).id;
@@ -439,7 +441,8 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     await this.closing.get(sessionId);
     await this.leaveOldAccount(sessionId);
     if (this.options.isolated && !this.live.has(sessionId) && this.isSubscription(this.profile(session.profileId))) await this.accounts.requireOfficial();
-    const live = this.ensureLive(session, options.startOver === true);
+    const handoff = !!sessionChannels(this.store, sessionId).pending;
+    const live = this.ensureLive(session, options.startOver === true, handoff);
     // Not into a `/` command (what follows one is the command's): the message after it says so.
     if (live.startedOver && !(typeof content === "string" && parseSlashCommand(content))) {
       live.startedOver = false;
@@ -454,6 +457,17 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
       const relisted = this.alignAmoTools(sessionId, live);
       if (relisted) live.ready = live.ready.then(() => relisted);
     }
+    // A successful send consumes the one-off handoff. Do not even add the person's row until this CLI
+    // has started and accepted the selected permission mode (in particular, plan after read-only).
+    if (handoff) {
+      try {
+        await withTimeout(Promise.all([live.ready, live.q.initializationResult()]).then(() => live.q.setPermissionMode(claudePermissionMode(session.options.permission))), 20_000);
+        if (live.finished || this.live.get(sessionId) !== live) throw new Error("Claude 进程已退出");
+      } catch (err) {
+        if (this.live.get(sessionId) === live) void this.close(sessionId);
+        throw new Error(`Claude 启动或设置审批方式失败，交接记录尚未发送：${firstLine(err)}`);
+      }
+    }
     if (!live.running) this.turns.started(sessionId, live, "person");
     const itemId = item(mode, mode === "queue" && live.capabilities.has("msg_lifecycle_v1") ? "waiting" : undefined);
     const uuid = randomUUID();
@@ -461,7 +475,13 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     this.clearIdle(live);
     // Goes in once the permission mode is in force, without waiting for it here: a new session's process takes a few
     // seconds to come up, and the caller (开始, 新会话) is not held for it (2026-10-23). Sends queue up in order on it.
-    void live.ready.then(() => live.push({ content, uuid }));
+    if (handoff) {
+      live.push({ content, uuid });
+      // The CLI reports queued/started before the API responds. A process that died taking the
+      // input must not clear the handoff. Older CLIs have no lifecycle event (atCli is bounded).
+      await this.atCli(live, uuid);
+      if (live.finished) throw new Error("Claude 在接收消息时退出了，请核对记录后重新发送");
+    } else void live.ready.then(() => live.push({ content, uuid }));
     // 立即发送 from the composer (Ctrl+Enter, 2026-11-02): the running turn gives way to it, as the button under a
     // waiting message does. 2026-11-03 (问题 #16, "it seems to hang a long time"): it went as a `priority: "now"` message,
     // which CLI 2.1.304 only lets through at once while a shell command is in its first second or two — after that the
@@ -830,6 +850,28 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     return changed;
   }
 
+  async releaseSwitch(from: Session): Promise<void> {
+    const live = this.live.get(from.id);
+    if (live && this.stays(from.id, live)) throw new Error("Claude 仍在运行或等待后台任务结束，请稍后再试");
+    await this.close(from.id);
+    this.skillNames.delete(from.id);
+    this.lastCommand.delete(from.id);
+  }
+
+  async prepareSwitch(target: Session): Promise<string> {
+    const profile = this.profile(target.profileId);
+    if (this.options.isolated && this.isSubscription(profile)) await this.accounts.requireOfficial();
+    requireClaudeCode();
+    const home = this.newHome(profile);
+    claudeEnv(profile, this.options.providers, this.options.credentials, home, this.options.baseEnv);
+    if (target.runtimeRef && !hasTranscript(target.runtimeRef, home)) throw new Error("找不到目标渠道之前的 Claude 对话，请检查登录账号和记录。当前渠道未改变。");
+    return target.runtimeRef ?? randomUUID();
+  }
+
+  switched(target: Session): void {
+    rememberSessionLogin(this.store, target.id, this.newHome(this.profile(target.profileId)).login);
+  }
+
   async putAway(changed: readonly Session[]): Promise<void> {
     // Claude 多账号的排查 (2026-11-12, 那边: 归档的会话是不是还在跑): what was alive when it was archived.
     const alive = changed.filter((s) => this.live.has(s.id));
@@ -1003,6 +1045,8 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
    */
   private whyForgotten(session: Session): string | null {
     if (!session.runtimeRef) return null;
+    // Replies visible above the first message to this fresh Claude id came from other channels.
+    if (sessionChannels(this.store, session.id).pending?.fresh) return null;
     const [reply] = this.store.findItems(session.id, "agent", {}, { newest: true, limit: 1 });
     const [over] = this.store.findItems(session.id, "notice", { "raw.method": STARTED_OVER }, { newest: true, limit: 1 });
     if (!reply || (over && over.seq > reply.seq)) return null;
@@ -1028,7 +1072,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     return ref;
   }
 
-  private ensureLive(session: Session, startOver = false): Live {
+  private ensureLive(session: Session, startOver = false, deferPermission = false): Live {
     const existing = this.live.get(session.id);
     if (existing) return existing;
     const lost = this.lostMemory(session.id);
@@ -1136,7 +1180,7 @@ export class ClaudeRuntime extends RuntimeBase implements SessionRuntimeApi {
     // With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB the CLI starts in "default" whatever --permission-mode says (CLI 2.1.296,
     // checked in S12-B); switching once it runs works, so a session in another mode switches before its first message.
     const mode = claudePermissionMode(session.options.permission);
-    if (mode !== "default") {
+    if (mode !== "default" && !deferPermission) {
       live.ready = live.q.setPermissionMode(mode).catch((err: unknown) => {
         this.emit("log", `could not set the permission mode of ${session.id}: ${String(err)}`);
       });

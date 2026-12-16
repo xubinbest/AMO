@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { REMOTE_MCP_SINCE, type McpApply, type McpSessionState, type Session } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { EntryLine, openMcpSettings, useMcpChanges } from "./shared.js";
@@ -12,14 +12,18 @@ import { EntryLine, openMcpSettings, useMcpChanges } from "./shared.js";
  */
 export function useSessionMcp(link: HostLink, session: Session, remoteOk = false) {
   const [state, setState] = useState<McpSessionState | null>(null);
+  // A slow reply from the former channel must not replace the new channel's MCP choices.
+  const request = useRef(0);
+  useEffect(() => setState(null), [session.id, session.profileId]);
   const own = JSON.stringify(session.options.mcp ?? {});
   const refresh = useCallback(() => {
+    const mine = ++request.current;
     if (session.runtime === "remote" && !remoteOk) return;
     call(link, "GET /api/sessions/:id/mcp", { id: session.id })
-      .then(setState)
+      .then((next) => { if (mine === request.current) setState(next); })
       .catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- read again when the session's own choices change
-  }, [link, session.id, session.runtime, own, remoteOk]);
+  }, [link, session.id, session.profileId, session.runtime, own, remoteOk]);
   useEffect(refresh, [refresh]);
   useMcpChanges(refresh);
   return { state, setState, refresh };

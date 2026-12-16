@@ -260,6 +260,20 @@ export class ChannelRegistry {
     return this.stored().map((c) => this.view(c));
   }
 
+  /** Consent to forward history covers these sites, including every possible route member. No credential reads. */
+  destination(id: string) {
+    const channels = this.stored();
+    const channel = channels.find((c) => c.id === id);
+    if (!channel) return null;
+    const members = channel.route?.members ?? [id];
+    const sites = (channel.route?.failover ? members : members.slice(0, 1)).map((member) => {
+      const c = channels.find((x) => x.id === member);
+      if (!c || c.route || !c.baseUrl) throw new ChannelError("conflict", "渠道地址不可用，请先检查渠道设置");
+      return { id: c.id, label: c.label, baseUrl: c.baseUrl };
+    });
+    return { sites, failover: channel.route?.failover };
+  }
+
   routeStatus(id: string) {
     const route = this.require(id).route;
     return route ? this.router.status(id, route) : [];

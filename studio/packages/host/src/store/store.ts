@@ -346,7 +346,7 @@ export class Store extends DocumentStore {
   }
 
   /** The sessions sharing this session's owner; with none (R3-25), the others without one: its tree is among them. */
-  private ownerSessions(s: Session): Session[] {
+  ownerSessions(s: Session): Session[] {
     if (s.taskId) return this.listSessions({ taskId: s.taskId });
     if (s.topicId) return this.listSessions({ topicId: s.topicId });
     if (s.squadId) return this.listSessions({ squadId: s.squadId });
@@ -366,7 +366,7 @@ export class Store extends DocumentStore {
   }
 
   /** `wake: null` (or one with neither part) clears it. */
-  updateSession(id: Id, patch: Partial<Pick<Session, "title" | "status" | "writer" | "runtimeRef" | "profileId" | "options" | "wake">>): Session {
+  updateSession(id: Id, patch: Partial<Pick<Session, "title" | "status" | "writer" | "runtime" | "runtimeRef" | "profileId" | "options" | "wake">>): Session {
     const s = this.getSession(id);
     if (!s) throw new Error(`session ${id} not found`);
     const at = this.timestamp();
@@ -376,8 +376,8 @@ export class Store extends DocumentStore {
     const wake = patch.wake === undefined ? s.wake : patch.wake;
     const next: Session = { ...rest, ...(wake && (wake.loop || wake.limit) ? { wake } : {}) };
     this.db
-      .prepare("UPDATE sessions SET title = ?, status = ?, writer = ?, runtime_ref = ?, profile_id = ?, options = ?, wake = ?, updated_at = ?, ended_at = ? WHERE id = ?")
-      .run(next.title, next.status, next.writer, next.runtimeRef, next.profileId, JSON.stringify(next.options), next.wake ? JSON.stringify(next.wake) : null, next.updatedAt, next.endedAt ?? null, id);
+      .prepare("UPDATE sessions SET title = ?, status = ?, writer = ?, runtime = ?, runtime_ref = ?, profile_id = ?, options = ?, wake = ?, updated_at = ?, ended_at = ? WHERE id = ?")
+      .run(next.title, next.status, next.writer, next.runtime, next.runtimeRef, next.profileId, JSON.stringify(next.options), next.wake ? JSON.stringify(next.wake) : null, next.updatedAt, next.endedAt ?? null, id);
     return next;
   }
 

@@ -1593,7 +1593,7 @@ describe("远程选 MCP between two Hosts (2026-11-17)", () => {
     a.service.mcp.create({ name: "figma", spec: { type: "stdio", command: "npx", args: ["figma-mcp-secret-arg"], env: { FIGMA_KEY: "sk-secret-123" } }, note: "设计稿" });
     a.service.mcp.create({ name: "webtool", spec: { type: "http", url: "https://mcp.example.com/x", headers: { Authorization: "Bearer tok-456" } }, on: false });
     // Sessions on "c" start on the runtime's "p", with the options A gave them.
-    const runtime = a.service.runtime as CodexRuntime;
+    const runtime = a.service.runtime;
     const start = runtime.startSession.bind(runtime);
     runtime.startSession = (input) => start({ ...input, profileId: input.profileId === "c" ? "p" : input.profileId });
     return pair;

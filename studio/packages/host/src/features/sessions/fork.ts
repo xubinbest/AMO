@@ -1,5 +1,6 @@
 import { capabilitiesOf, type ForkTurn, type SessionItem, type SessionRuntime } from "@amo-studio/protocol";
 import { STARTED_OVER } from "../../runtime/runtime.js";
+import { SWITCHED } from "../../core/session-channels.js";
 
 // 分支 精确到每轮 (2026-11-10, plans/done/session-fork.md): which turns of a session can be forked through, and the items
 // the new session starts with — the conversation through that turn, as the model will remember it.
@@ -41,6 +42,8 @@ const excerpt = (text: string) => {
 /** The session's turns, oldest first, with whether each can be forked through and why not. */
 export function forkTurns(items: readonly SessionItem[], runtime: SessionRuntime): Array<ForkTurn & { forkPoint?: string }> {
   const spans = cuts(items);
+  // Turn ids before a channel switch may belong to a different native thread or even a different CLI.
+  const switched = items.findLastIndex((i) => i.type === "notice" && i.raw?.method === SWITCHED);
   const can = capabilitiesOf(runtime);
   // R4-16: what came before it is not in Claude's record any more.
   const over = runtime === "claude" ? items.findLastIndex((i) => i.type === "notice" && i.raw?.method === STARTED_OVER) : -1;
@@ -55,6 +58,8 @@ export function forkTurns(items: readonly SessionItem[], runtime: SessionRuntime
         ? can.noFork
         : turn.state === "running"
           ? "这一轮还在跑，等它结束再分支"
+          : at < switched
+            ? "这一轮属于切换前的对话，请从切换后的轮次分支"
           : at < over
             ? "Claude 那边没有这一轮的记录了，不能从这里分支"
           : can.forkNeedsPoint && !turn.forkPoint && !latest

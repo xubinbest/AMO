@@ -93,7 +93,7 @@ export class AgyWake {
 
   private async fire(sessionId: Id, plannedAt: number): Promise<void> {
     const session = this.deps.store.getSession(sessionId);
-    if (!session || session.archivedAt || session.writer !== "workbench") return;
+    if (!session || session.runtime !== "agy" || session.archivedAt || session.writer !== "workbench") return;
     const at = this.due(session);
     // Changed since, or not yet: armed again for what holds now.
     if (at === null || at !== plannedAt || at > this.deps.now().getTime()) return this.arm(sessionId);

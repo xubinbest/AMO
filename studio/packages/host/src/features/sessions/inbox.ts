@@ -194,7 +194,8 @@ export class SessionInbox extends Feature {
       await this.sessions.sendMessage(sessionId, text, [], [], { by: origin?.sessionId ? { kind: "session", sessionId: origin.sessionId } : STUDIO });
       return { delivered: true, waiting: 0 };
     }
-    const role = this.sessions.roleUpdate(sessionId, text);
+    // A held row cannot consume the role card owed to the human's first message on the new channel.
+    const role = this.sessions.switches.waiting(sessionId) ? { lines: [], told: () => undefined } : this.sessions.roleUpdate(sessionId, text);
     const item = this.append(s, this.sessions.withRole(text, role.lines), origin);
     role.told();
     this.remember(sessionId);
@@ -206,6 +207,7 @@ export class SessionInbox extends Feature {
 
   /** 立即发送 on a held row: it goes now — into the running turn as the person's would, which then gives way to it. */
   async sendNow(sessionId: Id, itemId: Id, options: SendOptions = {}): Promise<void> {
+    this.sessions.switches.requireReady(sessionId);
     const item = this.store.getItem(itemId);
     if (item?.type !== "user" || item.sessionId !== sessionId || item.delivery !== "held") return;
     const rt = this.runtime;
@@ -243,7 +245,7 @@ export class SessionInbox extends Feature {
 
   /** The person stopped it and has not written since (协作 counts its agent 等主人 then, 2026-11-23). */
   isPaused(sessionId: Id): boolean {
-    return this.paused.has(sessionId);
+    return this.paused.has(sessionId) || this.sessions.switches.waiting(sessionId);
   }
 
   /** The session's held rows, oldest first. */
@@ -276,7 +278,7 @@ export class SessionInbox extends Feature {
       for (const it of held) this.mark(it.id, "unsent");
       return this.forget(sessionId);
     }
-    if (this.paused.has(sessionId)) return;
+    if (this.isPaused(sessionId)) return;
     // The person is writing here: with their message (resume), or once the box has been still (typed's timer).
     if (this.typing.has(sessionId) && !withTurn) return;
     if (!free(s) && !(withTurn && s.status === "running" && writable(s))) return;

@@ -231,6 +231,22 @@ export interface ModelPrefs {
   permission?: string;
 }
 
+export interface SessionSwitchTarget {
+  profileId: Id;
+  model?: string;
+}
+
+/** Only this exact selection and history can be confirmed. No native record or credentials leave the Host. */
+export interface SessionSwitchPreview {
+  token: string;
+  /** The actual third-party endpoints covered by the token. Built-in profiles have none. */
+  sites: { id: Id; label: string; baseUrl: string }[];
+  history: string;
+  omitted: number;
+  resume: boolean;
+  options: SessionOptions;
+}
+
 /** A saved combination for one-click switching: a profile plus its model, effort and permissions. */
 export interface SessionPreset {
   id: Id;
@@ -1270,6 +1286,8 @@ export interface HostRoutes
   "POST /api/sessions/:id/auto-title": { req: void; res: Session };
   /** Switches the session's model, effort or permissions (null clears back to the default). Codex: from the next turn. */
   "PATCH /api/sessions/:id/options": { req: { model?: string | null; effort?: string | null; permission?: string | null; fast?: boolean | null }; res: Session };
+  "POST /api/sessions/:id/switch-preview": { req: SessionSwitchTarget; res: SessionSwitchPreview };
+  "POST /api/sessions/:id/switch": { req: SessionSwitchTarget & { token: string }; res: Session };
   /** Archives the session together with its forks and subagents; returns every session changed. */
   "POST /api/sessions/:id/archive": { req: void; res: Session[] };
   "POST /api/sessions/:id/unarchive": { req: void; res: Session[] };

@@ -9,6 +9,7 @@ import { startHost, type RunningHost } from "../../host-process.js";
 import { FakeServers } from "../codex/fake-servers.test-support.js";
 import { StaticCredentialReader } from "../credentials.js";
 import { AGY_PROFILE_ID } from "../profiles.js";
+import { PERSON } from "../runtime.js";
 import { accountKey } from "./accounts.js";
 import { AGY_QUOTA_KEY } from "./install.js";
 
@@ -101,6 +102,34 @@ describe("macOS Antigravity via the official CLI protocol", () => {
   const statusOf = (host: RunningHost) => call<AgyStatus>(host, "GET", "/api/agy");
   const file = (leaf: string) => join(root, "agy-home", `fake-agy-${leaf}`);
   const choices = (host: RunningHost) => call<ProfileChoices>(host, "GET", `/api/profiles/${AGY_PROFILE_ID}/choices`);
+
+  it("prepares a channel switch only after CLI validation, resumes an empty session, and never writes a turn before sending", async () => {
+    const host = await boot({ platform: "darwin", env: { FAKE_AGY_REFUSE_VALUE: "medium" } });
+    const runtime = host.service.options.agy!;
+    const store = host.service.store;
+    const s = await start(host, "第一句", { model: "gemini-3.8-flash", effort: "high" });
+    await idle(host, s.id);
+    const previous = store.getSession(s.id)!;
+    const ids = (await items(host, s.id)).map((it) => it.id);
+    await runtime.releaseSwitch(previous);
+    const options = { model: "gemini-3.8-flash", effort: "low" };
+    const target = { ...previous, runtimeRef: null, options };
+    await expect(runtime.prepareSwitch({ ...target, options: { ...options, effort: "medium" } })).rejects.toThrow(/ACP/);
+    const runtimeRef = await runtime.prepareSwitch(target);
+    expect(runtimeRef).not.toBe(previous.runtimeRef);
+    expect(await runtime.prepareSwitch({ ...target, runtimeRef })).toBe(runtimeRef);
+    expect(store.getSession(s.id)).toEqual(previous);
+    expect((await items(host, s.id)).map((it) => it.id)).toEqual(ids);
+    expect(store.listSessions()).toHaveLength(1);
+    store.updateSession(s.id, { runtimeRef, options });
+    await runtime.sendMessage(s.id, "[[env]]", [], { by: PERSON });
+    await idle(host, s.id);
+    expect(await lastReply(host, s.id, 2)).toContain("model=gemini-3.8-flash thought=low");
+    await runtime.sendMessage(s.id, "[[slow]]", [], { by: PERSON });
+    await expect(runtime.releaseSwitch(previous)).rejects.toMatchObject({ code: "conflict" });
+    await runtime.interrupt(s.id);
+    await idle(host, s.id);
+  });
 
   it("only authenticates on request, shares the CLI default, and refreshes usage --json once signed in", async () => {
     const host = await boot({ platform: "darwin", env: { FAKE_AGY_NEEDS_LOGIN: "1" } });
@@ -1013,6 +1042,7 @@ describe("agy runtime", () => {
         const work = await signedIn(host, "工作号");
         const s = await start(host, "[[workflow-later]]");
         await idle(host, s.id);
+        await expect(host.service.options.agy!.releaseSwitch(s)).rejects.toMatchObject({ code: "conflict" });
         await use(host, work);
         expect((await accountsOf(host)).staying).toMatchObject([{ sessionId: s.id, why: "background" }]);
         await send(host, s.id, "[[who]]");

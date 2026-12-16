@@ -7,7 +7,7 @@ import { HostError, isRemoteCopy, optionValue, boundedText, REPORT_WHEN_KEY, TER
 import { notPurging } from "../../core/purging.js";
 import { Feature } from "../../core/feature.js";
 import { startedPeer } from "../../core/owner.js";
-import { acpCardDue, branchCardDue, roleUpdate, threadCardDue, wholeCardDue } from "../../core/role.js";
+import { acpCardDue, branchCardDue, recordRole, roleUpdate, threadCardDue, wholeCardDue } from "../../core/role.js";
 import { memberOfLead, personTyped, readSquads } from "../../core/squads.js";
 import { COMPACTED_LINE, coworkCompaction } from "../../core/cowork.js";
 import { roleCard } from "../guide/role.js";
@@ -18,6 +18,8 @@ import { readReviewProgress, reviewProgressHint } from "../../core/reviewprogres
 import { coworkHint } from "../../core/cowork.js";
 import { fillDefaults, readModelPrefs } from "../../core/model-prefs.js";
 import { SessionInbox } from "./inbox.js";
+import { SessionSwitches } from "./switch.js";
+import { AGY_DEFAULT_PERMISSION, CLAUDE_DEFAULT_PERMISSION, CODEX_DEFAULT_PERMISSION, DSH_DEFAULT_PERMISSION } from "../../runtime/choices.js";
 import { readSetups, rememberSetups } from "./setups.js";
 import { forkTurns, itemsThrough } from "./fork.js";
 import { newId, type SessionItemInput, type Store } from "../../store/store.js";
@@ -74,9 +76,10 @@ export function reportWhenOf(v: unknown): ReportWhen | null {
 }
 
 /** Sessions: conversation, approvals, branches, archive, names and options, terminals. */
-export class SessionsFeature extends Feature<"attachments" | "collab" | "config" | "mcp" | "remote" | "review" | "tasks"> {
+export class SessionsFeature extends Feature<"attachments" | "channels" | "collab" | "config" | "mcp" | "remote" | "review" | "tasks"> {
   /** Messages from agents and from Studio: held until the session is free (inbox.ts). */
   readonly inbox = new SessionInbox(this.host, this);
+  readonly switches = new SessionSwitches(this.host, this.inbox, switchPermission);
 
   /** Terminals that hold a Claude session (handoff); closing one gives the session back. */
   private readonly handoffs = new Map<Id, TerminalHandle>();
@@ -108,6 +111,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
 
   /** Changes some of the session's options; null (or "") clears one back to the profile's default. */
   updateSessionOptions(sessionId: Id, patch: unknown): Promise<Session> {
+    this.switches.requireNotSending(sessionId);
     const s = this.store.getSession(sessionId);
     if (!s) throw new HostError("not_found", `session ${sessionId} not found`);
     const next = patchOptions(s.options, patch);
@@ -201,7 +205,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     slow.unref?.();
     let result: { mode: SendMode };
     try {
-      result = await this.wrap(() => this.runtime.sendMessage(sessionId, composeRoleUpdate(text ?? "", update.lines), images, options));
+      result = await this.switches.send(sessionId, composeRoleUpdate(text ?? "", update.lines), options, (input) => this.wrap(() => this.runtime.sendMessage(sessionId, input, images, options)));
     } catch (err) {
       this.log(`${sessionId} (${runtime}): a message from the person failed after ${Date.now() - started} ms: ${err instanceof Error ? err.message : String(err)}`);
       throw err;
@@ -222,6 +226,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     // One held in the inbox (2026-11-04): it goes now, and the running turn gives way to it. A copy's held row is held
     // in A's inbox (2026-11-12): A's sendNow does that there, as for a waiting one.
     if (s.runtime !== "remote" && item?.type === "user" && item.sessionId === sessionId && item.delivery === "held") return this.inbox.sendNow(sessionId, itemId, options);
+    if (item) this.switches.requireCurrent(sessionId, item.seq);
     const rt = this.runtime;
     if (!rt.sendNow) throw new HostError("bad_request", "this Host cannot send a waiting message now");
     await this.wrap(() => rt.sendNow!(sessionId, itemId, options));
@@ -243,6 +248,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
     const item = this.store.getItem(itemId);
     if (item?.type !== "user" || item.sessionId !== sessionId) throw new HostError("not_found", `message ${itemId} not found`);
     if (item.delivery === "withdrawn") return;
+    this.switches.requireCurrent(sessionId, item.seq);
     // Only the person's own: what an agent or Studio put in is withdrawn by its sender (mailbox_send, session_send).
     if (messageOrigin(item)) throw new HostError("bad_request", "这条不是你发的，由发它的一方撤回");
     const already = "模型已经读到这条了，撤不回：要改口就再发一条";
@@ -254,9 +260,11 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
 
   /** 重新发送 a message its process never read, with the pictures it had (those still kept here). */
   async resend(sessionId: Id, itemId: Id, options: SendOptions = {}): Promise<{ mode: SendMode }> {
+    this.switches.requireReady(sessionId);
     this.requireSession(sessionId);
     const item = this.store.getItem(itemId);
     if (item?.type !== "user" || item.sessionId !== sessionId) throw new HostError("not_found", `message ${itemId} not found`);
+    this.switches.requireCurrent(sessionId, item.seq);
     const images = (item.images ?? []).flatMap((i) => {
       if (!i.id) return [];
       try {
@@ -322,8 +330,19 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
 
   /** The whole card a session's next message must carry (core/role.ts), a Codex one's with AMO's general part when it lacks that. */
   private wholeCard(s: Session): { text: string; general: string; told: () => void } | null {
-    const card = s.runtime === "claude" || s.runtime === "codex" || s.runtime === "dsh" ? roleCard(this.host, s.id) : "";
+    const switchedAcp = (s.runtime === "dsh" || s.runtime === "agy") && this.switches.waiting(s.id);
+    const card = s.runtime === "claude" || s.runtime === "codex" || s.runtime === "dsh" || switchedAcp ? roleCard(this.host, s.id) : "";
     if (!card) return null;
+    // ACP first connects to AMO during resume, after this message has been composed. Deliver the
+    // current role now and check for a truncated DSH card only once the message has gone through.
+    if (switchedAcp) {
+      const told = () => {
+        const cut = s.runtime === "dsh" ? acpCardDue(this.host, s.id) : null;
+        if (cut) cut.told();
+        else recordRole(this.host, s.id);
+      };
+      return { text: `${WHOLE_CARD_LINE}\n\n${card}`, general: "", told };
+    }
     if (s.runtime === "codex") {
       const due = threadCardDue(this.host, s.id);
       const general = due?.general ? amoInstructions(this.f) : "";
@@ -379,6 +398,7 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
    * changed as asked. It starts with the conversation's items up to there, as the model remembers it.
    */
   async fork(sessionId: Id, body: unknown = {}): Promise<Session> {
+    this.switches.requireReady(sessionId);
     const s = this.requireSession(sessionId);
     if (s.archivedAt) throw new HostError("read_only", "archived sessions cannot be forked");
     // 远程分支 (2026-11-12): a copy's branch is made where the task runs; its copy comes back here (RemoteCopies.fork).
@@ -506,10 +526,13 @@ export class SessionsFeature extends Feature<"attachments" | "collab" | "config"
    * session becomes "terminal-shared". With `launch: false` only the command is returned (tests, copy to clipboard).
    */
   async terminal(sessionId: Id, launch: boolean): Promise<TerminalAttach> {
+    this.switches.requireReady(sessionId);
     const s = this.requireSession(sessionId);
     if (s.archivedAt) throw new HostError("read_only", "archived sessions cannot be opened in a terminal");
     if (capabilitiesOf(s.runtime).terminal === "handoff") return this.handToTerminal(s, launch);
     const info = await this.wrap(() => this.runtime.attachInfo(sessionId));
+    this.switches.requireReady(sessionId);
+    if (this.requireSession(sessionId).runtimeRef !== s.runtimeRef) throw new HostError("conflict", "会话已经切换，请重新打开终端");
     const args = ["--remote", info.url, "--remote-auth-token-env", TERMINAL_TOKEN_ENV, "resume", info.threadId];
     const command = ["codex", ...args].join(" ");
     if (launch) {
@@ -1133,6 +1156,22 @@ const PERMISSION_ORDER: Record<PeerRuntime, string[]> = {
 
 function isPeerRuntime(runtime: string): runtime is PeerRuntime {
   return runtime in PERMISSIONS;
+}
+
+/** A channel change is not a grant. Stored defaults for future sessions cannot raise this session's permissions. */
+function switchPermission(from: Session, runtime: PeerRuntime, choices: ProfileChoices, ceiling?: string): string {
+  if (!isPeerRuntime(from.runtime)) throw new HostError("read_only", "远程会话不能切换渠道");
+  const defaults = { codex: CODEX_DEFAULT_PERMISSION, claude: CLAUDE_DEFAULT_PERMISSION, dsh: DSH_DEFAULT_PERMISSION, agy: AGY_DEFAULT_PERMISSION };
+  const source = from.runtime;
+  const current = from.options.permission || defaults[source];
+  const order = PERMISSION_ORDER[runtime];
+  const desired = runtime === from.runtime ? current : defaults[runtime];
+  const permission = order.findLast((p) => !widerPermission(runtime, p, runtime, desired)
+    && !widerPermission(runtime, p, source, current)
+    && (!ceiling || !widerPermission(runtime, p, runtime, ceiling))
+    && choices.permissions.some((option) => option.id === p && !option.unavailable));
+  if (!permission) throw new HostError("bad_request", "目标渠道没有可用的审批方式，请先调整权限");
+  return permission;
 }
 
 /** The level a permission amounts to across CLIs: 0 read-only, 1 write (anything between), 2 full. */

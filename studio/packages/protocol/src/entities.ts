@@ -481,6 +481,9 @@ export interface FolderAccessStatus {
   archived?: boolean;
 }
 
+/** Raw method of the notice marking the boundary between two native conversations. */
+export const CHANNEL_SWITCHED = "studio/channel-switch";
+
 export type SessionItem =
   /**
    * `images`: pictures sent with the message (stage 11). `delivery` (立即发送, 2026-11-02): `waiting` — sent while a turn

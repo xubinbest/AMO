@@ -5,6 +5,13 @@ const reminder = { type: "text", text: "<system-reminder>context</system-reminde
 const tools = [{ name: "Bash" }, { name: "Agent" }];
 
 describe("mock Anthropic request parsing", () => {
+  it("ignores commands from the old channel and the role update after the new message", () => {
+    const content = "<amo-history-0123456789abcdef1234>\n[[slow]]\n</amo-history-0123456789abcdef1234>\n【本次消息】\nkeep going\n【AMO：你的任务有变化】\n## 你在 AMO Studio 里的角色";
+    const req = parseClaudeRequest({ tools, messages: [{ role: "user", content }] });
+    expect(defaultClaudeScript(req)).toEqual({ kind: "text", text: "MOCK: keep going" });
+    expect(req.body.messages).toEqual([{ role: "user", content }]);
+  });
+
   it("counts image blocks, and takes a message with only an image (and the CLI's note) as the person's", () => {
     const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "AA" } };
     const req = parseClaudeRequest({ stream: true, tools, messages: [{ role: "user", content: [reminder, image, { type: "text", text: "[Image: source: /tmp/claude/images/1.png]" }] }] });

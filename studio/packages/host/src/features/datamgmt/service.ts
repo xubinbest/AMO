@@ -6,6 +6,7 @@ import { HostError } from "../../core/shared.js";
 import { Feature } from "../../core/feature.js";
 import { sameOwner } from "../../core/owner.js";
 import { PURGING_KEY, PURGING_NOTE, purging, type CliRecord, type PurgeWork } from "../../core/purging.js";
+import { sessionChannels } from "../../core/session-channels.js";
 import { readRetention } from "../../core/retention.js";
 import { readSquads } from "../../core/squads.js";
 import { RecordInUse } from "../../runtime/runtime.js";
@@ -162,9 +163,12 @@ export class DataFeature extends Feature<"attachments" | "projects"> {
     if (!readRetention(this.store).records) return [];
     return set.sessionIds
       .flatMap((id) => this.store.getSession(id) ?? [])
-      .filter((s) => FORGETS.has(s.runtime) && s.runtimeRef)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map((s) => ({ runtime: s.runtime, ref: s.runtimeRef!, profileId: s.profileId }));
+      .flatMap((s) => {
+        const { parked, retired } = sessionChannels(this.store, s.id);
+        const current = s.runtimeRef ? [{ runtime: s.runtime, ref: s.runtimeRef, profileId: s.profileId }] : [];
+        return [...current, ...parked, ...retired].filter((r) => FORGETS.has(r.runtime)).map(({ runtime, ref, profileId }) => ({ runtime, ref, profileId }));
+      });
   }
 
   private forgetting: Promise<void> = Promise.resolve();

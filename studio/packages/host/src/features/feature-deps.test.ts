@@ -36,7 +36,7 @@ const GRAPH: Record<string, string[]> = {
   retention: ["config", "datamgmt", "desk", "duty", "sessions", "tasks", "teamrelay"],
   review: ["sessions"],
   scratchpad: ["attachments"],
-  sessions: ["attachments", "collab", "config", "guide", "mcp", "remote", "review", "tasks"],
+  sessions: ["attachments", "channels", "collab", "config", "guide", "mcp", "remote", "review", "tasks"],
   taskplans: ["canvas", "collab", "sessions", "tasks"],
   tasks: ["canvas", "config", "mcp", "remote", "sessions"],
   // 协作 (2026-11-23): 转到我的会话 may start a new task's session.

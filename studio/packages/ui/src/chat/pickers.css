@@ -123,6 +123,27 @@ kbd {
 .ptile:disabled { opacity: 0.45; cursor: default; }
 .applied { font-size: var(--fs-cap); color: var(--running-text); white-space: nowrap; }
 
+.switch-channel-row { align-items: center; gap: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.switch-channel { width: 620px; gap: 14px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.switch-channel > * { flex: none; }
+.switch-channel-source, .switch-channel-actions, .switch-channel-head { display: flex; align-items: center; gap: 8px; }
+.switch-channel-source, .switch-channel-hint, .switch-channel-head span { color: var(--text-dim); font-size: var(--fs-cap); }
+.switch-channel-source { margin-top: -8px; }
+.switch-channel-source > span:last-child { color: var(--text); min-width: 0; flex: 1; }
+.switch-channel-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 10px; }
+.switch-channel-fields label { display: grid; gap: 4px; min-width: 0; }
+.switch-channel-fields select { width: 100%; text-overflow: ellipsis; }
+.switch-channel-mode { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 10px; padding: 8px 10px; border-radius: var(--r-m); background: var(--tint); }
+.switch-channel-mode b { color: var(--primary); }
+.switch-channel-head { flex-wrap: wrap; justify-content: space-between; }
+.switch-channel-preview pre {
+  margin: 6px 0 0; padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--border); background: var(--panel-raised);
+  max-height: clamp(86px, 100vh - 530px, 300px); overflow: auto; white-space: pre-wrap; user-select: text; font: var(--fs-cap)/1.65 var(--font-ui);
+}
+.switch-channel-warning { padding-left: 10px; border-left: 3px solid var(--attention); color: var(--text); }
+.switch-channel-actions { padding-top: 12px; border-top: 1px solid var(--border); }
+.switch-channel-actions .spacer { flex: 1; }
+
 /* ---- right-click model menu ------------------------------------------------------------------------------------ */
 
 .model-menu { max-width: 280px; }

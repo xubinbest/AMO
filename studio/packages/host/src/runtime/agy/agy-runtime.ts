@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { stripSwitchHistory } from "../../core/switch-history.js";
 import { inTurn, titleFromText, type AccountStaying, type AccountUsage, type AgyAccount, type AgyCheck, type AgySignInState, type ApprovalDecision, type Attachment, type Id, type McpApply, type McpServerSpec, type ModelOption, type ModelProfile, type ProfileChoices, type Session, type SessionOptions, type UserDelivery, type Workspace, type MessageSender } from "@amo-studio/protocol";
 import type { Store } from "../../store/store.js";
 import { newId } from "../../store/store.js";
@@ -23,6 +24,7 @@ import { AccountMoves, inUseText } from "../account-moves.js";
 import { shellHelpEnv, withoutHostEnv } from "../agent-env.js";
 import { acpServer, mcpFits, mcpSkippedNotice, type McpSkipped, type McpSource, type McpTransports } from "../mcp-launch.js";
 import { rotateLog } from "../dsh/dsh-runtime.js";
+import { prepareAcpSwitch } from "../dsh/switch.js";
 import { AGY_ALLOW, AGY_CHECK_KEY, AGY_MODE_OPTION, AGY_MODEL_OPTION, AGY_MODELS_KEY, AGY_OPTIONS_KEY, AGY_QUOTA_KEY, AGY_REJECT, AGY_THOUGHT_OPTION, AGY_TIER_KEY, AGY_USAGE_KEY, agyEnv, agyLaunchEnv, readAgyModels, readAgyQuota, readAgyTier, resolveAgy } from "./install.js";
 import { AGY_DEFAULT_ACCOUNT, AGY_SIGN_IN_KEY, AgyAccounts, accountKey, type AgyHome } from "./accounts.js";
 import { emailFromLogs, isSignInWarning, noBrowserDir, signInTrouble, withPathFirst, type AgySignInTrouble } from "./signin.js";
@@ -128,6 +130,8 @@ interface Live {
   calls?: { file: string; after: number };
 }
 
+type ConfigTarget = Pick<Live, "conn" | "acpId" | "offered" | "applied">;
+
 /** A plain read of 左下角 asks agy again after this; 刷新 (the footer open, every 5 min) no sooner than USAGE_MIN_MS. */
 const USAGE_EVERY_MS = 5 * 60_000;
 const USAGE_MIN_MS = 60_000;
@@ -138,6 +142,7 @@ const SUBAGENT_MISS_MS = 30_000;
 export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   private readonly live = new Map<Id, Live>();
   private readonly starting = new Map<Id, Promise<Live>>();
+  private readonly preparing = new Map<Id, AcpConnection>();
   /** Processes being ended: their session's next one starts, and their account's folder goes, only after them. */
   private readonly releasing = new Map<Promise<void>, { sessionId: Id; account: Id }>();
   /** The processes a switch left on another account, until each can be ended (runtime/account-moves.ts). */
@@ -207,6 +212,41 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   // ---- operations -------------------------------------------------------------------------------------------------
 
+  async releaseSwitch(session: Session): Promise<void> {
+    const live = this.live.get(session.id);
+    if (this.closing || this.preparing.has(session.id) || this.starting.has(session.id) || inTurn(this.requireSession(session.id).status) ||
+      live?.inflight || live?.queue.length || live?.waiting.size || this.agents?.busy(session.id)) {
+      throw Object.assign(new Error("Antigravity 还有任务在运行或等待处理，请结束后再切换渠道。"), { code: "conflict" });
+    }
+    await this.release(session.id);
+    await Promise.all([...this.releasing].flatMap(([done, of]) => of.sessionId === session.id ? [done] : []));
+  }
+
+  async prepareSwitch(target: Session): Promise<string> {
+    if (this.closing || this.preparing.has(target.id) || this.starting.has(target.id) || this.live.has(target.id) || [...this.releasing.values()].some((of) => of.sessionId === target.id)) {
+      throw Object.assign(new Error("Antigravity 还在使用这个会话，请稍后再切换渠道。"), { code: "conflict" });
+    }
+    const workspace = this.store.getWorkspace(target.workspaceId);
+    if (!workspace) throw new Error(`workspace ${target.workspaceId} not found`);
+    this.profile(target.profileId);
+    const account = this.accounts.currentId();
+    const conn = this.spawn(workspace.path, agyPermissionMode(target.options.permission).skip, target.id, { home: this.accounts.currentHome(), noBrowser: true });
+    this.preparing.set(target.id, conn);
+    try {
+      await this.initialize(conn);
+      return await prepareAcpSwitch<SessionSetup>(conn, workspace.path, target.runtimeRef, async (acpId, setup) => {
+        const offered = this.remember(setup);
+        await this.applyOptions(target.id, { conn, acpId, offered, applied: {} }, target.options);
+        if (account !== this.accounts.currentId()) throw Object.assign(new Error("Antigravity 账号已更换，请重新选择。"), { code: "bad_request" });
+      });
+    } catch (err) {
+      throw this.explain(err, account);
+    } finally {
+      await conn.close(5_000);
+      this.preparing.delete(target.id);
+    }
+  }
+
   async startSession(input: { taskId: Id | null; topicId: Id | null; squadId?: Id; profileId: Id; workspace: Workspace; title?: string; text?: string; by?: MessageSender; options?: SessionOptions }): Promise<Session> {
     const profile = this.profile(input.profileId);
     const options = { ...(profile.model && !input.options?.model ? { model: profile.model } : {}), ...(input.options ?? {}) };
@@ -264,7 +304,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   async sendMessage(sessionId: Id, text: string, images: readonly Attachment[] = [], options: SendOptions = {}): Promise<{ mode: SendMode }> {
     const session = this.writable(sessionId);
     const blocks = imageBlocks(images);
-    if (!session.title) this.updateSession(sessionId, { title: titleFromText(text) || "图片" });
+    if (!session.title) this.updateSession(sessionId, { title: titleFromText(stripSwitchHistory(text)) || "图片" });
     const shown = images.map((a) => ({ id: a.id, path: a.path }));
     return this.deliver(session, blocks, text, options, (mode, live, delivery) => {
       const item = { type: "user" as const, text, ...(shown.length ? { images: shown } : {}), ...(delivery ? { delivery } : {}), ...(options.by ? { by: options.by } : {}) };
@@ -978,6 +1018,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   async closeAll(): Promise<void> {
     this.closing = true;
+    for (const conn of this.preparing.values()) conn.kill();
     for (const t of this.speedTimers) clearTimeout(t);
     this.speedTimers.clear();
     this.wake.shutdown();
@@ -1047,7 +1088,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     }
     if (skip) args.push("--dangerously-skip-permissions");
     if (this.accounts.cliOnly) {
-      const conn = new AcpConnection({ command, args, cwd, env, privateStderr: true, label: "agy" }, (method, params) => this.onRequest(method, params));
+      const conn: AcpConnection = new AcpConnection({ command, args, cwd, env, privateStderr: true, label: "agy" }, (method, params) => this.onRequest(conn, method, params));
       this.cliProcesses.add(conn);
       conn.once("exit", () => this.cliProcesses.delete(conn));
       return conn;
@@ -1055,7 +1096,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     if (home.geminiDir) args.push("--gemini-dir", home.geminiDir);
     const logFile = join(this.options.dir, "logs", `${label}.log`);
     rotateLog(logFile);
-    return new AcpConnection({ command, args, cwd, env, logFile, label: "agy" }, (method, params) => this.onRequest(method, params));
+    const conn: AcpConnection = new AcpConnection({ command, args, cwd, env, logFile, label: "agy" }, (method, params) => this.onRequest(conn, method, params));
+    return conn;
   }
 
   /**
@@ -1087,6 +1129,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   private ensureLive(session: Session): Promise<Live> {
+    if (this.preparing.has(session.id)) return Promise.reject(Object.assign(new Error("正在切换渠道，请稍后再试。"), { code: "conflict" }));
     const existing = this.live.get(session.id);
     if (existing?.conn.alive) return Promise.resolve(existing);
     const pending = this.starting.get(session.id);
@@ -1367,7 +1410,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     for (const q of live.queue.splice(0)) this.updateItem(q.itemId, (it) => (it.type === "user" && it.delivery === "waiting" ? withDelivery(it, "unsent") : it));
   }
 
-  private async setMode(live: Live, mode: string): Promise<void> {
+  private async setMode(live: ConfigTarget, mode: string): Promise<void> {
     await this.select(live, AGY_MODE_OPTION, mode);
     live.applied.mode = mode;
   }
@@ -1388,7 +1431,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
     }
   }
 
-  private async select(live: Live, configId: string, value: string): Promise<void> {
+  private async select(live: ConfigTarget, configId: string, value: string): Promise<void> {
     if (this.accounts.cliOnly && !live.offered.configOptions.find((c) => c.id === configId)?.options?.some((o) => o.value === value)) {
       throw Object.assign(new Error("官方 CLI 未提供所选模型、思考强度或权限模式，请重新选择。"), { code: "bad_request" });
     }
@@ -1400,9 +1443,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   /** The session's model, thinking level (Gemini only; agy refuses it for the others) and mode, where they changed. */
-  private async applyOptions(sessionId: Id, live: Live): Promise<void> {
-    const session = this.store.getSession(sessionId);
-    const opts = session?.options ?? {};
+  private async applyOptions(sessionId: Id, live: ConfigTarget, opts = this.store.getSession(sessionId)?.options ?? {}): Promise<void> {
     if (this.accounts.cliOnly) this.validateModel(opts.model, live.offered);
     if (opts.model && opts.model !== live.applied.model) {
       await this.select(live, AGY_MODEL_OPTION, opts.model);
@@ -1427,10 +1468,10 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
 
   // ---- approvals --------------------------------------------------------------------------------------------------
 
-  private async onRequest(method: string, params: unknown): Promise<unknown> {
+  private async onRequest(conn: AcpConnection, method: string, params: unknown): Promise<unknown> {
     if (method !== "session/request_permission") throw new AcpError(`Studio does not handle ${method}`, -32601);
     const p = params as { sessionId?: string; toolCall?: AcpUpdate & { toolCallId?: string }; options?: Array<{ optionId: string; kind: string; name?: string }> };
-    const entry = [...this.live.entries()].find(([, l]) => l.acpId === p.sessionId);
+    const entry = [...this.live.entries()].find(([, l]) => l.conn === conn && l.acpId === p.sessionId);
     if (!entry) return { outcome: { outcome: "cancelled" } };
     const [sessionId, live] = entry;
     const allow = (p.options ?? []).find((o) => o.kind === AGY_ALLOW);
@@ -1558,7 +1599,7 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   }
 
   /** After a model switch agy answers with its options again (thought_level only for the models that have it). */
-  private rememberOptions(live: Live, config: ConfigOption[] | undefined): void {
+  private rememberOptions(live: ConfigTarget, config: ConfigOption[] | undefined): void {
     if (this.accounts.cliOnly) {
       if (!Array.isArray(config)) return;
       live.offered = { ...live.offered, configOptions: config };

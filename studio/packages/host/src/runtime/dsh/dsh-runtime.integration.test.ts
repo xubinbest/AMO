@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { splitRoleUpdate, type AddedTaskSession, type CredentialStatus, type DshStatus, type HostEvent, type ModelProfile, type ProfileChoices, type Session, type SessionItem, type StateSnapshot, type Task, type Workspace } from "@amo-studio/protocol";
-import { fakeAcpAgent, removeTempDir, TINY_PNG_BASE64 } from "@amo-studio/testkit";
+import { fakeAcpAgent, fakeAgyAgent, removeTempDir, TINY_PNG_BASE64 } from "@amo-studio/testkit";
 import { startHost, type RunningHost } from "../../host-process.js";
 import { FakeServers } from "../codex/fake-servers.test-support.js";
 import { StaticCredentialReader } from "../credentials.js";
 import type { FolderAccess } from "./folder-access.js";
 import { AcpError } from "../acp.js";
+import { PERSON } from "../runtime.js";
 import { failingMcpOf } from "./dsh-runtime.js";
 import { noteLoaded } from "../../mcp/groups.js";
 import { writeCoworkCards } from "../../core/cowork.js";
@@ -92,6 +93,112 @@ afterEach(async () => {
 });
 
 describe("DSH runtime", () => {
+  it("switches DSH → agy → DSH using each CLI's own native session and the same AMO identity", async () => {
+    const agyHome = join(root, "agy-home");
+    const host = await boot({
+      profiles: [...PROFILES, { id: "agy-gemini", label: "Gemini", runtime: "agy", provider: "google", model: null }],
+      agyAgent: { ...fakeAgyAgent(), platform: "darwin" },
+      agyGeminiDir: agyHome,
+      agyAccountsDir: join(root, "agy-accounts"),
+      agyEnv: { ...process.env, FAKE_AGY_HOME: agyHome },
+    });
+    await call(host, "POST", "/api/agy/check");
+    const original = await start(host, "先看菜单");
+    const { id } = original;
+    await idle(host, id);
+    const change = async (profileId: string) => {
+      const body = { profileId };
+      const preview = await call<{ token: string; resume: boolean }>(host, "POST", `/api/sessions/${id}/switch-preview`, body);
+      const session = await call<Session>(host, "POST", `/api/sessions/${id}/switch`, { ...body, token: preview.token });
+      expect(session).toMatchObject({ id, profileId, taskId: original.taskId });
+      return { session, resume: preview.resume };
+    };
+    const send = async (text: string) => {
+      await host.service.sessions.sendMessage(id, text, [], [], { by: PERSON });
+      await idle(host, id);
+      const user = (await items(host, id)).findLast((i) => i.type === "user");
+      return splitRoleUpdate(user!.text).update;
+    };
+    const next = await change("agy-gemini");
+    expect(next.resume).toBe(false);
+    expect(next.session.runtimeRef).not.toBe(original.runtimeRef);
+    expect(replies(await items(host, id))).toHaveLength(1);
+    expect(await send("再看标题")).toContain(`（${id}，agy）`);
+    expect(replies(await items(host, id)).at(-1)).toMatch(/MOCK-AGY:[\s\S]*先看菜单[\s\S]*再看标题/);
+    expect(await send("接着看")).toBeNull();
+    const back = await change("dsh-deepseek");
+    expect(back.resume).toBe(true);
+    expect(back.session.runtimeRef).toBe(original.runtimeRef);
+    expect(await send("[[mcp: amo_whoami]]")).toContain(`（${id}，dsh）`);
+    expect(replies(await items(host, id)).at(-1)).toContain("DSH 任务");
+    expect(await send("再查一次")).toBeNull();
+    expect(host.service.store.listSessions()).toHaveLength(1);
+  });
+
+  it("replaces a DSH sandbox after a permission change and can resume its read-only replacement", async () => {
+    const host = await boot();
+    const channel = await call<{ id: string }>(host, "POST", "/api/channels", { kind: "dsh", label: "转接", baseUrl: "https://relay.example/anthropic", key: "sk-relay", models: ["custom/pro"] });
+    const ws = await call<Workspace>(host, "POST", "/api/workspaces", { path: join(root, "ws") });
+    const { session } = await call<{ session: Session }>(host, "POST", "/api/tasks", {
+      title: "切换权限", workspaceId: ws.id, firstSession: { profileId: "dsh-deepseek", text: "开始核对文件", options: { permission: "full-access" } },
+    });
+    const { id, profileId } = session;
+    const { sessions } = host.service;
+    const change = async (to: string) => {
+      const preview = await sessions.switches.preview(id, { profileId: to });
+      return { preview, target: await sessions.switches.confirm(id, { profileId: to, token: preview.token }) };
+    };
+    await idle(host, id);
+    expect(session.options.permission).toBe("full-access");
+    await call(host, "PATCH", `/api/sessions/${id}/options`, { permission: "read-only" });
+    expect((await change(channel.id)).target.options.permission).toBe("read-only");
+    await sessions.sendMessage(id, "继续核对", [], [], { by: PERSON });
+    await idle(host, id);
+    const back = await change(profileId);
+    expect(back.preview.resume).toBe(false);
+    expect(back.preview.history).toContain("开始核对文件");
+    expect(back.target.runtimeRef).not.toBe(session.runtimeRef);
+    expect(back.target.options.permission).toBe("read-only");
+    await sessions.sendMessage(id, "[[env]]", [], [], { by: PERSON });
+    await idle(host, id);
+    expect(replies(await items(host, id)).at(-1)).toMatch(/^ENV permission=read-only /);
+    // The earlier permission change belongs to the retired native session alone.
+    expect((await change(channel.id)).preview.resume).toBe(true);
+    expect((await sessions.switches.preview(id, { profileId })).resume).toBe(true);
+  });
+
+  it("prepares a channel switch without a prompt or an AMO write, resumes the empty session, and keeps the original identity", async () => {
+    const host = await boot();
+    const runtime = host.service.options.dsh!;
+    const store = host.service.store;
+    const channel = await call<{ id: string }>(host, "POST", "/api/channels", { kind: "dsh", label: "转接", baseUrl: "https://relay.example/anthropic", key: "sk-relay", models: ["custom/pro"] });
+    const s = await start(host, "第一句");
+    await idle(host, s.id);
+    const previous = store.getSession(s.id)!;
+    const ids = (await items(host, s.id)).map((it) => it.id);
+    await runtime.releaseSwitch(previous);
+    const options = { model: "deepseek-official/custom/pro", effort: "max" };
+    const target = { ...previous, runtimeRef: null, profileId: channel.id, options };
+    await expect(runtime.prepareSwitch({ ...target, runtimeRef: "missing" })).rejects.toThrow(/resumable/);
+    const runtimeRef = await runtime.prepareSwitch(target);
+    expect(runtimeRef).not.toBe(previous.runtimeRef);
+    expect(await runtime.prepareSwitch({ ...target, runtimeRef })).toBe(runtimeRef);
+    expect(store.getSession(s.id)).toEqual(previous);
+    expect((await items(host, s.id)).map((it) => it.id)).toEqual(ids);
+    expect(store.listSessions()).toHaveLength(1);
+    store.updateSession(s.id, { runtimeRef, profileId: channel.id, options });
+    await runtime.sendMessage(s.id, "[[endpoint]]", [], { by: PERSON });
+    await idle(host, s.id);
+    expect(replies(await items(host, s.id)).at(-1)).toBe('ENDPOINT base=https://relay.example/anthropic key=sk-relay model=["deepseek-official","custom/pro"]');
+    await runtime.sendMessage(s.id, "[[mcp: amo_whoami]]", [], { by: PERSON });
+    await idle(host, s.id);
+    expect(replies(await items(host, s.id)).at(-1)).toContain("DSH 任务");
+    await runtime.sendMessage(s.id, "[[slow]]", [], { by: PERSON });
+    await expect(runtime.releaseSwitch(previous)).rejects.toMatchObject({ code: "conflict" });
+    await runtime.interrupt(s.id);
+    await idle(host, s.id);
+  });
+
   it("shows a subagent DSH starts itself as a child session filled from its log, while it runs (2026-11-06)", async () => {
     const host = await boot();
     const s = await start(host, "[[subagent: 1500]]");

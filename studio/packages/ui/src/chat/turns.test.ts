@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionItem } from "@amo-studio/protocol";
+import { CHANNEL_SWITCHED, type SessionItem } from "@amo-studio/protocol";
 import { buildTranscript, clock, closedTitle, foldable, formatDuration, formatTokens, keepUnchanged, liveTitle, outputSpeed, segmentWeight, sessionStats, shownUsage, turnLabel, waitsForBackground, windowStart, type ProcessMember } from "./turns.js";
 
 let seq = 0;
@@ -265,6 +265,10 @@ describe("titles", () => {
     };
     expect(sessionStats([withContext("a", 20_000, 200_000), withContext("b", 170_000, 200_000)]).context).toEqual({ used: 170_000, window: 200_000, percent: 85 });
     expect(sessionStats([withContext("a", 5000)]).context).toEqual({ used: 5000, window: null, percent: null });
+    const before = withContext("a", 170_000, 200_000);
+    const switched: SessionItem = { ...base(), type: "notice", level: "info", message: "切换渠道", raw: { runtime: "claude", method: CHANNEL_SWITCHED } };
+    expect(sessionStats([before, switched])).toMatchObject({ turns: 1, tokens: 1200, context: null });
+    expect(sessionStats([before, switched, withContext("b", 5000)])).toMatchObject({ turns: 2, tokens: 2400, context: { used: 5000 } });
   });
 
   it("measures output speed over the model calls' generating time only (as DSH)", () => {

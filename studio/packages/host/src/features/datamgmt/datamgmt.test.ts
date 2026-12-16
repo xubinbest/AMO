@@ -8,6 +8,8 @@ import { CodexRuntime } from "../../runtime/codex/codex-runtime.js";
 import { FakeServers } from "../../runtime/codex/fake-servers.test-support.js";
 import { HostService } from "../../service.js";
 import { Store } from "../../store/store.js";
+import { saveSessionChannels } from "../../core/session-channels.js";
+import { RETENTION_KEY } from "../../core/retention.js";
 
 // 设置 → 数据管理 and archived projects (2026-10-14).
 
@@ -98,6 +100,22 @@ describe("archived projects", () => {
 });
 
 describe("数据管理", () => {
+  it("删除会话时同时清掉交接记录，原生对话按各渠道和保留设置计数", async () => {
+    const { s2 } = await setup();
+    await host.sessions.archive(s2.id);
+    saveSessionChannels(store, s2.id, {
+      parked: [{ runtime: "codex", ref: "old", profileId: "p-ds", seen: 1, destination: "a" }],
+      retired: [{ runtime: "dsh", ref: "earlier", profileId: "dsh-a" }, { runtime: "claude", ref: "external", profileId: "claude" }],
+      pending: { history: "待发送的内容", seen: 0, fresh: true, destination: "b" },
+    });
+    store.setKv(RETENTION_KEY, JSON.stringify({ records: true }));
+    expect((await host.data.preview("session", s2.id)).records).toBe(2);
+    store.setKv(RETENTION_KEY, JSON.stringify({ records: false }));
+    expect((await host.data.purge("session", s2.id)).records).toBe(0);
+    await host.data.settled();
+    expect(store.getKv("session-channels:" + s2.id)).toBeUndefined();
+  });
+
   it("lists archived things at the top of what would go with them", async () => {
     const x = await setup();
     await host.tasks.archiveTask(x.t3.id);

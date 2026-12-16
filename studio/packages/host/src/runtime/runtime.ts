@@ -5,6 +5,8 @@ import { newId, type HostEventInput, type SessionItemInput, type Store } from ".
 import type { CliRecord } from "../core/purging.js";
 import { withDelivery } from "./items.js";
 import { profileGone } from "./profiles.js";
+import { stripSwitchHistory } from "../core/switch-history.js";
+import { sessionChannels } from "../core/session-channels.js";
 
 /** 分支 (2026-11-10, 精确到每轮 and the dialog): what the new session is; everything left out is as before. */
 export interface ForkSpec {
@@ -56,6 +58,14 @@ export interface RuntimeEvents {
 }
 
 export interface SessionRuntimeApi {
+  /** Stop an idle native process without archiving the conversation. */
+  releaseSwitch?(from: Session): Promise<void>;
+  /** Open only this channel's native record, without sending a prompt or creating a second Studio session. */
+  prepareSwitch?(target: Session): Promise<string>;
+  /** Undo a prepared subscription if the preview expired during startup. */
+  abortSwitch?(target: Session): Promise<void>;
+  /** Persist any runtime-specific settings together with the new binding. */
+  switched?(target: Session): void;
   /** `resumeFrom` (Claude only, 接续已有会话 2026-11-05): an outside Claude session the new one goes on from (a copy of it). */
   startSession(input: { taskId: Id | null; topicId: Id | null; squadId?: Id; profileId: Id; workspace: Workspace; title?: string; text?: string; /** Whose word `text` is. */ by?: MessageSender; options?: SessionOptions; resumeFrom?: string }): Promise<Session>;
   /** Claude only (接续已有会话, 2026-11-05): sessions started outside Studio that a new task can go on from. */
@@ -226,6 +236,7 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
   }
 
   private forSession(sessionId: Id): SessionRuntimeApi {
+    if (this.switching.has(sessionId)) throw Object.assign(new Error("正在切换渠道，请稍后再试"), { code: "bad_request" });
     const s = this.store.getSession(sessionId);
     if (!s) {
       // Around one runtime: it says what is wrong itself, as it did when it was called directly.
@@ -259,8 +270,54 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
   startSession(input: Parameters<SessionRuntimeApi["startSession"]>[0]) {
     return this.requireProfileRuntime(input.profileId).startSession(input.text ? { ...input, text: asWords(input.text, input.by) } : input);
   }
+  private readonly switching = new Set<Id>();
+  private readonly sending = new Map<Id, number>();
+
+  /** A cold send can still be loading its thread before the first running status arrives. */
+  private async dispatch<T>(id: Id, send: (r: SessionRuntimeApi) => Promise<T>): Promise<T> {
+    const r = this.forSession(id);
+    this.sending.set(id, (this.sending.get(id) ?? 0) + 1);
+    try {
+      return await send(r);
+    } finally {
+      const remaining = this.sending.get(id)! - 1;
+      if (remaining) this.sending.set(id, remaining);
+      else this.sending.delete(id);
+    }
+  }
+
+  async releaseSwitch(from: Session): Promise<void> {
+    const r = this.byRuntime(from.runtime);
+    if (!r.releaseSwitch) throw new Error("当前渠道不支持切换");
+    await r.releaseSwitch(from);
+  }
+
+  async prepareSwitch(target: Session): Promise<string> {
+    const r = this.byRuntime(target.runtime);
+    if (!r.prepareSwitch) throw new Error("目标渠道不支持切换");
+    return r.prepareSwitch(target);
+  }
+
+  async abortSwitch(target: Session): Promise<void> {
+    await this.byRuntime(target.runtime).abortSwitch?.(target);
+  }
+
+  switched(target: Session): void {
+    this.byRuntime(target.runtime).switched?.(target);
+  }
+
+  async withSwitch<T>(id: Id, run: () => Promise<T>): Promise<T> {
+    if (this.sending.has(id) || this.switching.has(id)) throw Object.assign(new Error("有消息正在发送或正在切换渠道，请稍后再试"), { code: "bad_request" });
+    this.switching.add(id);
+    try {
+      return await run();
+    } finally {
+      this.switching.delete(id);
+    }
+  }
+
   sendMessage(sessionId: Id, text: string, images: readonly Attachment[] = [], options: SendOptions = {}) {
-    return this.forSession(sessionId).sendMessage(sessionId, asWords(text, options.by), images, options);
+    return this.dispatch(sessionId, (r) => r.sendMessage(sessionId, asWords(text, options.by), images, options));
   }
   outsideSessions(): Promise<OutsideSessionList> {
     const r = this.claude;
@@ -292,9 +349,10 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
     return r.withdraw(sessionId, itemId);
   }
   resend(sessionId: Id, itemId: Id, images: readonly Attachment[] = [], options: SendOptions = {}): Promise<{ mode: SendMode }> {
-    const r = this.forSession(sessionId);
-    if (!r.resend) throw Object.assign(new Error("这种会话不能重新发送消息"), { code: "bad_request" });
-    return r.resend(sessionId, itemId, images, options);
+    return this.dispatch(sessionId, (r) => {
+      if (!r.resend) throw Object.assign(new Error("这种会话不能重新发送消息"), { code: "bad_request" });
+      return r.resend(sessionId, itemId, images, options);
+    });
   }
   lostMemory(sessionId: Id): string | null {
     return this.forSession(sessionId).lostMemory?.(sessionId) ?? null;
@@ -303,7 +361,7 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
     return this.requireProfileRuntime(profileId).choices(profileId);
   }
   setOptions(sessionId: Id, options: SessionOptions) {
-    return this.forSession(sessionId).setOptions(sessionId, options);
+    return this.dispatch(sessionId, (r) => r.setOptions(sessionId, options));
   }
   async usage(profileId: Id, refresh: boolean): Promise<AccountUsage | AccountUsage[] | null> {
     const r = this.forProfile(profileId);
@@ -320,7 +378,7 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
     return this.forSession(sessionId).interrupt(sessionId);
   }
   fork(sessionId: Id, spec?: ForkSpec) {
-    return this.forSession(sessionId).fork(sessionId, spec);
+    return this.dispatch(sessionId, (r) => r.fork(sessionId, spec));
   }
   archive(sessionId: Id) {
     return this.forSession(sessionId).archive(sessionId);
@@ -352,15 +410,16 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
     return this.forSession(sessionId).answerQuestion(sessionId, itemId, reply);
   }
   attachInfo(sessionId: Id) {
-    return this.forSession(sessionId).attachInfo(sessionId);
+    return this.dispatch(sessionId, (r) => r.attachInfo(sessionId));
   }
   setWriter(sessionId: Id, writer: Session["writer"]) {
     return this.forSession(sessionId).setWriter(sessionId, writer);
   }
   handoff(sessionId: Id) {
-    const r = this.forSession(sessionId);
-    if (!r.handoff) throw new Error("this runtime does not hand sessions to a terminal");
-    return r.handoff(sessionId);
+    return this.dispatch(sessionId, (r) => {
+      if (!r.handoff) throw new Error("this runtime does not hand sessions to a terminal");
+      return r.handoff(sessionId);
+    });
   }
   async reclaim(sessionId: Id): Promise<Session> {
     const r = this.forSession(sessionId);
@@ -371,9 +430,11 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
     return r.listCommands ? r.listCommands(sessionId) : { commands: [] };
   }
   runCommand(sessionId: Id, name: string, args: string, options: SendOptions = {}): Promise<SlashCommandResult> {
-    const r = this.forSession(sessionId);
-    if (!r.runCommand) throw new Error("this runtime has no commands");
-    return r.runCommand(sessionId, name, args, options);
+    if (sessionChannels(this.store, sessionId).pending) throw new Error("切换渠道后，请先在输入框里发一条普通消息");
+    return this.dispatch(sessionId, (r) => {
+      if (!r.runCommand) throw new Error("this runtime has no commands");
+      return r.runCommand(sessionId, name, args, options);
+    });
   }
   stopBackground(sessionId: Id, taskId: string): Promise<void> {
     const r = this.forSession(sessionId);
@@ -563,6 +624,8 @@ export abstract class RuntimeBase extends EventEmitter<RuntimeEvents> {
   }
 
   protected appendItem(sessionId: Id, body: NewItemBody, raw?: { method: string; itemId?: string; turnId?: string }): SessionItem {
+    // The new CLI sees the handoff once. The Studio timeline already contains these messages.
+    if (body.type === "user") body = { ...body, text: stripSwitchHistory(body.text) };
     // The item and its event in one commit (R4-18).
     return this.store.transaction(() => {
       const item = this.store.appendItem({

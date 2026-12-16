@@ -52,7 +52,7 @@ import { awaitsPerson, useMarkSessionSeen, useSessionSeen } from "../lib/session
 import { cameFromFocus, forgetFocusJump } from "../lib/focusJump.js";
 import { TurnStartHint, useTurnStartHint } from "./TurnStartHint.js";
 import { useAnnotationMarks } from "./annotationMarks.js";
-import { composerCan, runningWords } from "./sessionCan.js";
+import { channelSwitchBlock, composerCan, runningWords } from "./sessionCan.js";
 import { AnnotationRefChips, ComposerStats, composerPlaceholder } from "./ThreadParts.js";
 import { useReviewProgress, type ReviewView } from "../chat/ReviewProgress.js";
 
@@ -268,6 +268,7 @@ export function Thread({ link, recovery, orStartOver, presets, session, firstMes
   const chat = useChatSettings(link);
   const suggestion = useMemo(() => latestSuggestion(items), [items]);
   const compacting = useMemo(() => items.some((i) => i.type === "compaction" && i.state === "running"), [items]);
+  const backgroundRunning = useMemo(() => items.some((i) => i.type === "background" && i.state === "running"), [items]);
   const resetAttach = attach.reset;
   useEffect(() => resetAttach(), [session?.id, resetAttach]);
   const restoreAttach = attach.restore;
@@ -988,7 +989,9 @@ ${d}` : back));
                   e.currentTarget.value = "";
                 }}
               />
-              <SessionOptionsBar link={link} session={session} profile={profile} presets={presets} disabled={readOnly || isRemote} {...(isRemote && copyRemote ? { remote: { name: copyRemote.name, mcp: !!copyRemote.mcp, writable: !readOnly && !blocked && copyRemote.state === "active" } } : {})} />
+              <SessionOptionsBar key={session.id} link={link} session={session} profile={profile} profiles={profiles} presets={presets} disabled={readOnly || isRemote}
+                channelBlock={channelSwitchBlock(session) ?? (backgroundRunning || waitsForSubagents ? "请等后台任务结束后再切换渠道" : compacting || halting || sending === session.id ? "当前操作结束后可以切换渠道" : null)}
+                {...(isRemote && copyRemote ? { remote: { name: copyRemote.name, mcp: !!copyRemote.mcp, writable: !readOnly && !blocked && copyRemote.state === "active" } } : {})} />
               <span
                 className="composer-hint"
                 {...(blocked ? { "data-testid": "remote-blocked" } : {})}
