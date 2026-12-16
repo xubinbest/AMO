@@ -73,6 +73,7 @@ interface Entry {
   pid: number | null;
   handle: CodexServerHandle | null;
   starting: Promise<CodexServerHandle> | null;
+  stopping?: Promise<void>;
   failures: number;
   restartTimer: NodeJS.Timeout | null;
   healthyTimer: NodeJS.Timeout | null;
@@ -98,6 +99,7 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
   ensure(profileId: string): Promise<CodexServerHandle> {
     this.stopping = false;
     const entry = this.entry(profileId);
+    if (entry.stopping) return entry.stopping.then(() => this.ensure(profileId));
     if (entry.handle?.client.isOpen) return Promise.resolve(entry.handle);
     if (!entry.starting) {
       entry.starting = this.start(entry).finally(() => {
@@ -110,6 +112,12 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
   handle(profileId: string): CodexServerHandle | null {
     const h = this.entries.get(profileId)?.handle;
     return h?.client.isOpen ? h : null;
+  }
+
+  /** A start or a pending RPC (notably turn/start) can precede the first running-session event. */
+  hasPendingRequests(profileId: string): boolean {
+    const entry = this.entries.get(profileId);
+    return !!(entry?.starting || entry?.handle?.client.hasPendingRequests);
   }
 
   /** Codex performs OAuth. No auth file, refresh token or API key crosses into the settings window. */
@@ -129,12 +137,18 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
   async stop(profileId: string): Promise<void> {
     const entry = this.entries.get(profileId);
     if (!entry) return;
+    return entry.stopping ??= this.stopEntry(entry).finally(() => { entry.stopping = undefined; });
+  }
+
+  private async stopEntry(entry: Entry): Promise<void> {
     this.clearTimers(entry);
-    entry.handle?.client.close();
+    // A planned stop must not trigger crash recovery, nor clear a replacement process started by a picker.
+    const { handle, child } = entry;
     entry.handle = null;
-    if (entry.child) await killTree(entry.child, null);
-    else if (entry.pid && isOurServer(entry.pid, this.tokenFile(entry.profileId))) await killTree(null, entry.pid);
     entry.child = null;
+    handle?.client.close();
+    if (child) await killTree(child, null);
+    else if (entry.pid && isOurServer(entry.pid, this.tokenFile(entry.profileId))) await killTree(null, entry.pid);
     entry.pid = null;
     // The launcher may exit before codex.exe releases the socket; wait until nothing listens any more.
     await waitPortClosed(entry.port, 5000);
@@ -215,7 +229,9 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
     // A server left running by a previous Host keeps its sessions alive; reuse it when it answers on our token.
     if (entry.port && !entry.child) {
       this.extraMcp(); // Re-register the surviving server’s loopback grants with the new Host.
-      const adopted = await this.connect(entry, 1500).catch(() => null);
+      // A routed server's local address and grant belong to the previous Host.
+      const provider = this.options.profiles.find((p) => p.id === entry.profileId)?.provider;
+      const adopted = provider && this.options.providers?.[provider]?.router ? null : await this.connect(entry, 1500).catch(() => null);
       if (adopted) {
         this.emit("log", `adopted running app-server for ${entry.profileId} on port ${entry.port}`);
         return adopted;
@@ -256,7 +272,8 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
 
   private async spawnServer(entry: Entry): Promise<void> {
     const profile = this.options.profiles.find((p) => p.id === entry.profileId)!;
-    const spec = codexServerSpec(profile, this.options.isolated ? [profile] : this.options.profiles, this.options.credentials, { providers: this.options.providers, mcp: this.options.mcp?.() ?? null, extraMcp: this.extraMcp() });
+    const route = profile.provider ? await this.options.providers?.[profile.provider]?.router?.open(profile.id) : undefined;
+    const spec = codexServerSpec(profile, this.options.isolated || route ? [profile] : this.options.profiles, this.options.credentials, { route, providers: this.options.providers, mcp: this.options.mcp?.() ?? null, extraMcp: this.extraMcp() });
     if (this.options.isolated && !profile.provider) spec.configArgs.push("-c", 'model_provider="openai"', "-c", 'forced_login_method="chatgpt"');
     const { cmd, env } = this.execSetup(profile.id);
     const tokenFile = this.tokenFile(entry.profileId);
@@ -323,9 +340,12 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
     const url = `ws://127.0.0.1:${entry.port}`;
     const client = await CodexRpcClient.connect({ url, token: entry.token, connectTimeoutMs: timeoutMs });
     const handle: CodexServerHandle = { profileId: entry.profileId, url, port: entry.port, token: entry.token, client };
+    const provider = this.options.profiles.find((p) => p.id === entry.profileId)?.provider;
+    if (provider) this.options.providers?.[provider]?.router?.trackTurns(entry.profileId, client);
     entry.handle = handle;
     client.once("close", () => {
-      if (entry.handle === handle) entry.handle = null;
+      if (entry.handle !== handle) return;
+      entry.handle = null;
       // An adopted server has no child to report its exit; treat a dropped connection as going down.
       if (!entry.child && !this.stopping) {
         this.emit("down", { profileId: entry.profileId, reason: "connection lost" });

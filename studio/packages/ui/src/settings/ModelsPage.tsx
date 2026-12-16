@@ -7,6 +7,7 @@ import { ChannelNavItem, ChannelPage, SCHEME, useChannels } from "./ChannelsSect
 import { isMac } from "../lib/platform.js";
 import { SwitchImportDialog, ChatGptLogin } from "./SwitchImportDialog.js";
 import { ChannelDialog } from "./ChannelDialog.js";
+import { RouteDialog, RouteHealth } from "./RouteDialog.js";
 import { QuickModelsSection } from "./QuickModelsSection.js";
 import { DshSection } from "./DshSection.js";
 import { AgySection } from "./AgySection.js";
@@ -40,6 +41,7 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
     setViewState(v);
   };
   const [importing, setImporting] = useState(false);
+  const [routeDialog, setRouteDialog] = useState<ModelChannel | null>();
   const [dialog, setDialog] = useState<{ channel: ModelChannel | null; kind: ChannelKind } | null>(null);
   const [message, setMessage] = useState<SettingsMessage>(null);
   if (!profiles) return <span className="settings-hint">正在读取渠道…</span>;
@@ -56,6 +58,7 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
   // A channel on Claude Code: which one it runs on (none in the portable build until installed), and the Claude
   // subscription's sign-in; DeepSeek on DSH's own harness (stage 17): where the clone is, and 「检查」.
   const extra =
+    channel?.route ? <RouteHealth link={link} channels={channels} channel={channel} /> :
     profile?.id === "codex-default" && settings?.isolatedModelAccounts ? <ChatGptLogin link={link} /> : profile?.runtime === "claude" ? (
       <>
         <ClaudeCodeSection link={link} />
@@ -90,7 +93,7 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
             {(["codex", "claude", "dsh"] as const).map((kind) => (
               <Fragment key={kind}>
                 <span className="models-nav-group">{kind === "codex" ? "GPT" : kind === "dsh" ? "DeepSeek" : "Claude"}</span>
-                {visible.filter((p) => p.runtime === kind && p.id !== "claude-glm").map(navItem)}
+                {visible.filter((p) => p.runtime === kind && p.id !== "claude-glm" && !channels.some((c) => c.id === p.id && c.route)).map(navItem)}
                 {addButton(kind)}
               </Fragment>
             ))}
@@ -102,10 +105,13 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
             <span className="models-nav-group">支持的渠道</span>
             {builtin.map(navItem)}
             <span className="models-nav-group">第三方</span>
-            {custom.map(navItem)}
+            {custom.filter((p) => !channels.some((c) => c.id === p.id && c.route)).map(navItem)}
             {(["codex", "claude", "dsh"] as const).map(addButton)}
           </>
         )}
+        <span className="models-nav-group">Codex 路由组</span>
+        {custom.filter((p) => channels.some((c) => c.id === p.id && c.route)).map(navItem)}
+        <button type="button" className="models-nav-add" onClick={() => setRouteDialog(null)} data-testid="route-add">+ 新建路由组</button>
         <span className="models-nav-sep" aria-hidden="true" />
         <button type="button" aria-current={current.kind === "quick" ? "page" : undefined} className="models-nav-item plain" onClick={() => select({ kind: "quick" })} data-testid="models-nav-quick">
           快速选择
@@ -124,7 +130,7 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
             channel={channel}
             credentials={list}
             extra={extra}
-            onEdit={(c) => setDialog({ channel: c, kind: c.kind })}
+            onEdit={(c) => c.route ? setRouteDialog(c) : setDialog({ channel: c, kind: c.kind })}
             onRemoved={(c) => {
               setView(null);
               setMessage({ text: `已删除渠道「${c.label}」` });
@@ -142,6 +148,11 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
           setMessage({ text: [`已导入 ${added.length} 个渠道，密钥已保存到钥匙串。`, ...failed.map((f) => `${f.label}：${f.reason}`)].join(" "), error: !!failed.length });
         }} />
       )}
+      {routeDialog !== undefined && <RouteDialog link={link} channel={routeDialog} channels={channels} onClose={() => setRouteDialog(undefined)} onSaved={(c) => {
+        setRouteDialog(undefined);
+        reloadChannels();
+        select({ kind: "channel", id: c.id });
+      }} />}
       {dialog && (
         <ChannelDialog
           link={link}

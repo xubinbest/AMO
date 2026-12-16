@@ -120,6 +120,28 @@ describe("CodexServerManager", () => {
     expect(missing.handle(PROFILE.id)).toBeNull();
   });
 
+  it("waits for a planned stop before servicing concurrent picker requests", async () => {
+    const m = manager(join(root, "refresh"));
+    const starting = m.ensure(PROFILE.id);
+    expect(m.hasPendingRequests(PROFILE.id)).toBe(true);
+    const original = await starting;
+    const listing = original.client.request("model/list", {} as never);
+    expect(m.hasPendingRequests(PROFILE.id)).toBe(true);
+    await listing;
+    expect(m.hasPendingRequests(PROFILE.id)).toBe(false);
+    const down = vi.fn();
+    m.on("down", down);
+    const stopping = m.stop(PROFILE.id);
+    const [replacement, second] = await Promise.all([m.ensure(PROFILE.id), m.ensure(PROFILE.id)]);
+    await stopping;
+    expect(original.client.isOpen).toBe(false);
+    expect(replacement).toBe(second);
+    expect(m.handle(PROFILE.id)).toBe(replacement);
+    expect(replacement.client.isOpen).toBe(true);
+    expect(down).not.toHaveBeenCalled();
+    await m.stopAll();
+  }, 60_000);
+
   it("starts a server for a profile and reuses it", async () => {
     first = manager();
     handle = await first.ensure(PROFILE.id);

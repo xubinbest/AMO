@@ -21,6 +21,58 @@ test.afterEach(async () => {
   server = undefined;
 });
 
+test("Codex route: priority, failover and status in a real app-server session", async () => {
+  let attempts = 0;
+  let primaryStatus = 502;
+  server = createServer((req, res) => {
+    if (req.headers.authorization === "Bearer mock-fast-key" && req.url === "/v1/responses") attempts++;
+    res.writeHead(primaryStatus).end();
+  });
+  const port = await listenInStudioRange(server);
+  studio = await launchStudio();
+  const { page, mock, app } = studio;
+  const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("alpha") });
+  const normal = await studio.api<ModelChannel>("POST", "/api/channels", { kind: "codex", label: "稳定线路", model: "mock-model", key: "mock-key", baseUrl: mock!.baseUrl });
+  const fast = await studio.api<ModelChannel>("POST", "/api/channels", { kind: "codex", label: "API_fast", model: "mock-model", key: "mock-fast-key", baseUrl: `http://127.0.0.1:${port}/v1` });
+  await page.getByRole("button", { name: "设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "设置" });
+  await dialog.getByRole("tab", { name: "模型" }).click();
+  await dialog.getByTestId("route-add").click();
+  const form = page.getByTestId("route-dialog");
+  await form.getByLabel("添加线路").selectOption(normal.id);
+  await form.getByLabel("添加线路").selectOption(fast.id);
+  await form.getByTitle("上移").last().click();
+  await expect(form.locator(".route-row").first()).toContainText("API_fast");
+  await screenshot(app, "studio", "codex-route-edit", page);
+  await form.getByRole("button", { name: "保存" }).click();
+  const health = dialog.getByTestId("route-health");
+  await expect(health).toContainText("稳定线路");
+  const group = (await studio.api<ModelChannel[]>("GET", "/api/channels")).find((c) => c.route)!;
+  expect(group.route?.members).toEqual([fast.id, normal.id]);
+  await page.keyboard.press("Escape");
+  const { session } = await studio.api<{ session: Session }>("POST", "/api/tasks", { title: "路由测试", workspaceId: ws.id, firstSession: { profileId: group.id, text: "hello route" } });
+  await page.getByTestId("task-card").filter({ hasText: "路由测试" }).click();
+  await expect(page.getByTestId("msg-agent").last()).toContainText("MOCK: hello route", { timeout: 30000 });
+  expect(attempts).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "设置" }).click();
+  await dialog.getByRole("tab", { name: "模型" }).click();
+  await dialog.getByTestId("channel-nav").filter({ hasText: group.label }).click();
+  await expect(health).toContainText("HTTP 502");
+  await expect(health).toContainText("最近使用");
+  await screenshot(app, "studio", "codex-route-health", page);
+
+  await dialog.getByTestId("channel-edit").click();
+  await form.getByLabel("自动故障转移").uncheck();
+  await form.getByRole("button", { name: "保存" }).click();
+  await expect(health).toContainText("已停用");
+  const before = mock!.requests.length;
+  primaryStatus = 401;
+  await studio.api("POST", `/api/sessions/${session.id}/messages`, { text: "only primary" });
+  await expect(health).toContainText("上次请求失败 · HTTP 401", { timeout: 15000 });
+  await expect(health).not.toContainText("暂停");
+  expect(mock!.requests).toHaveLength(before);
+});
+
 test("Windows channel picker: fetch Codex models, refresh and reopen the selection", async () => {
   const names = ["mock-fast", "mock-standard"];
   server = createServer((req, res) => {

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { pidAlive } from "@amo-studio/locate/processes";
 import { clearHostLock, hostAnswers, lookAtHost, readHostLock, removeHostOwner, writeHostOwner } from "@amo-studio/locate/studio-host";
-import { HOST_DEFAULT_PORT, inTurn, type HostStartStep, type ModelProfile, type PermissionRuleRef } from "@amo-studio/protocol";
+import { HOST_DEFAULT_PORT, type HostStartStep, type ModelProfile, type PermissionRuleRef } from "@amo-studio/protocol";
 import { startHostServer, type HostServer } from "./http/server.js";
 import { CodexRuntime, type CodexServers } from "./runtime/codex/codex-runtime.js";
 import { BUILTIN_CLAUDE_PROVIDERS, type ClaudeProviderDef } from "./runtime/claude/claude-env.js";
@@ -446,7 +446,6 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
       ...(options.agyAgentsPollMs ? { agentsPollMs: options.agyAgentsPollMs } : {}),
     });
     const runtime = new RuntimeRouter(store, profiles, { codex, claude, dsh, agy });
-    const liveStore = store;
     await step("features");
     const service = new HostService(store, runtime, profiles, {
       launcher: options.launcher ?? (process.platform === "darwin" ? new MacTerminalLauncher() : new WindowsTerminalLauncher()),
@@ -462,12 +461,10 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
       channels,
       dsh,
       agy,
-      // A Codex channel's address or key is fixed when its app-server starts: restart it, unless a session on it is busy.
       restartProfileServer: async (profileId) => {
-        if (!manager?.handle(profileId)) return true;
-        const busy = liveStore.listSessions().some((s) => s.profileId === profileId && inTurn(s.status));
-        if (busy) return false;
-        await manager.stop(profileId);
+        if (manager?.hasPendingRequests(profileId)) return false;
+        codex.invalidateModels(profileId);
+        await manager?.stop(profileId);
         return true;
       },
     });
@@ -548,6 +545,7 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
         if (stopped) return;
         stopped = true;
         clearInterval(pruning);
+        service.channels.stop();
         service.duty.stop();
         service.retention.stop();
         service.pending.stop();
@@ -562,6 +560,7 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
         const s = finalManager ?? options.servers;
         if (keepServers) s?.detachAll?.();
         else await s?.stopAll?.();
+        channels.router.close();
         finalStore.close();
         rmSync(paths.info, { force: true });
         release();

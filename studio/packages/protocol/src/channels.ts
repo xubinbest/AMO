@@ -48,8 +48,25 @@ export interface BalanceConfig {
   unit?: string;
 }
 
-/** A channel as 设置 shows it. The key and the New API token stay in the Windows Credential Manager. */
+/** Direct Codex channel ids in priority order. */
+export interface CodexRoute {
+  members: string[];
+  failover: boolean;
+  timeoutSeconds: number;
+}
+
+export interface RouteStatus {
+  id: string;
+  lastUsed: boolean;
+  error?: string;
+  retryAt: number;
+  probing: boolean;
+}
+
+/** A channel as 设置 shows it. Credentials stay in the operating system's credential store. */
 export interface ModelChannel {
+  route?: CodexRoute;
+  routeStatus?: RouteStatus[];
   /** Also the id of its model profile. */
   id: Id;
   kind: ChannelKind;
@@ -99,6 +116,8 @@ export interface ProfileEndpoint {
 
 /** What a create or an edit sends. Absent fields keep their value; `key`/`accessToken` "" removes it. */
 export interface ChannelInput {
+  route?: CodexRoute;
+  resetMember?: string;
   kind?: ChannelKind;
   label?: string;
   baseUrl?: string;
@@ -173,7 +192,8 @@ export interface ChannelRoutes {
   "POST /api/channels/cc-switch/models": { req: { id: string }; res: { models: string[] } };
   "POST /api/channels/chatgpt": { req: { action: "check" | "login" }; res: { signedIn: boolean; authUrl?: string } };
   "POST /api/channels": { req: ChannelInput; res: ModelChannel };
-  "PATCH /api/channels/:id": { req: ChannelInput; res: ModelChannel };
+  "PATCH /api/channels/:id": { req: ChannelInput; res: ModelChannel & { note?: string } };
+  "GET /api/channels/:id/route-status": { req: void; res: RouteStatus[] };
   /** Only a channel no session uses; otherwise hide it. */
   "DELETE /api/channels/:id": { req: void; res: { ok: true } };
   /** Saved channel by id, or an unsaved address with its own key. Never returns credentials. */

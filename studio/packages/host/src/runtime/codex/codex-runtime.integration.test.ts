@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { ModelProfile, SessionItem, Workspace } from "@amo-studio/protocol";
-import { DEMO_FILE, DEMO_FILE_TEXT, TINY_PNG_BASE64, mockCodexProvider, removeTempDir, startMockModel, type MockModelServer } from "@amo-studio/testkit";
+import { DEMO_FILE, DEMO_FILE_TEXT, TINY_PNG_BASE64, defaultScript, mockCodexProvider, removeTempDir, startMockModel, type MockModelServer } from "@amo-studio/testkit";
 import { Store } from "../../store/store.js";
+import { ChannelRegistry } from "../channels.js";
 import { StaticCredentialReader } from "../credentials.js";
 import { RecordInUse } from "../runtime.js";
 import { CodexRuntime } from "./codex-runtime.js";
+import { CodexRouter } from "./router.js";
 import { CodexServerManager } from "./server-manager.js";
 
 // Integration: Store + CodexServerManager + CodexRuntime against the real `codex app-server` (npm CLI) and the mock
@@ -71,6 +73,110 @@ afterAll(async () => {
   }
   await mock.close();
   removeTempDir(root);
+}, 60_000);
+
+it("sends the selected effort to a third-party GPT on the first and subsequent turns", async () => {
+  const model = "gpt-6.3-astra";
+  const profile: ModelProfile = { id: "ch-12345678", label: "Relay", runtime: "codex", provider: "amo-relay", model, selectedModels: [model], custom: true, credentialId: "relay" };
+  const profiles = [profile];
+  const dir = join(root, "relay");
+  mkdirSync(dir, { recursive: true });
+  const store = new Store(join(dir, "studio.db"));
+  const manager = new CodexServerManager({
+    dataDir: dir, profiles, isolated: true, cwd: root,
+    credentials: new StaticCredentialReader({ relay: "mock-key" }),
+    providers: { "amo-relay": { name: "Relay", baseUrl: mock.baseUrl, wireApi: "responses", envKey: "AMO_MOCK_API_KEY" } },
+  });
+  const runtime = new CodexRuntime({ store, servers: manager, profiles, isolated: true });
+  hosts.push({ store, manager, runtime });
+  const workspace = store.addWorkspace({ path: wsDir, name: "workspace" });
+  const taskId = store.createTask({ title: "relay", workspaceId: workspace.id }).id;
+  const before = mock.requests.length;
+  const s = await runtime.startSession({ taskId, topicId: null, profileId: profile.id, workspace, options: { model, effort: "xhigh" }, text: "hello" });
+  const completed = (n: number) => store.listItems(s.id).filter((i) => i.type === "turn" && i.state === "completed").length === n;
+  await until(() => completed(1), "relay first turn");
+  expect(mock.requests[before]?.body).toMatchObject({ model, reasoning: { effort: "xhigh" } });
+  await runtime.setOptions(s.id, { effort: "high" });
+  const next = mock.requests.length;
+  await runtime.sendMessage(s.id, "again");
+  await until(() => completed(2), "relay second turn");
+  expect(mock.requests[next]?.body).toMatchObject({ model, reasoning: { effort: "high" } });
+}, 60_000);
+
+it("does not replay a routed turn through the CLI after the upstream stream breaks", async () => {
+  const profile: ModelProfile = { id: "ch-1234abcd", label: "Route", runtime: "codex", provider: "amo-route", model: "mock-model", custom: true };
+  const profiles = [profile];
+  const dir = mkdtempSync(join(root, "route-"));
+  const primary = await startMockModel({ script: () => ({ kind: "disconnect" }) });
+  const route = { members: ["primary", "backup"], failover: true, timeoutSeconds: 10 };
+  const router = new CodexRouter(() => route, (id) => ({ baseUrl: id === "primary" ? primary.baseUrl : mock.baseUrl, key: "mock-key" }));
+  const store = new Store(join(dir, "studio.db"));
+  const manager = new CodexServerManager({
+    dataDir: dir, profiles, isolated: true, cwd: root,
+    credentials: new StaticCredentialReader({}),
+    providers: { "amo-route": { name: "Route", baseUrl: "", wireApi: "responses", envKey: "AMO_ROUTE_TEST_KEY", router } },
+  });
+  try {
+    const runtime = new CodexRuntime({ store, servers: manager, profiles, isolated: true });
+    const workspace = store.addWorkspace({ path: wsDir, name: "workspace" });
+    const taskId = store.createTask({ title: "route", workspaceId: workspace.id }).id;
+    const before = mock.requests.length;
+    const s = await runtime.startSession({ taskId, topicId: null, profileId: profile.id, workspace, text: "one request" });
+    await until(() => store.listItems(s.id).some((i) => i.type === "turn" && i.state !== "running"), "routed turn ends");
+    expect(primary.requests).toHaveLength(1);
+    expect(mock.requests).toHaveLength(before);
+    expect(store.listItems(s.id).find((i) => i.type === "turn")?.state).toBe("failed");
+  } finally {
+    await manager.stopAll();
+    router.close();
+    await primary.close();
+    store.close();
+  }
+}, 60_000);
+
+it("keeps tool output on the original route and applies reordered members on the next turn", async () => {
+  const dir = mkdtempSync(join(root, "route-order-"));
+  const store = new Store(join(dir, "studio.db"));
+  const credentials = new StaticCredentialReader({});
+  const registry = new ChannelRegistry({ kv: store, credentials, builtins: [], codexProviders: {}, claudeProviders: {} });
+  const profiles = registry.profiles;
+  const manager = new CodexServerManager({ dataDir: dir, profiles, isolated: true, cwd: root, credentials, providers: registry.codexProviders });
+  let reorder: (() => void) | undefined;
+  const primary = await startMockModel({
+    script(req) {
+      // Change priority while the first request is in flight, before Codex gets the tool call.
+      reorder?.();
+      reorder = undefined;
+      return defaultScript(req);
+    },
+  });
+  try {
+    const direct = (label: string, baseUrl: string) => registry.create({ kind: "codex", label, baseUrl, key: "mock-key", models: ["gpt-6.3-astra"] });
+    const a = direct("A", primary.baseUrl), b = direct("B", mock.baseUrl);
+    const route = { members: [a.id, b.id], failover: true, timeoutSeconds: 10 };
+    const group = registry.create({ kind: "codex", label: "Route", route });
+    reorder = () => registry.update(group.id, { route: { ...route, members: [b.id, a.id] } });
+    const runtime = new CodexRuntime({ store, servers: manager, profiles, isolated: true, approvalPolicy: "never", sandbox: "read-only" });
+    const workspace = store.addWorkspace({ path: wsDir, name: "workspace" });
+    const taskId = store.createTask({ title: "route order", workspaceId: workspace.id }).id;
+    const before = mock.requests.length;
+    const text = process.platform === "win32" ? "[[shell: cmd /c echo route-order]]" : "[[shell: printf route-order]]";
+    const s = await runtime.startSession({ taskId, topicId: null, profileId: group.id, workspace, text });
+    const completed = (n: number) => store.listItems(s.id).filter((i) => i.type === "turn" && i.state === "completed").length === n;
+    await until(() => completed(1), "routed tool turn");
+    expect(registry.get(group.id).route?.members).toEqual([b.id, a.id]);
+    expect(primary.requests.map((r) => r.afterToolOutput)).toEqual([false, true]);
+    expect(mock.requests).toHaveLength(before);
+    await runtime.sendMessage(s.id, "new priority");
+    await until(() => completed(2), "turn after route reorder");
+    expect(primary.requests).toHaveLength(2);
+    expect(mock.requests.slice(before)).toMatchObject([{ lastUserText: "new priority", afterToolOutput: false }]);
+  } finally {
+    await manager.stopAll();
+    registry.router.close();
+    await primary.close();
+    store.close();
+  }
 }, 60_000);
 
 describe("Codex runtime against the real app-server", () => {

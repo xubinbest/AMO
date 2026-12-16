@@ -395,6 +395,13 @@ export class CodexRuntime extends RuntimeBase {
     return codexAskOnce(setup.cmd, setup.env, { ...req, model });
   }
 
+  /** An edited channel can change its CLI discovery mode while keeping the same default model. */
+  invalidateModels(profileId: Id): void {
+    for (const cache of [this.modelCache, this.listingModels]) {
+      for (const key of cache.keys()) if (key.startsWith(`${profileId}|`)) cache.delete(key);
+    }
+  }
+
   async choices(profileId: Id): Promise<ProfileChoices> {
     const profile = this.profile(profileId);
     // Keyed by the profile's own model too: a channel's model changed in 设置 → 模型 is the default at once.
@@ -417,9 +424,11 @@ export class CodexRuntime extends RuntimeBase {
         const handle = await this.handleFor(profile.id);
         const r = (await handle.client.request("model/list", { includeHidden: false })) as unknown as { data: CodexModel[] };
         const models = r.data.map((m) => toModelOption(m, profile));
-        this.modelCache.set(cacheKey, { at: Date.now(), models });
+        if (this.listingModels.get(cacheKey) === asking) this.modelCache.set(cacheKey, { at: Date.now(), models });
         return models;
-      })().finally(() => this.listingModels.delete(cacheKey));
+      })().finally(() => {
+        if (this.listingModels.get(cacheKey) === asking) this.listingModels.delete(cacheKey);
+      });
       this.listingModels.set(cacheKey, asking);
     }
     return asking;

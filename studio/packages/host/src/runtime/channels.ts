@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
+import type { CodexRoute } from "@amo-studio/protocol";
+import { CodexRouter } from "./codex/router.js";
 import { AMO_CHANNEL_KEYS, CHANNEL_MODELS_MAX, type BalanceConfig, type BalanceTemplate, type ChannelInput, type ChannelKind, type ModelChannel, type ModelOption, type ModelProfile } from "@amo-studio/protocol";
 import type { ClaudeProviderDef } from "./claude/claude-env.js";
 import { CLAUDE_BUILTIN_MODELS, CLAUDE_EFFORTS } from "./choices.js";
 import { tooLongForCredential, type CredentialReader, type CredentialStore } from "./credentials.js";
-import type { CodexProviderDef } from "./profiles.js";
+import { useBundledCodexModels, type CodexProviderDef } from "./profiles.js";
 import type { DshProviderDef } from "./dsh/dsh-runtime.js";
 import { DSH_ACCOUNT_ORIGIN, DSH_IMAGE_MODELS, dshAccountFile, readDshAuth } from "./dsh/install.js";
 
@@ -20,6 +22,7 @@ export const CHANNELS_KEY = "modelChannels";
 export const HIDDEN_PROFILES_KEY = "hiddenProfiles";
 
 interface StoredChannel {
+  route?: CodexRoute;
   /** One-way import identity only: not a link to a live config or credential. */
   switchRef?: string;
   reasoningEffort?: string;
@@ -140,6 +143,10 @@ function setModels(c: StoredChannel, value: unknown): void {
   if (!c.model || !c.models.includes(c.model)) c.model = c.models[0]!;
 }
 
+function launchModelsChanged(before: StoredChannel, after: StoredChannel): boolean {
+  return before.model !== after.model || (after.kind === "codex" && useBundledCodexModels(before.model, before.models) !== useBundledCodexModels(after.model, after.models));
+}
+
 /** DSH's id of a model on its DeepSeek route (`deepseek-official/<name>`); the name itself may hold a "/". */
 export const dshRouteModel = (name: string) => (name.startsWith("deepseek-official/") ? name : `deepseek-official/${name}`);
 
@@ -203,10 +210,37 @@ export interface ChannelRegistryOptions {
 }
 
 export class ChannelRegistry {
+  readonly router: CodexRouter;
+
+  private configureRoute(c: StoredChannel, route: CodexRoute, channels = this.stored()) {
+    if (c.kind !== "codex" || !route || !Array.isArray(route.members) || route.members.length < 2 || new Set(route.members).size !== route.members.length)
+      throw new ChannelError("bad_request", "请选择至少两个不同的 Codex 渠道");
+    if (typeof route.failover !== "boolean" || !Number.isInteger(route.timeoutSeconds) || route.timeoutSeconds < 5 || route.timeoutSeconds > 300)
+      throw new ChannelError("bad_request", "首响超时应为 5 到 300 秒的整数");
+    let common: string[] | undefined;
+    for (const id of route.members) {
+      const member = channels.find((x) => x.id === id);
+      if (!member || member.route || member.kind !== "codex") throw new ChannelError("bad_request", "路由只能使用第三方 Codex 直连渠道");
+      const models = member.models ?? (member.model ? [member.model] : []);
+      if (models.length) common = common ? common.filter((m) => models.includes(m)) : models;
+    }
+    if (common && !common.length) throw new ChannelError("conflict", `「${c.label}」的渠道没有共同型号，请先调整路由成员或型号`);
+    c.models = common;
+    c.model = common?.[0] ?? null;
+    c.route = { members: [...route.members], failover: route.failover, timeoutSeconds: route.timeoutSeconds };
+  }
   /** Every profile, built in first; the same array for the Host's whole life. */
   readonly profiles: ModelProfile[] = [];
 
   constructor(private readonly options: ChannelRegistryOptions) {
+    this.router = new CodexRouter(
+      (id) => this.stored().find((c) => c.id === id)?.route,
+      (id) => {
+        const c = this.stored().find((x) => x.id === id);
+        return c?.kind === "codex" && !c.route ? { baseUrl: c.baseUrl, key: this.keyOf(c) } : undefined;
+      },
+      Date.now, options.kv,
+    );
     this.rebuild();
   }
 
@@ -222,6 +256,11 @@ export class ChannelRegistry {
 
   list(): ModelChannel[] {
     return this.stored().map((c) => this.view(c));
+  }
+
+  routeStatus(id: string) {
+    const route = this.require(id).route;
+    return route ? this.router.status(id, route) : [];
   }
 
   get(id: string): ModelChannel {
@@ -249,12 +288,19 @@ export class ChannelRegistry {
       ...(switchRef ? { switchRef, reasoningEffort: imported?.effort } : {}),
       kind,
       label: text(input.label, "名字", 40),
-      baseUrl: httpUrl(input.baseUrl, "网址"),
+      baseUrl: input.route ? "" : httpUrl(input.baseUrl, "网址"),
       model: modelId(input.model, "模型"),
       keyFrom: null,
       balance: balanceConfig(input.balance),
       createdAt: new Date().toISOString(),
     };
+    if (input.route !== undefined) {
+      this.checkLabel(channel.label, id);
+      this.configureRoute(channel, input.route);
+      channel.balance = null;
+      this.save([...this.stored(), channel]);
+      return this.view(channel);
+    }
     if (kind === "claude") {
       channel.smallModel = modelId(input.smallModel, "快速模型");
       channel.claudeAuth = input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer";
@@ -295,11 +341,21 @@ export class ChannelRegistry {
     return this.view(channel);
   }
 
-  update(id: string, input: ChannelInput): { channel: ModelChannel; routingChanged: boolean } {
+  update(id: string, input: ChannelInput): { channel: ModelChannel; routingChanged: boolean; routesToRestart: string[] } {
     const before = this.require(id);
     const c: StoredChannel = { ...before };
     if (input.kind !== undefined && input.kind !== c.kind) throw new ChannelError("bad_request", "渠道类型建好后不能改；新建一个渠道");
     if (input.label !== undefined) c.label = text(input.label, "名字", 40);
+    if (c.route) {
+      this.checkLabel(c.label, id);
+      this.configureRoute(c, input.route ?? c.route);
+      this.save(this.stored().map((x) => x.id === id ? c : x));
+      for (const member of before.route!.members) {
+        if (!c.route.members.includes(member) || before.route!.failover !== c.route.failover || member === input.resetMember) this.router.reset(id, member);
+      }
+      return { channel: this.view(c), routingChanged: launchModelsChanged(before, c), routesToRestart: [] };
+    }
+    if (input.route !== undefined) throw new ChannelError("bad_request", "直连渠道不能改为路由组");
     if (input.baseUrl !== undefined) c.baseUrl = httpUrl(input.baseUrl, "网址");
     if (input.model !== undefined) c.model = modelId(input.model, "模型");
     if (c.kind === "claude") {
@@ -326,22 +382,34 @@ export class ChannelRegistry {
     if (process.platform === "darwin" && c.kind === "dsh") validateDshBalance(c.baseUrl, c.balance);
     this.checkLabel(c.label, id);
     const keyBefore = this.keyOf(before);
+    const channels = this.stored().map((x) => x.id === id ? c : x);
+    const groups = channels.filter((x) => x.route?.members.includes(id));
+    const routesToRestart: string[] = [];
+    for (const group of groups) {
+      const previous = { ...group };
+      this.configureRoute(group, group.route!, channels);
+      if (launchModelsChanged(previous, group)) routesToRestart.push(group.id);
+    }
     this.applySecrets(c, input);
-    this.save(this.stored().map((x) => (x.id === id ? c : x)));
-    // A change to the picker alone needs no server restart. Codex receives the model on thread/start.
-    const routingChanged = c.baseUrl !== before.baseUrl || c.model !== before.model || (c.kind === "dsh" && String(c.models ?? []) !== String(before.models ?? [])) || c.label !== before.label || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore;
-    return { channel: this.view(c), routingChanged };
+    this.save(channels);
+    const endpointChanged = c.baseUrl !== before.baseUrl || c.keyFrom !== before.keyFrom || this.keyOf(c) !== keyBefore;
+    if (endpointChanged) for (const group of groups) this.router.reset(group.id, id);
+    const routingChanged = endpointChanged || launchModelsChanged(before, c) || (c.kind === "dsh" && String(c.models ?? []) !== String(before.models ?? [])) || c.label !== before.label;
+    return { channel: this.view(c), routingChanged, routesToRestart };
   }
 
   /** Removes the channel and its own saved keys; the caller checks no session uses it. */
   remove(id: string): void {
     const c = this.require(id);
+    const group = this.stored().find((x) => x.route?.members.includes(id));
+    if (group) throw new ChannelError("conflict", `请先从路由组「${group.label}」移除此渠道`);
     const store = this.writable();
     if (store) {
       store.remove(keyId(c.id));
       store.remove(accessId(c.id));
     }
     this.save(this.stored().filter((x) => x.id !== id));
+    if (c.route) this.router.forget(id);
   }
 
   setHidden(profileId: string, hidden: boolean): void {
@@ -491,6 +559,7 @@ export class ChannelRegistry {
 
   private view(c: StoredChannel): ModelChannel {
     return {
+      ...(c.route ? { route: c.route, routeStatus: this.router.status(c.id, c.route) } : {}),
       id: c.id,
       kind: c.kind,
       label: c.label,
@@ -498,7 +567,7 @@ export class ChannelRegistry {
       model: c.model,
       ...(c.kind === "claude" ? { smallModel: c.smallModel ?? null, claudeAuth: c.claudeAuth ?? "bearer" } : {}),
       ...(c.kind === "dsh" ? { models: c.models ?? [], imageModels: channelImageModels(c) } : c.models ? { models: c.models } : {}),
-      keySaved: !!this.keyOf(c),
+      keySaved: !c.route && !!this.keyOf(c),
       keyFrom: c.keyFrom,
       balance: c.balance,
       accessTokenSaved: !!this.read(accessId(c.id)),
@@ -526,6 +595,11 @@ export class ChannelRegistry {
       const flags = { custom: true, ...(hidden.has(c.id) ? { hidden: true } : {}), ...(c.balance ? { balance: true } : {}), ...(c.kind !== "dsh" && c.models?.length ? { selectedModels: c.models } : {}) };
       if (c.kind === "codex") {
         const provider = codexProviderId(c.id);
+        if (c.route) {
+          codexProviders[provider] = { name: c.label, baseUrl: "", wireApi: "responses", envKey: `AMO_ROUTE_${c.id.slice(3)}_KEY`, router: this.router };
+          next.push({ id: c.id, label: c.label, runtime: "codex", provider, model: c.model, ...flags });
+          continue;
+        }
         codexProviders[provider] = { name: c.label, baseUrl: c.baseUrl, wireApi: "responses", envKey: `AMO_${c.id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_KEY` };
         next.push({ id: c.id, label: c.label, runtime: "codex", provider, model: c.model, ...(c.reasoningEffort ? { reasoningEffort: c.reasoningEffort } : {}), credentialId, ...flags });
       } else if (c.kind === "dsh") {

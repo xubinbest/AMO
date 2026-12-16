@@ -150,6 +150,11 @@
 /* 添加渠道 / 编辑 */
 .channel-modal { width: min(620px, calc(100vw - 32px)); max-height: calc(100vh - 48px); overflow: auto; display: flex; flex-direction: column; gap: 12px; }
 .channel-modal > * { flex-shrink: 0; }
+.route-list { display: grid; gap: 6px; min-width: 0; width: 100%; font-size: 13px; }
+.route-list select { width: 100%; min-width: 0; }
+.route-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 0; }
+.route-row[draggable] { cursor: grab; }
+.route-row b { flex: 1; min-width: 72px; overflow-wrap: anywhere; font-weight: 500; }
 .kind-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr)); gap: 8px; }
 .kind-choice { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: var(--r-l); background: var(--panel); color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .kind-choice[aria-checked="true"] { border-color: var(--primary); background: var(--tint); }

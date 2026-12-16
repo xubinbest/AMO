@@ -27,6 +27,7 @@ const BUILTIN_SUB: Record<string, string> = {
 export const SCHEME: Record<ChannelKind, string> = { codex: "Codex 方案", claude: "Claude 方案", dsh: "DSH 方案" };
 
 function subOf(p: ModelProfile, c: ModelChannel | undefined): string {
+  if (c?.route) return `Codex · ${c.route.members.length} 条线路 · ${c.route.failover ? "自动故障转移" : "仅使用首选"}`;
   if (c) return `${CHANNEL_KIND_LABEL[c.kind]} · ${c.baseUrl.replace(/^https?:\/\//, "")}`;
   return BUILTIN_SUB[p.id] ?? (p.runtime === "claude" ? "Claude Code" : RUNTIME_LABELS[p.runtime]);
 }
@@ -40,7 +41,7 @@ export function useChannels(link: HostLink): [ModelChannel[], () => void] {
 /** One row of the list on the left. */
 export function ChannelNavItem({ profile, channel, selected, onSelect }: { profile: ModelProfile; channel: ModelChannel | undefined; selected: boolean; onSelect(): void }) {
   const macNote = profile.custom ? "第三方 API" : profile.runtime === "dsh" ? "官方账号 / Key" : profile.id === "claude-glm" ? "智谱官方 API" : profile.id === "codex-default" || profile.id === "claude-subscription" ? "官方账号" : null;
-  const note = (isMac && macNote) || (channel ? SCHEME[channel.kind] : profile.runtime === "agy" ? "Google CLI · ACP" : RUNTIME_LABELS[profile.runtime]);
+  const note = channel?.route ? "路由组" : (isMac && macNote) || (channel ? SCHEME[channel.kind] : profile.runtime === "agy" ? "Google CLI · ACP" : RUNTIME_LABELS[profile.runtime]);
   return (
     <button
       type="button"
@@ -160,7 +161,7 @@ export function ChannelPage({
 
   // The built-in DeepSeek on DSH says how it signs in (account or key) in its own section below (2026-11-03).
   const cred = profile.credentialId && !profile.custom && profile.runtime !== "dsh" ? credentials?.find((x) => x.id === profile.credentialId) : undefined;
-  const keyState = channel
+  const keyState = channel?.route ? null : channel
     ? channel.keyFrom
       ? `Key：沿用旧 AMO 的 ${channel.keyFrom.toUpperCase()}`
       : channel.keySaved
@@ -212,7 +213,7 @@ export function ChannelPage({
         </div>
         {(keyState || channel || profile.balance) && (
           <div className="channel-meta">
-            {channel && <span className="scheme-chip">{isMac ? "第三方 API" : SCHEME[channel.kind]}</span>}
+            {channel && <span className="scheme-chip">{channel.route ? "路由组" : isMac ? "第三方 API" : SCHEME[channel.kind]}</span>}
             {keyState && <span className={`credential-state${keyOk ? " saved" : ""}`}>{keyState}</span>}
             {channel?.model && !channel.models?.length && <span className="channel-model mono">{channel.model}</span>}
             {!!channel?.models?.length && <span className="channel-model mono" title={channel.models.join("\n")}>{channel.models.length > 1 ? `${channel.models[0]} 等 ${channel.models.length} 个` : channel.models[0]}</span>}
@@ -254,7 +255,7 @@ export function ChannelPage({
         <CredentialMessage message={message} />
         {extra && <div className="channel-extra">{extra}</div>}
       </section>
-      <ModelDefaultsSection key={`defaults-${profile.id}`} link={link} settings={settings} profileId={profile.id} channel={channel} />
+      <ModelDefaultsSection key={`defaults-${profile.id}`} link={link} settings={settings} profileId={profile.id} channel={channel?.route ? undefined : channel} />
       <AutoCompactSection key={`compact-${profile.id}`} link={link} settings={settings} profile={profile} />
     </div>
   );

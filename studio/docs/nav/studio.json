@@ -941,6 +941,8 @@
       "purpose": "会话能选的模型（profile）：内置的、用户加的第三方渠道（设置 → 模型）、Claude 和 Gemini 多账号；订阅额度和渠道余额的读取与缓存，左下角额度、额度页显示。macOS 上 GPT 和 Claude 的官方登录独立于终端，多个第三方 API 可从 CC Switch 一次性导入，之后只用 Studio 的配置和钥匙串。DeepSeek 第三方渠道手动添加，用独立 Key 和兼容 Anthropic Messages 的根地址，三种渠道共用上游型号选择器。",
       "anchors": [
         { "label": "渠道注册表", "path": "studio/packages/host/src/runtime/channels.ts", "anchor": "export class ChannelRegistry" },
+        { "label": "Codex 路由组：本地代理、故障转移、熔断与恢复", "path": "studio/packages/host/src/runtime/codex/router.ts", "anchor": "export class CodexRouter" },
+        { "label": "路由组优先级和线路状态", "path": "studio/packages/ui/src/settings/RouteDialog.tsx", "anchor": "export function RouteDialog" },
         { "label": "macOS 预览、勾选和导入第三方 API", "path": "studio/packages/ui/src/settings/SwitchImportDialog.tsx", "anchor": "export function SwitchImportDialog" },
         { "label": "只读 CC Switch，获取型号或确认导入时才取所选密钥", "path": "studio/packages/host/src/runtime/cc-switch.ts", "anchor": "export function importSwitch" },
         { "label": "导入、手动添加和已有渠道共用的型号多选框", "path": "studio/packages/ui/src/settings/ChannelModels.tsx", "anchor": "export function ChannelModelPicker" },
@@ -1123,10 +1125,12 @@
     {
       "id": "runtime.codex",
       "label": "Codex runtime（codex app-server）",
-      "aliases": ["Codex", "CodexRuntime", "app-server", "CodexServerManager", "gen:codex", "codex 协议类型"],
+      "aliases": ["Codex", "CodexRuntime", "app-server", "CodexServerManager", "gen:codex", "codex 协议类型", "推理强度", "api_key_model_discovery"],
       "category": "runtime",
       "purpose": "Codex 会话：Studio 起用户装的 codex 的 app-server，走 JSON-RPC；协议类型从本机 codex 生成（protocol 包 `npm run gen:codex`）；每条命令都问（不开沙箱）。",
       "steps": [
+        "第三方 GPT 推理强度：profiles.ts 的 codexServerSpec 设置模型发现，account.ts 的 codexPickerModels 控制可选档位，codex-runtime.ts 的 turnOptions 逐轮传 effort。渠道或路由组型号变更时由 features/channels/service.ts 等空闲后刷新受影响的进程和缓存。验证要看模拟上游的 reasoning.effort。",
+        "Codex 路由组：profiles.ts 关闭请求和流式重试，server-manager.ts 连接后由 router.ts 按线程和轮次固定配置，只在尚未转发有效回复时允许切换线路。codexRouteHealth 只保存线路状态，见 route-persistence.test.ts。改动后跑 router.test.ts 和 codex-runtime.integration.test.ts，后者用真实 app-server 检查断流与工具调用期间重排线路。",
         "Codex 升级后协议变了：在 packages/protocol 跑 `npm run gen:codex`，再 typecheck 看 codex-runtime.ts / events.ts 哪里不合。"
       ],
       "anchors": [

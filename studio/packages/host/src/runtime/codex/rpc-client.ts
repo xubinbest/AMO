@@ -82,6 +82,10 @@ export class CodexRpcClient extends EventEmitter<CodexRpcClientEvents> {
     return !this.closed && this.ws?.readyState === WebSocket.OPEN;
   }
 
+  get hasPendingRequests(): boolean {
+    return this.pending.size > 0;
+  }
+
   private async open(options: ConnectOptions): Promise<void> {
     const ws = new WebSocket(options.url, { headers: { Authorization: `Bearer ${options.token}` }, handshakeTimeout: options.connectTimeoutMs ?? 5000 });
     this.ws = ws;

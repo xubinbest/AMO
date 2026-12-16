@@ -27,6 +27,16 @@ function config(args: string[]): Record<string, string> {
 }
 
 describe("codexServerSpec", () => {
+  it("keeps bundled reasoning capabilities for saved third-party GPT models only", () => {
+    const profile = { ...RELAY, custom: true, selectedModels: ["gpt-6.3-astra"] };
+    const providers = { "amo-relay": { name: "Relay", baseUrl: "https://relay.example/", wireApi: "responses" as const, envKey: "RELAY_API_KEY" } };
+    const discovery = (p: ModelProfile) => config(codexServerSpec(p, [p], creds, { providers }).configArgs)["features.api_key_model_discovery"];
+    expect(discovery(profile)).toBe(false);
+    expect(discovery({ ...profile, selectedModels: ["relay-flash"] })).toBeUndefined();
+    expect(discovery(byId("codex-default"))).toBeUndefined();
+    expect(config(codexServerSpec(profile, [profile], creds, OPTS).configArgs)["features.api_key_model_discovery"]).toBeUndefined();
+  });
+
   it("has no built-in routed Codex profile any more (DeepSeek runs on DSH)", () => {
     expect(BUILTIN_PROFILES.filter((p) => p.runtime === "codex").map((p) => p.id)).toEqual(["codex-default"]);
   });

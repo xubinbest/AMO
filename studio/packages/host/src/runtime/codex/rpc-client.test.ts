@@ -106,7 +106,10 @@ describe("CodexRpcClient", () => {
     try {
       const mute = await CodexRpcClient.connect({ url: `ws://127.0.0.1:${(http.address() as AddressInfo).port}`, token: "t" });
       clients.push(mute);
-      await expect(mute.request("thread/list", {} as never, { timeoutMs: 50 })).rejects.toThrow(/timed out after 50 ms/);
+      const pending = mute.request("thread/list", {} as never, { timeoutMs: 50 });
+      expect(mute.hasPendingRequests).toBe(true);
+      await expect(pending).rejects.toThrow(/timed out after 50 ms/);
+      expect(mute.hasPendingRequests).toBe(false);
     } finally {
       for (const c of silent.clients) c.terminate();
       await new Promise<void>((r) => silent.close(() => http.close(() => r())));

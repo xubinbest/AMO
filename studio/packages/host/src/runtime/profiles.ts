@@ -2,6 +2,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BalanceConfig, codex, McpServerSpec, ModelProfile } from "@amo-studio/protocol";
 import type { CredentialReader } from "./credentials.js";
+import type { CodexRouter } from "./codex/router.js";
 import { AUTO_APPROVED_WRITE_TOOLS, PROMPTED_WRITE_TOOLS } from "../mcp/names.js";
 
 // Model profiles and how they turn into `codex app-server` launch options. Rules from studio/spikes/RESULTS.md:
@@ -11,6 +12,7 @@ import { AUTO_APPROVED_WRITE_TOOLS, PROMPTED_WRITE_TOOLS } from "../mcp/names.js
 // - Codex 0.161 rejects `agents.default_subagent_*`, so it is never emitted.
 
 export interface CodexProviderDef {
+  router?: CodexRouter;
   name: string;
   baseUrl: string;
   wireApi: "responses";
@@ -88,6 +90,11 @@ export class CredentialMissingError extends Error {
 const tomlString = (value: string) => JSON.stringify(value);
 const configArg = (key: string, value: string) => ["-c", `${key}=${tomlString(value)}`];
 
+/** This is fixed at app-server startup. The channel editor checks the same condition when a selection changes. */
+export function useBundledCodexModels(model: string | null, selected?: readonly string[]): boolean {
+  return (selected ?? [model]).some((id) => !!id && /^gpt-[56](?:[.-]|$)/i.test(id));
+}
+
 /**
  * Launch options for the app-server that serves `profile`. Every known provider is defined so threads of other
  * profiles can still be resumed there; the profile itself becomes the server default.
@@ -98,6 +105,7 @@ export function codexServerSpec(
   credentials: CredentialReader,
   options: {
     providers?: Record<string, CodexProviderDef>;
+    route?: { baseUrl: string; key: string };
     assetsDir?: string;
     mcp?: { url: string; token: string } | null;
     /** MCP 设置 (2026-11-04): Studio's own servers that are on, for every thread of this server. */
@@ -119,9 +127,17 @@ export function codexServerSpec(
   for (const id of [...used].sort()) {
     const def = providers[id];
     if (!def) throw new Error(`unknown Codex provider ${id}`);
+    if (def.router && id !== profile.provider) continue;
+    if (def.router) {
+      if (!options.route) throw new Error("路由代理尚未启动");
+      env[def.envKey] = options.route.key;
+      // Only the router knows whether it has already forwarded part of the reply. The
+      // CLI's separate stream retry would otherwise submit that turn all over again.
+      configArgs.push("-c", `model_providers.${id}.request_max_retries=0`, "-c", `model_providers.${id}.stream_max_retries=0`);
+    }
     configArgs.push(
       ...configArg(`model_providers.${id}.name`, def.name),
-      ...configArg(`model_providers.${id}.base_url`, def.baseUrl),
+      ...configArg(`model_providers.${id}.base_url`, def.router ? options.route!.baseUrl : def.baseUrl),
       ...configArg(`model_providers.${id}.wire_api`, def.wireApi),
       ...configArg(`model_providers.${id}.env_key`, def.envKey),
     );
@@ -137,6 +153,11 @@ export function codexServerSpec(
     const def = providers[profile.provider]!;
     configArgs.push(...configArg("model_provider", profile.provider));
     if (def.catalog) configArgs.push(...configArg("model_catalog_json", (isAbsolute(def.catalog) ? def.catalog : join(assetsDir, def.catalog)).replaceAll("\\", "/")));
+    // Some Responses relays advertise only `none` for reasoning-capable GPTs. AMO already
+    // owns the selected model IDs; keep the CLI's bundled capabilities for these channels.
+    else if (profile.custom && useBundledCodexModels(profile.model, profile.selectedModels)) {
+      configArgs.push("-c", "features.api_key_model_discovery=false");
+    }
   }
   if (profile.model) configArgs.push(...configArg("model", profile.model), ...configArg("review_model", profile.model));
   if (profile.reasoningEffort) configArgs.push(...configArg("model_reasoning_effort", profile.reasoningEffort));

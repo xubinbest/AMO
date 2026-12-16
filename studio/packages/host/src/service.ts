@@ -161,7 +161,7 @@ export class HostService extends EventEmitter<HostServiceEvents> {
       dsh?: DshRuntime;
       /** Gemini on Antigravity (2026-11-24): 设置 → 模型 →「检查」「登录 Google 账号」 run through it. */
       agy?: AgyRuntime;
-      /** Restarts a Codex profile's app-server so it picks up a channel's new address or key; false while it is busy. */
+      /** Refreshes a Codex profile's launch settings and model cache. False while a launch or RPC is in flight. */
       restartProfileServer?: (profileId: Id) => Promise<boolean>;
     } = {},
   ) {
@@ -177,6 +177,7 @@ export class HostService extends EventEmitter<HostServiceEvents> {
     router.on("event", (e) => this.emit("event", e));
     router.on("log", (line) => this.log(line));
     this.config.watchClaudeAccounts();
+    this.channels.watch();
     this.agy.watch();
     this.accounts.watch();
     this.tasks.ensureStructure();

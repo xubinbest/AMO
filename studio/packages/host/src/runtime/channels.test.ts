@@ -25,6 +25,42 @@ function registry(secrets: Record<string, string> = {}) {
 }
 
 describe("ChannelRegistry", () => {
+  it("restarts every affected group when discovery changes without changing the default model", () => {
+    const { r } = registry();
+    const add = (label: string, models: string[]) => r.create({ kind: "codex", label, baseUrl: "https://relay.example/v1", key: "test-only", models });
+    const mixed = ["relay", "gpt-6.3-astra"];
+    const a = add("A", ["relay"]), b = add("B", mixed), c = add("C", mixed), d = add("D", ["relay"]);
+    const group = (other: string) => r.create({ kind: "codex", label: "组" + other, route: { members: [a.id, other], failover: true, timeoutSeconds: 30 } });
+    const ab = group(b.id), ac = group(c.id);
+    group(d.id);
+    expect(r.update(a.id, { models: mixed })).toMatchObject({ routingChanged: true, routesToRestart: [ab.id, ac.id] });
+    expect(r.update(a.id, { models: [...mixed, "extra"] })).toMatchObject({ routingChanged: false, routesToRestart: [] });
+    expect(r.update(ab.id, { route: { ...ab.route!, members: [a.id, d.id] } }).routingChanged).toBe(true);
+    expect(r.update(a.id, { models: ["relay"] })).toMatchObject({ routingChanged: true, routesToRestart: [ac.id] });
+  });
+
+  it("routes only through distinct direct Codex channels and maintains their shared model list", () => {
+    const { r, store, credentials, codexProviders } = registry();
+    const input = { kind: "codex" as const, baseUrl: "https://example.org/v1", key: "mock-direct-only" };
+    const a = r.create({ ...input, label: "A", models: ["a", "shared"] });
+    const b = r.create({ ...input, label: "B", models: ["shared", "b"] });
+    const group = (members: string[]) => r.create({ kind: "codex", label: "自动", route: { members, failover: true, timeoutSeconds: 30 } });
+    expect(() => group([a.id, a.id])).toThrow(/不同/);
+    expect(() => group([a.id, "codex-default"])).toThrow(/直连/);
+    const c = group([a.id, b.id]);
+    expect(c.models).toEqual(["shared"]);
+    expect(() => r.update(a.id, { models: ["a"] })).toThrow(/共同型号/);
+    expect(() => r.remove(b.id)).toThrow(/自动/);
+    expect(() => r.update(c.id, { route: { ...c.route!, members: [a.id, c.id] } })).toThrow(/直连/);
+    r.update(a.id, { models: ["b"] });
+    const restored = new ChannelRegistry({ kv: store, credentials, builtins: BUILTINS, codexProviders, claudeProviders: {} });
+    const profile = restored.profiles.find((p) => p.id === c.id)!;
+    expect(profile.selectedModels).toEqual(["b"]);
+    const spec = codexServerSpec(profile, [profile], credentials, { providers: codexProviders, route: { baseUrl: "http://localhost/group", key: "local-only" } });
+    expect(Object.values(spec.env)).toEqual(["local-only"]);
+    expect(JSON.stringify(spec.configArgs)).not.toContain("local-only");
+  });
+
   it.runIf(process.platform === "darwin")("keeps a Mac DeepSeek relay on its own key, model list and balance site", () => {
     const { r } = registry();
     const input = { kind: "dsh" as const, label: "DS", baseUrl: "https://example.org/anthropic", key: "test-key", models: ["site/pro"] };

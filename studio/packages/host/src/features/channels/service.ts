@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ChannelBalance, ChannelInput, ClaudeCodeStatus, ModelChannel, ModelProfile, ProfileEndpoint } from "@amo-studio/protocol";
+import { sessionKeepsBusy, type ChannelBalance, type ChannelInput, type ClaudeCodeStatus, type ModelChannel, type ModelProfile, type ProfileEndpoint } from "@amo-studio/protocol";
 import { askBalance } from "../../runtime/balance.js";
 import { claudeCodeStatus } from "../../runtime/claude/executable.js";
 import { ChannelError, balanceConfig, validateDshBalance, validateModelUrl, type ChannelRegistry } from "../../runtime/channels.js";
@@ -18,6 +18,40 @@ import { Feature } from "../../core/feature.js";
  */
 export class ChannelsFeature extends Feature {
   private readonly balances = new Map<string, { at: number; value: ChannelBalance; template?: string }>();
+  /** null while a session is busy. Don't poll the whole session table during a long turn. */
+  private readonly pending = new Map<string, NodeJS.Timeout | null>();
+
+  watch(): void {
+    this.host.on("event", (e) => {
+      if (e.type === "session.upserted" && this.pending.get(e.session.profileId) === null && !sessionKeepsBusy(e.session)) this.retry(e.session.profileId);
+    });
+  }
+
+  stop(): void {
+    for (const timer of this.pending.values()) if (timer) clearTimeout(timer);
+    this.pending.clear();
+  }
+
+  private retry(id: string): void {
+    // Let any queued turn start before rechecking the other sessions and in-flight RPCs.
+    this.pending.set(id, setTimeout(() => {
+      void this.restart(id).then((done) => { if (done) this.changed(); }).catch((err) => this.log(`Codex refresh ${id}: ${String(err)}`));
+    }, 500).unref());
+  }
+
+  private async restart(id: string): Promise<boolean> {
+    const timer = this.pending.get(id);
+    if (timer) clearTimeout(timer);
+    this.pending.delete(id);
+    if (!this.options.restartProfileServer) return true;
+    if (this.store.listSessions().some((s) => s.profileId === id && sessionKeepsBusy(s))) {
+      this.pending.set(id, null);
+      return false;
+    }
+    if (await this.options.restartProfileServer(id)) return true;
+    this.retry(id);
+    return false;
+  }
 
   private get registry(): ChannelRegistry {
     const r = this.options.channels;
@@ -41,6 +75,10 @@ export class ChannelsFeature extends Feature {
 
   list(): ModelChannel[] {
     return this.registry.list();
+  }
+
+  routeStatus(id: string) {
+    return this.run(() => this.registry.routeStatus(id));
   }
 
   private get switchFile(): string {
@@ -87,13 +125,15 @@ export class ChannelsFeature extends Feature {
   }
 
   async update(id: string, input: ChannelInput): Promise<ModelChannel & { note?: string }> {
-    const { channel, routingChanged } = this.run(() => this.registry.update(id, input));
+    const { channel, routingChanged, routesToRestart } = this.run(() => this.registry.update(id, input));
     this.balances.delete(id);
-    this.changed();
-    if (routingChanged && channel.kind === "codex" && this.options.restartProfileServer) {
-      const done = await this.options.restartProfileServer(id).catch(() => false);
-      if (!done) return { ...channel, note: "这个渠道有会话正在运行，新的网址或 Key 等它们停下后、或下次启动 Studio 时生效" };
+    const restart = routingChanged && channel.kind === "codex" ? [id, ...routesToRestart] : routesToRestart;
+    let deferred = false;
+    for (const profileId of restart) {
+      if (!(await this.restart(profileId).catch(() => false))) deferred = true;
     }
+    this.changed();
+    if (deferred) return { ...channel, note: "受影响的 Codex 渠道或路由组正在使用，新的配置会在空闲后生效" };
     return channel;
   }
 

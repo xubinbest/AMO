@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CHANNEL_MODELS_MAX, type ModelChannel, type ModelOption } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { Modal } from "../lib/Modal.js";
+import { showToast } from "../lib/toast.js";
 
 type PickerProps = {
   value: string[];
@@ -103,8 +104,9 @@ export function ChannelModelActions({ link, channel, catalog }: { link: HostLink
     setError("");
     try {
       // The default in Settings can differ from the one originally imported from CC Switch.
-      await call(link, "PATCH /api/channels/:id", { id: channel.id }, { models, ...(!current || !models.includes(current) ? { model: models[0] } : {}) });
+      const saved = await call(link, "PATCH /api/channels/:id", { id: channel.id }, { models, ...(!current || !models.includes(current) ? { model: models[0] } : {}) });
       setEditing(null);
+      if (saved.note) showToast(saved.note);
     } catch (e) {
       setError(e instanceof HostApiError ? e.message : "保存失败，请重试。");
     } finally {

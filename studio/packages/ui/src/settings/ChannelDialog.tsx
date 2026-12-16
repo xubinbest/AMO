@@ -153,7 +153,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
     try {
       if (channel) {
         const saved = await call(link, "PATCH /api/channels/:id", { id: channel.id }, input);
-        onSaved(saved, (saved as ModelChannel & { note?: string }).note);
+        onSaved(saved, saved.note);
       } else onSaved(await call(link, "POST /api/channels", {}, { ...input, kind: d.kind }));
     } catch (err) {
       setError(formErr(err));
