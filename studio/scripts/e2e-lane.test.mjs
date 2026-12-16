@@ -120,6 +120,22 @@ describe("on a real git folder", { timeout: 60_000 }, () => {
     expect(readFileSync(shot("somebody's 截图.png"), "utf8")).toBe("was here");
   });
 
+  it("counts ignored PNGs in the lane and leaves existing images and unrelated files alone", () => {
+    const { tree } = repoWithWorktree("x-lane");
+    writeFileSync(join(tree, "studio", ".gitignore"), "/screenshots/\n");
+    const shots = join(tree, "studio", "screenshots", "studio");
+    mkdirSync(shots);
+    writeFileSync(join(shots, "old.png"), "keep");
+    const before = untrackedShots(tree);
+    expect(before).toEqual(["studio/screenshots/studio/old.png"]);
+    writeFileSync(join(shots, "new.png"), "generated");
+    writeFileSync(join(shots, "notes.txt"), "keep");
+    expect(restoreShots(tree, before)).toEqual([]);
+    expect(existsSync(join(shots, "new.png"))).toBe(false);
+    expect(readFileSync(join(shots, "old.png"), "utf8")).toBe("keep");
+    expect(readFileSync(join(shots, "notes.txt"), "utf8")).toBe("keep");
+  });
+
   // Each of these is due (never run, quiet 0, e2e free): only the folder keeps it from running.
   it.each([
     ["x-duty", () => {}, "-lane 结尾"],
@@ -156,6 +172,9 @@ describe("on a real git folder", { timeout: 60_000 }, () => {
     const { tree, git } = repoWithWorktree("x-lane");
     const sha = git(tree, "rev-parse", "master").trim();
     const gitDir = git(tree, "rev-parse", "--absolute-git-dir").trim();
+    // An older marker omitted ignored files from its inventory. They predate this run.
+    writeFileSync(join(tree, "studio", ".gitignore"), "screenshots/ignored.png\n");
+    writeFileSync(join(tree, "studio", "screenshots", "ignored.png"), "keep");
     writeFileSync(join(gitDir, "amo-e2e-lane-running.json"), JSON.stringify({ sha, subject: "first", startedAt: 5, untracked: [] }));
     writeFileSync(join(tree, "studio", "screenshots", "a.png"), "the run's");
     writeFileSync(join(tree, "studio", "screenshots", "new.png"), "the run's");
@@ -164,7 +183,7 @@ describe("on a real git folder", { timeout: 60_000 }, () => {
     expect(await ifDue({ repo: tree, file, e2eLock: join(dir, "e2e.lock"), quietMin: 30, log: () => {} })).toBe(0);
     expect(readLane(file)).toMatchObject([{ sha, startedAt: 5, stopped: "进程被停掉了，没跑完" }]);
     expect(lookAtDir(tree).dirty).toEqual([]);
-    expect(untrackedShots(tree)).toEqual([]);
+    expect(untrackedShots(tree)).toEqual(["studio/screenshots/ignored.png"]);
     expect(existsSync(join(gitDir, "amo-e2e-lane-running.json"))).toBe(false);
     // Not run to the end: held back as stopped, not taken as run.
     expect(JSON.parse(readFileSync(join(gitDir, "amo-e2e-lane.json"), "utf8"))).toEqual({ stopped: { sha, at: expect.any(Number) } });

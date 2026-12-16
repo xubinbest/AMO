@@ -19,8 +19,8 @@
 // run again, --retry-after minutes later (a master that does not build would be built every minute otherwise). Another
 // folder taking the e2e lock while this one builds is no run at all: nothing recorded, looked at again the next minute.
 //
-// A run writes over the screenshots git tracks (e2e/support/studio.ts shoot) and leaves new ones: it puts those under
-// studio/screenshots back afterwards, or the folder would be dirty and never run again; by list, nothing else is touched.
+// Only the lane cleans its generated PNGs. Keep the pre-run list even when screenshots are ignored.
+// Old revisions can still have tracked screenshots that must be put back before checkout.
 // A run that was killed (the 值守 item's time limit, Studio closing) leaves a marker in the git folder; the next one
 // tidies up after it.
 
@@ -326,7 +326,8 @@ export function commitsBetween(repo, from, to, max = 200) {
   });
 }
 
-export const untrackedShots = (repo) => git(repo, "ls-files", "-z", "--others", "--exclude-standard", "--", SHOTS).split("\0").filter(Boolean);
+export const untrackedShots = (repo, includeIgnored = true) =>
+  git(repo, "ls-files", "-z", "--others", ...(includeIgnored ? [] : ["--exclude-standard"]), "--", `${SHOTS}/*.png`).split("\0").filter(Boolean);
 
 /**
  * What tidying after a run touches. status: `git status --porcelain` entries of tracked files; untracked / before: the
@@ -349,9 +350,9 @@ export function cleanupPlan({ status, untracked, before }) {
 }
 
 /** Puts the screenshots a run wrote over back, deletes the ones it added; returns the other changed files. */
-export function restoreShots(repo, before) {
+export function restoreShots(repo, before, includeIgnored = true) {
   const status = git(repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no").split("\0").filter(Boolean);
-  const { restore, remove, other } = cleanupPlan({ status, untracked: untrackedShots(repo), before });
+  const { restore, remove, other } = cleanupPlan({ status, untracked: untrackedShots(repo, includeIgnored), before });
   // Exactly these paths, read from stdin (there can be more than a command line holds).
   if (restore.length) execFileSync("git", ["--literal-pathspecs", "checkout", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"], { cwd: repo, input: restore.join("\0"), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   for (const path of remove) rmSync(join(repo, path), { force: true });
@@ -466,7 +467,8 @@ export async function ifDue({ repo = REPO, file = laneFile(), e2eLock = E2E_LOCK
     const left = readJson(runningFile);
     if (left && !dirProblem({ ...place(), dirty: [] })) {
       const line = laneLine({ sha: left.sha, subject: left.subject, startedAt: left.startedAt, ms: 0, stopped: "进程被停掉了，没跑完" });
-      noteOther(line, restoreShots(repo, left.untracked));
+      // Older markers never counted ignored PNGs. Do not mistake those for newly generated files.
+      noteOther(line, restoreShots(repo, left.untracked, left.includesIgnored === true));
       appendLane(file, line);
       noteState(line);
       rmSync(runningFile, { force: true });
@@ -502,7 +504,7 @@ export async function ifDue({ repo = REPO, file = laneFile(), e2eLock = E2E_LOCK
     const untracked = untrackedShots(repo);
     let subject = git(repo, "log", "-1", "--format=%s", tip);
     let sha = tip;
-    const mark = () => writeFileSync(runningFile, JSON.stringify({ sha, subject, startedAt, untracked }));
+    const mark = () => writeFileSync(runningFile, JSON.stringify({ sha, subject, startedAt, untracked, includesIgnored: true }));
     mark();
     let result;
     try {

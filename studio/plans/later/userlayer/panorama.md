@@ -4,6 +4,13 @@
 
 来历见同目录 `README.md`（三层架构、datalayer 规范、deck.gl 原型）。这份只写全景接进 Studio 之后怎么往下走。
 
+## 主题效果
+
+| 主题 | 远景 | 中景 | 近景 |
+|---|---|---|---|
+| 地形岛 | [远景](../../../docs/design/panorama/panorama-world-terrain-far.png) | [中景](../../../docs/design/panorama/panorama-world-terrain-mid.png) | [近景](../../../docs/design/panorama/panorama-world-terrain-near.png) |
+| 地铁 | [远景](../../../docs/design/panorama/panorama-world-metro-far.png) | [中景](../../../docs/design/panorama/panorama-world-metro-mid.png) | [近景](../../../docs/design/panorama/panorama-world-metro-near.png) |
+
 ## 已定
 
 - **名字**：「全景」，id `panorama`。用户特意选中性名：渲染主题（星图、冰白全息……）以后给别人用时可以换，数据结构稳定。

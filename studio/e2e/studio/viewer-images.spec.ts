@@ -1,6 +1,5 @@
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import type { Workspace } from "@amo-studio/protocol";
 import { launchStudio, screenshot, type Studio } from "../support/studio.js";
@@ -15,6 +14,9 @@ test.afterEach(async () => {
   await studio?.close();
   studio = undefined;
 });
+
+// The linked picture must be available on a fresh checkout, before any screenshot is taken.
+const BOARD_PNG = new URL("../fixtures/viewer-board.png", import.meta.url);
 
 /** A picture the page has inlined: 2×2 red pixels. */
 const DATA_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==";
@@ -49,7 +51,7 @@ test("a picture of a rendered page shows enlarged over it, and ← brings the pa
   for (const d of ["plans", "out", "shots"]) mkdirSync(join(dir, d), { recursive: true });
   writeFileSync(join(dir, "out", "report.html"), HTML);
   writeFileSync(join(dir, "plans", "report.md"), MD);
-  copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "screenshots", "platform", "P46-changelog.png"), join(dir, "shots", "board.png"));
+  copyFileSync(BOARD_PNG, join(dir, "shots", "board.png"));
   const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: dir });
 
   const viewer = await openViewer(app, page, { path: join(dir, "out", "report.html"), workspaceId: ws.id });
@@ -126,7 +128,7 @@ test("an HTML page's stylesheet, script and pictures beside it load in the viewe
   const outside = join(dir, "..", "outside");
   mkdirSync(outside, { recursive: true });
   writeFileSync(join(outside, "evil.css"), "body { background: rgb(255, 0, 0); }");
-  copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "screenshots", "platform", "P46-changelog.png"), join(dir, "shots", "board.png"));
+  copyFileSync(BOARD_PNG, join(dir, "shots", "board.png"));
   writeFileSync(join(dir, "out", "style.css"), "h1 { color: rgb(1, 2, 3); } .card { background-image: url(../shots/board.png); width: 40px; height: 40px; }");
   writeFileSync(join(dir, "out", "app.js"), "document.addEventListener('DOMContentLoaded', () => { document.getElementById('js').textContent = '脚本已加载'; });");
   writeFileSync(

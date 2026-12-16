@@ -4,7 +4,7 @@
 
 用户 12-09 原话：「我还想再调整一下现在小队的任务展示，重新设计一下，要和 task 尽量相似，能看出层级关系，以及队员拉起的子 session 或者 subagent。」
 
-预览：`plans/squad-view-tree.html`（本机静态页，不提交；右上角切亮色、暗色，行能点，▸ 能展开），截图 `screenshots/plans/squad-view-tree/squad-tree-preview-light.png`、`-dark.png`。
+两种做法的预览图保存在 [亮色版](../../docs/design/squad-view-tree/squad-tree-preview-light.png) 和 [暗色版](../../docs/design/squad-view-tree/squad-tree-preview-dark.png)。本机静态页 `plans/squad-view-tree.html` 可以切换主题、点击行和展开树，未提交到仓库。
 
 ## 现状
 

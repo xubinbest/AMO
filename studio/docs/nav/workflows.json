@@ -171,7 +171,7 @@
       "steps": [
         "什么时候跑：notDue（提交没跑过、master 安静够了、没有别的目录在跑 e2e、上一次跑完了）；能不能切这个目录：dirProblem。",
         "结果那一行从 Playwright 的 JSON 报告算：laneLine。`stopped` 不为空的是没跑完，同一个提交隔 30 分钟再跑；别的目录抢了 e2e 锁不算一次（lockedOut）。",
-        "跑完要把 studio/screenshots 还原（e2e 会覆盖已跟踪的截图），不然目录脏了不能再切：cleanupPlan 算清单，restoreShots 照做，别的路径不动。",
+        "车道用 untrackedShots 记录运行前的 PNG，包括 Git 忽略的截图。cleanupPlan 和 restoreShots 只清理本次新增的截图，并兼容旧版本中已跟踪的截图。普通 e2e 的截图留在本地，固定测试用图放 studio/e2e/fixtures/。",
         "上次跑过之后只改了文档或只有发布提交的不跑，照上次的结果记一行 inherited：docsOnly、shipsNothing、commitsBetween。",
         "打包读的结果：verdictOf / laneVerdict（过了、挂了、放行、在跑、没跑完、还没跑），说明文字 verdictText；release.mjs 的 laneGate 照它决定发不发。",
         "本机每次 e2e 记一行 runs.jsonl（scripts/e2e-runs.mjs，`npm run e2e:timings -- --runs`）。",

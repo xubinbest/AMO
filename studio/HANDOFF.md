@@ -34,7 +34,7 @@
 - 测试只在 `%TEMP%\amo-studio-sandbox\` 和临时目录；端口只用 47900–47999；测试窗口不抢焦点、不开终端/浏览器、不碰剪贴板。
 - 不 reset --hard、不删分支。密钥不打印、不写日志/文件/命令行。
 - **真实模型额度**（`budget.json`，用 `spikes/lib.mjs` 的 `countTurn(note, provider)` 先计数再调用，以文件为准）。平时测试用 mock。
-- 工具坑：heredoc 里的 Python 会吃掉 `\n`、`\v` 等转义，有转义的改动用 Edit/Write 或 `.py` 文件；Windows 文件名不分大小写（`Transcript.tsx` 和 `transcript.ts` 会撞）；跑完 e2e 用 `git checkout -- studio/screenshots/` 丢掉无意的截图变化；清理 `%TEMP%\amo-studio-test-*`、`amo-studio-e2e-*`。
+- 工具坑：heredoc 里的 Python 会吃掉 `\n`、`\v` 等转义，有转义的改动用 Edit/Write 或 `.py` 文件；Windows 文件名不分大小写（`Transcript.tsx` 和 `transcript.ts` 会撞）；清理 `%TEMP%\amo-studio-test-*`、`amo-studio-e2e-*`。e2e 截图留在本机的 `studio/screenshots/`，固定测试用图放 `studio/e2e/fixtures/`，设计稿放 `studio/docs/design/`。
 
 ## 还开着的事
 

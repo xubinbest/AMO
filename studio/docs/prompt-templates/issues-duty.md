@@ -59,7 +59,7 @@
 打包进度写的是「全量 e2e 在 <sha> 上挂了 N 条：……」或「车道在 <sha> 上 N 次都没跑完：……」时，是车道没让这个 master 过（2026-12-09，R5-16，`studio/plans/e2e-flow.md`）。车道是值守项「全量 e2e 车道」，在车道目录 `G:\PROJECT\AgentMonitorOverlay-lane` 里跑；自动打包只发车道过了的 master。车道目录不要动。
 
 1. 在值守目录 `npm run e2e:lane` 看那一次：挂了哪几条，「从上一个过了的 <sha> 到这里的提交里找」是这批提交从哪里开始。
-2. 先照 AGENTS.md「测试失败先分清是不是偶发」：在值守目录同步到那个 sha（`npm run release -- sync`；master 已经又动了，就 `git checkout --detach <sha>`，查完再 sync 回来），`npm run build`，单独跑挂的 spec 两次：`npx playwright test -c e2e/playwright.config.ts <spec> --retries=0`（BelowNormal；relay 的 spec 先 `npm run relay:release`）。别的目录在跑 e2e 时它会等锁。跑完 `git checkout -- screenshots` 把截图还原。
+2. 先照 AGENTS.md「测试失败先分清是不是偶发」：在值守目录同步到那个 sha（`npm run release -- sync`；master 已经又动了，就 `git checkout --detach <sha>`，查完再 sync 回来），`npm run build`，单独跑挂的 spec 两次：`npx playwright test -c e2e/playwright.config.ts <spec> --retries=0`（BelowNormal；relay 的 spec 先 `npm run relay:release`）。别的目录在跑 e2e 时它会等锁。截图留在本机。复现旧版时若 Git 显示已跟踪的截图被覆盖，只还原本次测试改动的截图。
 3. 两次都挂：是这批提交的问题。`git log <上一个过了的>..<sha>` 里找是哪个，照第 3 步修、验证、提交、land。车道过了新的 master，自动打包自己就发。
 4. 两次都过：这不算偶发（重试也挂、换一次运行又过，说明车道那次运行里有个定下来就不变的东西出了问题）。在 `plans/maintenance.md` 记一条，写清怎么复现的，没复现出来就写「原因未明」。确认不是这批提交的问题，就放行这个提交：在值守目录的 `studio\` 下 `node scripts/e2e-lane.mjs --accept <sha> --why "<原因>"`。自动打包下一分钟就发；`npm run e2e:lane` 里这一次标着「放行：<原因>」，人看得到。
 5. 「N 次都没跑完」：看车道值守项的输出停在哪（`npm ci`、构建、超时）。master 构建不过：照第 3 步修。车道目录自己的问题（有没提交的改动、切不了 master）：不要动车道目录，在任一个「已修好」的问题下写清楚，status 改成 `stuck`，留给人。

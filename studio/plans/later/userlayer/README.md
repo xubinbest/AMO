@@ -2,6 +2,8 @@
 
 > 状态：以后推进（2026-11-20 从 `plans/userlayer/` 挪进来）。11-19 用户定中间层先只试白板（`plans/whiteboard.md`）：「他们其实都大同小异，现在我们就认为白板的思路先试清楚」。这里的 9 种表达只留作历史，不再维护；datalayer 0.1 / 0.2 的关联（`links`）、事件（`events`）字段留给任务级白板做参考。全景和它的框架见同目录 `panorama.md`、`framework.md`。
 
+全景定稿的[两种主题和三档视距](panorama.md#主题效果)及[文字渲染对比](../../../docs/design/panorama/panorama-text-terrain-max-compare.png)保存在文档目录。下文的 `screenshots/` 路径是当时的本地输出位置。需要找旧图时，可从提交 `6bdef32b` 的 `studio/screenshots/userlayer/` 查找当时已收录的图片。
+
 用户 11-01 提出换个角度、从人的角度推进：
 
 - **userlayer**：面向人的表达，不限于看板、画布，什么形式都行，要「不用学」。
@@ -321,7 +323,7 @@ Studio 的状态怎么对上（能取就取，取不到先空着，没为此改 
 - 小字不用 SDF：上次全用 SDF 时中文小字碎成点，就是 64 px 的距离场缩到十几像素时笔画采样不到。
 - 数字（Edge，1600×900，中景字最多的视角）：拖动时主线程每帧 3.3 ms → 3.5 ms，帧间隔 5.9 ms 不变；拉近、拉到最近都没有长任务。图集：位图 1024×2048（247 个字）、SDF 1024×2048（224 个字），各约 8 MB RGBA。
 - 没选的：(a) 按缩放分档重新栅格化——拉到最近时一个中文字要 128 px 以上，CJK 图集会超过纹理上限或要约 64 MB，而且换档时整张图集重画会卡；(c) 字形转几何——浏览器拿不到字体文件的轮廓（Electron 能，但要带字体文件、有授权问题），中文三角化约百万个三角形，小字还会有锯齿。
-- 截图：`screenshots/userlayer/panorama-text-terrain-{near,max}-{before,after}.png`、`panorama-text-terrain-max-compare.png`（上 before、下 after，拉到最近）。
+- [拉到最近时的文字对比](../../../docs/design/panorama/panorama-text-terrain-max-compare.png)中，上图是调整前，下图是调整后。
 
 **3. 打开太久 → 开场动画**：
 - 形状挪进 Web Worker：`regions.worker.ts`（收 `{key, frame, kind}`，回形状和耗时），`shapes.ts` 的 `requestShape` 管排队和缓存，worker 起不来或出错就退回 `setTimeout` 一次算一个专题。预览包里是 `panorama-preview/assets/regions.worker-*.js`。
