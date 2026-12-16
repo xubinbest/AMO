@@ -128,13 +128,15 @@ describe("Codex runtime against the real app-server", () => {
   it("keeps the provider key and the MCP token out of the agent's commands", async () => {
     const before = items(mainId).filter((i) => i.type === "tool").length;
     // Only the variables in question: a full listing would be cut to its last 4000 characters.
-    await host.runtime.sendMessage(mainId, "[[shell: cmd /c echo K=%AMO_MOCK_API_KEY% M=%AMO_STUDIO_MCP_TOKEN% E=%PATHEXT%]]");
+    const windows = process.platform === "win32";
+    const command = windows ? "cmd /c echo K=%AMO_MOCK_API_KEY% M=%AMO_STUDIO_MCP_TOKEN% E=%PATHEXT%" : 'printf "K=%s M=%s E=%s" "$AMO_MOCK_API_KEY" "$AMO_STUDIO_MCP_TOKEN" "$PWD"';
+    await host.runtime.sendMessage(mainId, `[[shell: ${command}]]`);
     await until(() => status(mainId) === "awaiting-approval", "approval");
     const approval = items(mainId).filter((i): i is Extract<SessionItem, { type: "approval" }> => i.type === "approval").at(-1)!;
     await host.runtime.respondApproval(mainId, approval.approvalId, "accept");
     await until(settled(mainId), "after approval");
     const tool = items(mainId).filter((i) => i.type === "tool")[before] as { detail?: string };
-    expect(tool.detail).toMatch(/E=\.COM/i); // the command really ran and expanded variables
+    expect(tool.detail).toMatch(windows ? /E=\.COM/i : /E=\//); // the command really ran and expanded variables
     expect(tool.detail).not.toContain("mock-key");
     expect(tool.detail).not.toContain("mcp-token-in-server-env");
   }, 60_000);

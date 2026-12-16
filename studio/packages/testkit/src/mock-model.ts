@@ -271,9 +271,9 @@ function demoStep(req: MockModelRequest): MockReply {
     case 1:
       return req.tools.includes("apply_patch")
         ? { kind: "custom_tool_call", name: "apply_patch", input: DEMO_PATCH, reasoning: "fetch 只请求一次，失败直接抛出。\n加一个带指数退避的循环，只重试网络错误。" }
-        : { ...shell("cmd /c echo patched"), reasoning: "加一个带指数退避的循环。" };
+        : { ...shell(process.platform === "win32" ? "cmd /c echo patched" : "echo patched"), reasoning: "加一个带指数退避的循环。" };
     case 2:
-      return { ...shell("cmd /c echo 3 passed in 0.12s"), reasoning: "改好了，跑一下检查，确认原有行为没有被破坏。" };
+      return { ...shell(process.platform === "win32" ? "cmd /c echo 3 passed in 0.12s" : "echo 3 passed in 0.12s"), reasoning: "改好了，跑一下检查，确认原有行为没有被破坏。" };
     default:
       return { kind: "text", text: DEMO_ANSWER, chunks: 8, reasoning: "检查通过，整理一下改动给用户。" };
   }
