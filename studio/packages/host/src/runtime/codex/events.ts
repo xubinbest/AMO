@@ -12,6 +12,12 @@ import { PERSON } from "../runtime.js";
 // (messages, reasoning, tools, compaction, reviews, subagents), token usage, retries and notices. Approvals and
 // questions are CodexAsks'.
 
+// Keep the CLI's full diagnostic on the turn. For our loopback router only, the
+// error in chat needs the per-line reasons, not the CLI prefix and local grant URL.
+function chatError(message: string): string {
+  return /^unexpected status 503 Service Unavailable: ((?:路由组|首选线路请求失败).+), url: http:\/\/127\.0\.0\.1:\d+\/ch-[a-f0-9]{8}\/responses(?:\/compact)?$/.exec(message)?.[1] ?? message;
+}
+
 export class CodexEvents {
   /** Notices a server sent for no thread (config warnings, deprecations, MCP start-up): shown in the next turn. */
   private readonly serverNotices = new Map<Id, Array<{ level: "info" | "warning"; message: string; key: string }>>();
@@ -125,7 +131,6 @@ export class CodexEvents {
         this.asks.cancelQuestionsOf(s.id);
         this.closeTurn(s.id, turn);
         if (turn.status === "failed") {
-          this.core.appendItem(s.id, { type: "error", message: turn.error?.message ?? "turn failed" }, { method: n.method, turnId });
           this.core.setStatus(s.id, "error");
         } else if (s.kind !== "sub" && this.asks.openAsync(s.id).length) {
           this.core.setStatus(s.id, "awaiting-answer");
@@ -231,7 +236,7 @@ export class CodexEvents {
         if (!s) return;
         // A retry shows in the running status line (and goes away when the model answers), not as a row.
         if (n.params.willRetry) this.setRetry(s.id, n.params.turnId, codexRetry(n.params.error as CodexTurnError));
-        else this.core.appendItem(s.id, { type: "error", message: n.params.error.message }, { method: n.method, turnId: n.params.turnId });
+        else this.core.appendItem(s.id, { type: "error", message: chatError(n.params.error.message) }, { method: n.method, turnId: n.params.turnId });
         return;
       }
       case "thread/compacted": {
@@ -527,11 +532,16 @@ export class CodexEvents {
     this.core.updateItem(id, (it) => (it.type === "turn" ? { ...it, state, endedAt, ...(turn.error?.message ? { error: turn.error.message } : {}) } : it));
     // Tools still running when the turn ends were cut off; streaming thinking stops with the turn.
     const from = (this.core.store.getItem(id)?.seq ?? 1) - 1;
+    // Codex can report the same failure in both error and turn/completed.
+    const failure = state === "failed" ? chatError(turn.error?.message ?? "turn failed") : undefined;
+    let shown = false;
     for (const item of this.core.store.listItems(sessionId, from)) {
       if (item.raw?.turnId !== turn.id) continue;
+      if (item.type === "error" && item.message === failure) shown = true;
       if (item.type === "tool" && item.status === "running") this.core.updateItem(item.id, (it) => (it.type === "tool" ? { ...it, status: "declined" } : it));
       if (item.type === "reasoning" && item.streaming) this.core.updateItem(item.id, (it) => (it.type === "reasoning" ? { ...it, streaming: false } : it));
     }
+    if (failure !== undefined && !shown) this.core.appendItem(sessionId, { type: "error", message: failure }, { method: "turn/completed", turnId: turn.id });
   }
 
   /** The model call streaming in this thread gave output: its first one starts its generation time. */

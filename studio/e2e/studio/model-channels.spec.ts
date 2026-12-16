@@ -39,6 +39,8 @@ test("Codex route: priority, failover and status in a real app-server session", 
   await dialog.getByRole("tab", { name: "模型" }).click();
   await dialog.getByTestId("route-add").click();
   const form = page.getByTestId("route-dialog");
+  await expect(form.getByLabel("首响超时（秒）")).toHaveValue("60");
+  await expect(form).toContainText("最后一条可用线路等 120 秒");
   await form.getByLabel("添加线路").selectOption(normal.id);
   await form.getByLabel("添加线路").selectOption(fast.id);
   await form.getByTitle("上移").last().click();
@@ -59,6 +61,10 @@ test("Codex route: priority, failover and status in a real app-server session", 
   await dialog.getByTestId("channel-nav").filter({ hasText: group.label }).click();
   await expect(health).toContainText("HTTP 502");
   await expect(health).toContainText("最近使用");
+  await expect(health).toContainText("最近失败");
+  await expect(health).toContainText("连续失败 1 次");
+  await expect(health).toContainText("最近成功");
+  await expect(health).toContainText("首响");
   await screenshot(app, "studio", "codex-route-health", page);
 
   await dialog.getByTestId("channel-edit").click();
@@ -71,6 +77,37 @@ test("Codex route: priority, failover and status in a real app-server session", 
   await expect(health).toContainText("上次请求失败 · HTTP 401", { timeout: 15000 });
   await expect(health).not.toContainText("暂停");
   expect(mock!.requests).toHaveLength(before);
+});
+
+test("Codex route: a failed request and a skipped turn show separate diagnostics in chat", async () => {
+  const calls: string[] = [];
+  server = createServer((req, res) => {
+    req.resume();
+    if (req.url?.endsWith("/responses")) calls.push(req.url);
+    res.writeHead(req.url?.startsWith("/fast/") ? 429 : 503, { "retry-after": "180" }).end("private upstream details");
+  });
+  const port = await listenInStudioRange(server);
+  studio = await launchStudio();
+  const { page, app } = studio;
+  const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("alpha") });
+  const members = [];
+  for (const label of ["fast", "normal"]) {
+    const c = await studio.api<ModelChannel>("POST", "/api/channels", { kind: "codex", label, model: "mock-model", key: "mock-key", baseUrl: `http://127.0.0.1:${port}/${label}` });
+    members.push(c.id);
+  }
+  const group = await studio.api<ModelChannel>("POST", "/api/channels", { kind: "codex", label: "路由", route: { members, failover: true, timeoutSeconds: 60 } });
+  const { session } = await studio.api<{ session: Session }>("POST", "/api/tasks", { title: "线路诊断", workspaceId: ws.id, firstSession: { profileId: group.id, text: "hello" } });
+  await page.getByTestId("task-card").filter({ hasText: "线路诊断" }).click();
+  const errors = page.getByTestId("msg-error");
+  await expect(errors.first()).toContainText("首选 HTTP 429", { timeout: 30000 });
+  await expect(errors.first()).toContainText("备用 1 HTTP 503");
+  await expect(errors.first()).not.toContainText("private upstream details");
+  await studio.api("POST", `/api/sessions/${session.id}/messages`, { text: "again" });
+  await expect(errors.last()).toContainText("本次未发送", { timeout: 15000 });
+  await expect(errors).toHaveCount(2);
+  await expect(errors.first()).not.toContainText("127.0.0.1");
+  expect(calls).toEqual(["/fast/responses", "/normal/responses"]);
+  await screenshot(app, "studio", "codex-route-errors", page);
 });
 
 test("Windows channel picker: fetch Codex models, refresh and reopen the selection", async () => {

@@ -2,18 +2,61 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as secureRequest } from "node:https";
-import type { CodexRoute, RouteStatus } from "@amo-studio/protocol";
+import { codexRouteTiming, type CodexRoute, type RouteStatus } from "@amo-studio/protocol";
 import { listenInStudioRange } from "../../net.js";
 import type { ChannelRegistryOptions } from "../channels.js";
 import type { CodexRpcClient } from "./rpc-client.js";
 
 type Member = { baseUrl: string; key: string | null };
-type Health = { failures: number; retryAt: number; probing: boolean; error?: string };
-type Snapshot = Pick<CodexRoute, "failover" | "timeoutSeconds"> & { lines: { id: string; member?: Member; health: Health }[] };
+type Health = Omit<RouteStatus, "id" | "lastUsed" | "probing"> & { canProbeEarly?: boolean; probe?: symbol };
+type Line = { id: string; member?: Member; health: Health };
+type Snapshot = Pick<CodexRoute, "failover" | "timeoutSeconds"> & { lines: Line[] };
 type ActiveTurn = { id: string; route: Snapshot };
+type RouteRequest = { req: IncomingMessage; res: ServerResponse; group: string; path: string; body: Buffer; route: Snapshot };
 const healthKey = "codexRouteHealth";
-const fresh = (): Health => ({ failures: 0, retryAt: 0, probing: false });
+const fresh = (): Health => ({ failures: 0, retryAt: 0 });
 const limit = 64 * 1024 * 1024;
+const cooldownMs = 60000;
+const failureThreshold = 4;
+const connectMs = 10000;
+class ConnectTimeout extends Error {}
+
+function ready(line: Line, now: number) {
+  return !!line.member?.key && !line.health.probe && line.health.retryAt <= now;
+}
+
+// Only a new request may try a paused line. Spend one shared chance for the whole
+// group, never one per waiting session or per provider. Hard limits never opt in.
+function earlyProbe(lines: Line[], now: number) {
+  if (lines.some((line) => line.health.probe || ready(line, now))) return;
+  const candidate = lines.findLast((line) => line.member?.key && line.health.canProbeEarly);
+  if (candidate) for (const { health } of lines) health.canProbeEarly = false;
+  return candidate;
+}
+
+function retryDelay(after: string | undefined, now: number) {
+  if (!after) return 0;
+  const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - now;
+  return Number.isSafeInteger(now + ms) && ms > 0 ? ms : 0;
+}
+
+// Heartbeats can refresh the idle window but cannot move the absolute deadline.
+function firstResponseTimer(start: number, seconds: number, last: boolean, timeout: (elapsed: number) => void) {
+  const { wait, limit } = codexRouteTiming(seconds, last);
+  let deadline = start + wait * 1000;
+  const expire = () => timeout(Math.ceil((deadline - start) / 1000));
+  let timer = setTimeout(expire, wait * 1000);
+  return {
+    heartbeat(now: number) {
+      const next = Math.min(start + limit * 1000, now + wait * 1000);
+      if (next <= deadline) return;
+      clearTimeout(timer);
+      deadline = next;
+      timer = setTimeout(expire, deadline - now);
+    },
+    clear() { clearTimeout(timer); },
+  };
+}
 
 // Inspect complete SSE events, never the model's text or the boundaries of HTTP chunks.
 // Keep forwarding the original bytes, including comments and split UTF-8 characters.
@@ -22,6 +65,8 @@ class ResponseEvents {
   private rest = "";
   started = false;
   ended = false;
+  rejected = false;
+  heartbeats = 0;
   fault?: { reason: string; delay: number };
 
   push(chunk: Buffer) {
@@ -40,14 +85,19 @@ class ResponseEvents {
       const lines = frame.split(/\r?\n/);
       const name = lines.find((line) => line.startsWith("event:"))?.slice(6).trim();
       const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n").trim();
-      if (!data || name === "ping") continue;
+      if (name === "ping" || (!data && lines.some((line) => line.startsWith(":")))) {
+        this.heartbeats++;
+        continue;
+      }
+      if (!data) continue;
       const event = data === "[DONE]" ? { type: "response.completed" } : JSON.parse(data);
       const type = event.type ?? name;
-      if (type === "ping") continue;
+      if (type === "ping") { this.heartbeats++; continue; }
       if (type === "error" || type === "response.failed" || name === "error" || name === "response.failed") {
+        this.rejected = true;
         const error = event.error ?? event.response?.error ?? event;
         const codes = [error.code, error.type];
-        if (codes.includes("rate_limit_exceeded") || codes.includes("insufficient_quota")) this.fault = { reason: "上游限流或额度不足", delay: 60000 };
+        if (codes.includes("rate_limit_exceeded") || codes.includes("insufficient_quota")) this.fault = { reason: "上游限流或额度不足", delay: cooldownMs };
         else if (codes.includes("server_error") || codes.includes("overloaded_error")) this.fault = { reason: "上游服务异常", delay: 0 };
         this.ended = true;
         // Even within one chunk, only a fault before the first real event allows a retry.
@@ -64,7 +114,7 @@ class ResponseEvents {
 }
 
 function reject(res: ServerResponse, code: number, message: string) {
-  if (res.headersSent) return res.destroy();
+  if (res.headersSent) return void res.destroy();
   res.writeHead(code, { "content-type": "application/json" });
   res.end(JSON.stringify({ error: { message } }));
 }
@@ -79,7 +129,7 @@ function upstream(member: Member, path: string, body: Buffer, req: IncomingMessa
   }
   return new Promise<IncomingMessage>((resolve, fail) => {
     const out = (url.protocol === "https:" ? secureRequest : request)(url, { method: "POST", headers, signal }, resolve);
-    const connect = setTimeout(() => out.destroy(new Error("connect")), 5000);
+    const connect = setTimeout(() => out.destroy(new ConnectTimeout()), connectMs);
     out.once("socket", (socket) => {
       if (!socket.connecting) clearTimeout(connect);
       else socket.once(url.protocol === "https:" ? "secureConnect" : "connect", () => clearTimeout(connect));
@@ -114,7 +164,13 @@ export class CodexRouter {
         const { group, id, failures, retryAt, error, lastUsed } = row;
         if (!Number.isSafeInteger(failures) || failures < 0 || !Number.isSafeInteger(retryAt) || retryAt < 0) continue;
         // Keep the absolute deadline even if it has elapsed. The next request owns the first probe.
-        this.health.set(`${group}:${id}`, { failures, retryAt, probing: false, error: typeof error === "string" ? error : undefined });
+        const health: Health = { failures, retryAt, error: typeof error === "string" ? error : undefined };
+        for (const key of ["lastSuccessAt", "lastFailureAt", "firstResponseMs"] as const) {
+          if (Number.isSafeInteger(row[key]) && row[key] >= 0) health[key] = row[key];
+        }
+        if (typeof row.lastFailure === "string") health.lastFailure = row.lastFailure;
+        if (retryAt && row.canProbeEarly === true) health.canProbeEarly = true;
+        this.health.set(`${group}:${id}`, health);
         if (lastUsed === true) this.last.set(group, id);
       }
     } catch {
@@ -125,10 +181,12 @@ export class CodexRouter {
   private persist() {
     if (!this.kv) return;
     const rows = [];
-    for (const [slot, { failures, retryAt, error }] of this.health) {
+    for (const [slot, h] of this.health) {
       const [group, id] = slot.split(":");
       const lastUsed = this.last.get(group!) === id;
-      if (failures || retryAt || error || lastUsed) rows.push({ group, id, failures, retryAt, error, lastUsed });
+      const { failures, retryAt, error, lastSuccessAt, lastFailureAt, lastFailure, firstResponseMs } = h;
+      if (failures || retryAt || error || lastUsed || lastSuccessAt !== undefined || lastFailureAt !== undefined || firstResponseMs !== undefined)
+        rows.push({ group, id, failures, retryAt, error, lastUsed, lastSuccessAt, lastFailureAt, lastFailure, firstResponseMs, canProbeEarly: h.canProbeEarly || undefined });
     }
     const value = JSON.stringify(rows);
     if (value === this.saved) return;
@@ -237,8 +295,8 @@ export class CodexRouter {
 
   status(group: string, route: CodexRoute): RouteStatus[] {
     return route.members.map((id) => {
-      const { retryAt, probing, error } = this.health.get(`${group}:${id}`) ?? fresh();
-      return { id, lastUsed: this.last.get(group) === id, retryAt, probing, error };
+      const { canProbeEarly, probe, ...status } = this.health.get(`${group}:${id}`) ?? fresh();
+      return { id, lastUsed: this.last.get(group) === id, probing: !!probe, ...status };
     });
   }
 
@@ -257,102 +315,172 @@ export class CodexRouter {
       if (size > limit) return reject(res, 413, "路由请求超过 64 MB");
       chunks.push(chunk);
     }
-    const body = Buffer.concat(chunks);
-    let lastError = "";
-    for (const { id, member, health: h } of route.lines) {
+    if (res.destroyed) return;
+    const context = { req, res, group, path: match![2]!, body: Buffer.concat(chunks), route };
+    const rescue = route.failover ? earlyProbe(route.lines, this.now()) : undefined;
+    if (rescue) this.persist();
+    const issues: { detail: string; retryAt: number }[] = [];
+    let sent = false;
+    for (const [i, line] of route.lines.entries()) {
       if (res.destroyed) return;
-      const slot = `${group}:${id}`;
-      if (route.failover && (h.probing || h.retryAt > this.now())) continue;
-      if (!member?.key) { lastError = h.error = "未设置 Key"; this.persist(); continue; }
-      const probe = route.failover && !!h.retryAt;
-      if (probe) h.probing = true;
-      const abort = new AbortController();
-      const stop = () => abort.abort();
-      res.once("close", stop);
-      const timer = setTimeout(stop, route.timeoutSeconds * 1000);
-      let reason = "连接失败或响应中断";
-      let delay = 0;
-      let recorded = false;
-      const recordFault = () => {
-        if (recorded || (route.failover && h.retryAt && !probe)) return;
-        recorded = true;
-        lastError = h.error = abort.signal.aborted ? "首响超时" : reason;
-        if (!route.failover) return;
-        h.failures++;
-        if (delay > 0 || probe || h.failures >= 2) h.retryAt = this.now() + Math.max(delay, Math.min(300000, 60000 * 2 ** Math.max(0, h.failures - 2)));
-      };
-      let response: IncomingMessage | undefined;
-      let events: ResponseEvents | undefined;
-      try {
-        response = await upstream(member, match![2]!, body, req, abort.signal);
-        const code = response.statusCode!;
-        if ([401, 402, 403, 408, 429].includes(code) || code >= 500 || code < 200 || (code >= 300 && code < 400)) {
-          reason = `HTTP ${code}`;
-          const after = response.headers["retry-after"];
-          if (after) delay = Math.min(86400000, /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - this.now() || 0);
-          if ([401, 402, 403, 429].includes(code)) delay = Math.max(delay, 60000);
-          throw new Error(reason);
-        }
-        const type = response.headers["content-type"] ?? "application/json";
-        if (code < 400 && type.includes("text/event-stream")) events = new ResponseEvents();
-        if (code < 400 && !events && !type.includes("json")) { reason = "响应格式不兼容"; throw new Error(reason); }
-        const beginResponse = () => {
-          clearTimeout(timer);
-          response!.setTimeout(300000, () => response?.destroy());
-          if (this.health.get(slot) === h && this.last.get(group) !== id) {
-            this.last.set(group, id);
-            this.persist();
-          }
-          res.statusCode = code;
-          res.setHeader("content-type", type);
-        };
-        // A non-retryable 4xx is final and proves the channel answers a probe.
-        // Wait for the first write to send headers so an empty error can use JSON.
-        if (code >= 400) beginResponse();
-        const pending: Buffer[] = [];
-        let pendingSize = 0;
-        // Do not commit headers on a heartbeat. Once committed, never replay a partial stream.
-        for await (const chunk of response) {
-          let data: Buffer = chunk;
-          events?.push(data);
-          if (events?.fault) {
-            ({ reason, delay } = events.fault);
-            if (!events.started) throw new Error(reason);
-            recordFault();
-          }
-          if (code < 400 && !res.headersSent) {
-            if (events && !events.started) {
-              if ((pendingSize += data.length) > 2 * 1024 * 1024) throw new Error("invalid SSE");
-              pending.push(data);
-              continue;
-            }
-            beginResponse();
-            if (pending.length) {
-              data = Buffer.concat([...pending, data]);
-              pending.length = 0;
-            }
-          }
-          if (!res.write(data)) await once(res, "drain", { signal: abort.signal });
-        }
-        if ((code < 400 && !res.headersSent) || (events && !events.ended)) throw new Error("incomplete");
-        if (!events?.fault && this.health.get(slot) === h && (probe || !h.retryAt)) Object.assign(h, fresh(), { error: undefined });
-        if (!res.headersSent) return reject(res, code, `上游拒绝了请求（HTTP ${code}）`);
-        res.end();
-        return;
-      } catch {
-        if (res.destroyed) return;
-        if (res.statusCode >= 400) return reject(res, res.statusCode, `上游拒绝了请求（HTTP ${res.statusCode}）`);
-        recordFault();
-        if (res.headersSent) return res.destroy();
-        if (events?.started) return reject(res, 502, "上游流式响应格式不兼容");
-      } finally {
-        if (probe) h.probing = false;
+      const { member, health: h } = line;
+      const label = i ? `备用 ${i}` : "首选";
+      let reason: string;
+      if (!member?.key) {
+        reason = h.error = "未设置 Key";
         this.persist();
-        clearTimeout(timer);
-        res.off("close", stop);
-        response?.destroy();
+      } else if (route.failover && (rescue ? line !== rescue : !ready(line, this.now()))) {
+        reason = h.probe ? "探测中" : `已跳过（${h.error ?? "等待恢复"}）`;
+      } else {
+        sent = true;
+        const now = this.now();
+        const last = route.failover && (rescue !== undefined || !route.lines.some((other, j) => j > i && ready(other, now)));
+        const failure = await this.forward(context, line, member, last);
+        if (!failure) return;
+        reason = failure;
       }
+      if (!route.failover) return reject(res, 503, `首选线路请求失败（${reason}），自动故障转移已关闭`);
+      issues.push({ detail: `${label} ${reason}`, retryAt: h.retryAt });
     }
-    reject(res, 503, route.failover ? "路由组暂无可用渠道，请在设置 → 模型中查看线路状态" : `首选线路请求失败（${lastError}），自动故障转移已关闭`);
+    const summary = sent ? "路由组请求失败" : "路由组暂无可用渠道，本次未发送";
+    // An earlier line's pause may already have elapsed while waiting on a backup.
+    const details = issues.map(({ detail, retryAt }) => {
+      const seconds = Math.ceil((retryAt - this.now()) / 1000);
+      return seconds > 0 ? `${detail}，暂停剩余 ${seconds} 秒` : detail;
+    });
+    reject(res, 503, [summary, ...details].join("。"));
+  }
+
+  /** Return a safe reason only when nothing was delivered and the next line may be used. */
+  private async forward({ req, res, group, path, body, route }: RouteRequest, line: Line, member: Member, last: boolean) {
+    const { id, health: h } = line;
+    const slot = `${group}:${id}`;
+    // An older stream may finish after another request has acquired the probe.
+    const probe = route.failover && h.retryAt ? Symbol() : undefined;
+    if (probe) h.probe = probe;
+    const probing = () => probe !== undefined && h.probe === probe;
+    const ownsHealth = () => !h.retryAt || probing();
+    const abort = new AbortController();
+    const stop = () => abort.abort();
+    res.once("close", stop);
+    const started = this.now();
+    let response: IncomingMessage | undefined;
+    let events: ResponseEvents | undefined;
+    let receivedData = false;
+    let reason = "连接失败或响应中断";
+    let delay = 0;
+    let transient = true;
+    let recorded = false;
+    const timer = firstResponseTimer(started, route.timeoutSeconds, last, (elapsed) => {
+      const stage = !response ? "等待响应头超时" : !receivedData ? "等待数据超时" : events?.heartbeats ? "收到心跳后等待有效响应超时" : "等待完整响应事件超时";
+      reason = `${stage}（${elapsed} 秒）`;
+      stop();
+    });
+    const recordFault = () => {
+      if (recorded) return;
+      recorded = true;
+      const now = this.now();
+      delay = Math.max(delay, retryDelay(response?.headers["retry-after"], now));
+      // An older concurrent failure cannot reopen a circuit or shorten Retry-After.
+      if (route.failover && !ownsHealth()) {
+        if (delay > 0) {
+          h.retryAt = Math.max(h.retryAt, now + delay);
+          h.probe = undefined;
+          h.canProbeEarly = false;
+          h.error = h.lastFailure = reason;
+          h.lastFailureAt = now;
+        }
+        return;
+      }
+      h.error = h.lastFailure = reason;
+      h.lastFailureAt = now;
+      h.failures++;
+      if (route.failover && (delay > 0 || probing() || h.failures >= failureThreshold)) {
+        h.retryAt = now + Math.max(delay, cooldownMs);
+        h.canProbeEarly = transient && !probing() && delay <= 0;
+      }
+    };
+    const recover = () => {
+      Object.assign(h, fresh(), { error: undefined, canProbeEarly: false, probe: undefined });
+    };
+    try {
+      response = await upstream(member, path, body, req, abort.signal);
+      const code = response.statusCode!;
+      if ([401, 402, 403, 408, 429].includes(code) || code >= 500 || code < 200 || (code >= 300 && code < 400)) {
+        reason = `HTTP ${code}`;
+        transient = code === 408 || code >= 500;
+        if ([401, 402, 403, 429].includes(code)) delay = cooldownMs;
+        throw new Error(reason);
+      }
+      const type = response.headers["content-type"] ?? "application/json";
+      if (code < 400 && type.includes("text/event-stream")) events = new ResponseEvents();
+      if (code < 400 && !events && !type.includes("json")) { reason = "响应格式不兼容"; transient = false; throw new Error(reason); }
+      const beginResponse = () => {
+        timer.clear();
+        response!.setTimeout(300000, () => response?.destroy());
+        if (code < 400 && !events?.rejected && ownsHealth()) {
+          h.firstResponseMs = Math.max(0, this.now() - started);
+          // Don't lock other sessions out for the duration of a long tool or reasoning stream.
+          if (probing()) recover();
+        }
+        if (this.health.get(slot) === h && this.last.get(group) !== id) {
+          this.last.set(group, id);
+          this.persist();
+        }
+        res.statusCode = code;
+        res.setHeader("content-type", type);
+      };
+      // A non-retryable 4xx is final and proves the channel answers a probe.
+      if (code >= 400) beginResponse();
+      const pending: Buffer[] = [];
+      let pendingSize = 0;
+      // Do not commit headers on a heartbeat. Once committed, never replay a partial stream.
+      for await (const chunk of response) {
+        receivedData = true;
+        let data: Buffer = chunk;
+        const previous = events?.heartbeats;
+        events?.push(data);
+        if (events?.fault) {
+          ({ reason, delay } = events.fault);
+          if (!events.started) throw new Error(reason);
+          recordFault();
+        }
+        if (code < 400 && !res.headersSent) {
+          if (events && !events.started) {
+            if (events.heartbeats !== previous) timer.heartbeat(this.now());
+            if ((pendingSize += data.length) > 2 * 1024 * 1024) throw new Error("invalid SSE");
+            pending.push(data);
+            continue;
+          }
+          beginResponse();
+          if (pending.length) {
+            data = Buffer.concat([...pending, data]);
+            pending.length = 0;
+          }
+        }
+        if (!res.write(data)) await once(res, "drain", { signal: abort.signal });
+      }
+      if ((code < 400 && !res.headersSent) || (events && !events.ended)) throw new Error("incomplete");
+      if (!events?.fault && this.health.get(slot) === h && ownsHealth()) {
+        recover();
+        if (code < 400 && !events?.rejected) h.lastSuccessAt = this.now();
+      }
+      if (!res.headersSent) return reject(res, code, `上游拒绝了请求（HTTP ${code}）`);
+      res.end();
+    } catch (e) {
+      if (res.destroyed) return;
+      if (res.statusCode >= 400) return reject(res, res.statusCode, `上游拒绝了请求（HTTP ${res.statusCode}）`);
+      if (e instanceof ConnectTimeout) reason = `连接超时（${connectMs / 1000} 秒）`;
+      recordFault();
+      if (res.headersSent) { res.destroy(); return; }
+      if (events?.started) return reject(res, 502, "上游流式响应格式不兼容");
+      return reason;
+    } finally {
+      if (probing()) h.probe = undefined;
+      this.persist();
+      timer.clear();
+      res.off("close", stop);
+      response?.destroy();
+    }
   }
 }

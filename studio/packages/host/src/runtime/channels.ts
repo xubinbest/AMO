@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import type { CodexRoute } from "@amo-studio/protocol";
+import { CODEX_ROUTE_TIMEOUT_SECONDS, type CodexRoute } from "@amo-studio/protocol";
 import { CodexRouter } from "./codex/router.js";
 import { AMO_CHANNEL_KEYS, CHANNEL_MODELS_MAX, type BalanceConfig, type BalanceTemplate, type ChannelInput, type ChannelKind, type ModelChannel, type ModelOption, type ModelProfile } from "@amo-studio/protocol";
 import type { ClaudeProviderDef } from "./claude/claude-env.js";
@@ -23,6 +23,7 @@ export const HIDDEN_PROFILES_KEY = "hiddenProfiles";
 
 interface StoredChannel {
   route?: CodexRoute;
+  routeTimeoutSet?: boolean;
   /** One-way import identity only: not a link to a live config or credential. */
   switchRef?: string;
   reasoningEffort?: string;
@@ -228,6 +229,7 @@ export class ChannelRegistry {
     c.models = common;
     c.model = common?.[0] ?? null;
     c.route = { members: [...route.members], failover: route.failover, timeoutSeconds: route.timeoutSeconds };
+    c.routeTimeoutSet = true;
   }
   /** Every profile, built in first; the same array for the Host's whole life. */
   readonly profiles: ModelProfile[] = [];
@@ -483,7 +485,12 @@ export class ChannelRegistry {
     if (!raw) return [];
     try {
       const list = JSON.parse(raw) as unknown;
-      return Array.isArray(list) ? (list as StoredChannel[]).filter((c) => c && isChannelId(c.id) && (c.kind === "claude" || c.kind === "codex" || c.kind === "dsh")) : [];
+      if (!Array.isArray(list)) return [];
+      const channels = (list as StoredChannel[]).filter((c) => c && isChannelId(c.id) && (c.kind === "claude" || c.kind === "codex" || c.kind === "dsh"));
+      // Old dialogs always saved 30, even if the person never touched the field.
+      // A newly entered 30 is intentional and must survive subsequent reads.
+      for (const c of channels) if (!c.routeTimeoutSet && c.route?.timeoutSeconds === 30) c.route.timeoutSeconds = CODEX_ROUTE_TIMEOUT_SECONDS;
+      return channels;
     } catch {
       return [];
     }

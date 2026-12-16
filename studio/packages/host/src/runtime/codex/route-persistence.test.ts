@@ -81,8 +81,8 @@ it("persists only route health and allows a fresh probe after the cooldown elaps
   await t.send(429);
   const rows = JSON.parse(t.kv.getKv("codexRouteHealth")!.value);
   expect(rows).toEqual([
-    { group: t.group, id: t.first, failures: 1, retryAt: t.rows()[0]!.retryAt, error: "HTTP 429", lastUsed: false },
-    { group: t.group, id: t.backup, failures: 0, retryAt: 0, lastUsed: true },
+    { group: t.group, id: t.first, failures: 1, retryAt: t.rows()[0]!.retryAt, error: "HTTP 429", lastUsed: false, lastFailureAt: expect.any(Number), lastFailure: "HTTP 429" },
+    { group: t.group, id: t.backup, failures: 0, retryAt: 0, lastUsed: true, lastSuccessAt: expect.any(Number), firstResponseMs: expect.any(Number) },
   ]);
   rows[0].retryAt = Date.now() - 1000;
   t.kv.setKv("codexRouteHealth", JSON.stringify(rows));
@@ -91,7 +91,7 @@ it("persists only route health and allows a fresh probe after the cooldown elaps
   await t.send(200);
   expect(t.calls.at(-1)).toBe("/first/responses");
   t.restart();
-  expect(t.rows()[0]).toMatchObject({ retryAt: 0, lastUsed: true, error: undefined });
+  expect(t.rows()[0]).toMatchObject({ retryAt: 0, lastUsed: true, error: undefined, failures: 0, lastFailure: "HTTP 429", lastSuccessAt: expect.any(Number) });
   expect(t.rows()[1]?.lastUsed).toBe(false);
   t.registry.remove(t.group);
   expect(JSON.parse(t.kv.getKv("codexRouteHealth")!.value)).toEqual([]);
@@ -100,12 +100,14 @@ it("persists only route health and allows a fresh probe after the cooldown elaps
 it("counts failures on both sides of a restart toward the same cooldown", async () => {
   const t = await setup();
   await t.send(502);
+  await t.send(502);
+  await t.send(502);
   t.restart();
-  expect(t.rows()[0]).toMatchObject({ error: "HTTP 502", retryAt: 0 });
+  expect(t.rows()[0]).toMatchObject({ error: "HTTP 502", retryAt: 0, failures: 3 });
   await t.send(502);
   expect(t.rows()[0]!.retryAt).toBeGreaterThan(Date.now());
   await t.send(200);
-  expect(t.calls).toEqual(["/first/responses", "/backup/responses", "/first/responses", "/backup/responses", "/backup/responses"]);
+  expect(t.calls).toEqual([...Array(4).fill(["/first/responses", "/backup/responses"]).flat(), "/backup/responses"]);
 });
 
 it.each(["manual reset", "remove and re-add", "URL change", "key change"])("does not restore old cooldown after %s", async (action) => {

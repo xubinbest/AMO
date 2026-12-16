@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModelProfile } from "@amo-studio/protocol";
-import { ChannelRegistry } from "./channels.js";
+import { CHANNELS_KEY, ChannelRegistry } from "./channels.js";
 import { StaticCredentialReader } from "./credentials.js";
 import { codexServerSpec, type CodexProviderDef } from "./profiles.js";
 import { claudeEnv, type ClaudeProviderDef } from "./claude/claude-env.js";
@@ -25,6 +25,19 @@ function registry(secrets: Record<string, string> = {}) {
 }
 
 describe("ChannelRegistry", () => {
+  it("upgrades the old default once and preserves custom timeouts, including a newly selected 30", () => {
+    const { r, store } = registry();
+    const members = ["A", "B"].map((label) => r.create({ kind: "codex", label, baseUrl: "https://relay.example/v1", key: "test-key", models: ["relay"] }).id);
+    const [a, b] = [30, 45].map((timeoutSeconds) => r.create({ kind: "codex", label: "组" + timeoutSeconds, route: { members, timeoutSeconds, failover: true } }).id);
+    const channels = JSON.parse(store.getKv(CHANNELS_KEY)!.value);
+    for (const channel of channels) delete channel.routeTimeoutSet;
+    store.setKv(CHANNELS_KEY, JSON.stringify(channels));
+    expect(r.get(a!).route?.timeoutSeconds).toBe(60);
+    expect(r.get(b!).route?.timeoutSeconds).toBe(45);
+    r.update(a!, { route: { members, failover: true, timeoutSeconds: 30 } });
+    expect(r.get(a!).route?.timeoutSeconds).toBe(30);
+  });
+
   it("restarts every affected group when discovery changes without changing the default model", () => {
     const { r } = registry();
     const add = (label: string, models: string[]) => r.create({ kind: "codex", label, baseUrl: "https://relay.example/v1", key: "test-only", models });

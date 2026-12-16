@@ -1130,7 +1130,7 @@
       "purpose": "Codex 会话：Studio 起用户装的 codex 的 app-server，走 JSON-RPC；协议类型从本机 codex 生成（protocol 包 `npm run gen:codex`）；每条命令都问（不开沙箱）。",
       "steps": [
         "第三方 GPT 推理强度：profiles.ts 的 codexServerSpec 设置模型发现，account.ts 的 codexPickerModels 控制可选档位，codex-runtime.ts 的 turnOptions 逐轮传 effort。渠道或路由组型号变更时由 features/channels/service.ts 等空闲后刷新受影响的进程和缓存。验证要看模拟上游的 reasoning.effort。",
-        "Codex 路由组：profiles.ts 关闭请求和流式重试，server-manager.ts 连接后由 router.ts 按线程和轮次固定配置，只在尚未转发有效回复时允许切换线路。codexRouteHealth 只保存线路状态，见 route-persistence.test.ts。改动后跑 router.test.ts 和 codex-runtime.integration.test.ts，后者用真实 app-server 检查断流与工具调用期间重排线路。",
+        "Codex 路由组：profiles.ts 关闭请求和流式重试，server-manager.ts 连接后由 router.ts 按线程和轮次固定配置，只在尚未转发有效回复时允许切换线路。首响时间由 protocol/src/channels.ts 的 codexRouteTiming 和 RouteDialog.tsx 共用，旧默认值在 runtime/channels.ts 兼容。router.ts 的 earlyProbe 只在新请求没有可用线路时试一次临时故障的线路。codexRouteHealth 只保存线路状态，见 route-persistence.test.ts。改动后跑 router.test.ts、codex-runtime.integration.test.ts 和 e2e/studio/model-channels.spec.ts 的 Codex route 用例。",
         "Codex 升级后协议变了：在 packages/protocol 跑 `npm run gen:codex`，再 typecheck 看 codex-runtime.ts / events.ts 哪里不合。"
       ],
       "anchors": [

@@ -1,11 +1,12 @@
 import { createServer, type ServerResponse } from "node:http";
-import { afterEach, expect, it } from "vitest";
+import { createServer as createTcpServer, type Socket } from "node:net";
+import { afterEach, expect, it, vi } from "vitest";
 import { listenInStudioRange } from "../../net.js";
 import { CodexRouter } from "./router.js";
 import { CodexRpcClient, type ServerNotification } from "./rpc-client.js";
 
 const cleanup: (() => void)[] = [];
-afterEach(() => { for (const close of cleanup.splice(0)) close(); });
+afterEach(() => { vi.useRealTimers(); for (const close of cleanup.splice(0)) close(); });
 
 async function setup() {
   let now = 1000;
@@ -13,18 +14,31 @@ async function setup() {
   const group = "ch-1234abcd";
   const route = { members: ["fast", "normal"], failover: true, timeoutSeconds: 1 };
   let primary = (res: ServerResponse): void => { res.writeHead(502).end(); };
+  let backup = (res: ServerResponse): void => { res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}'); };
   const server = createServer((req, res) => {
     calls.push(`${req.url} ${req.headers.authorization}`);
     if (req.url?.startsWith("/fast/")) return primary(res);
-    res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+    backup(res);
   });
   const port = await listenInStudioRange(server);
   const members = new Map(route.members.map((id) => [id, { baseUrl: `http://127.0.0.1:${port}/${id}`, key: `mock-${id}` }]));
-  const router = new CodexRouter(() => route, (id) => members.get(id), () => now);
+  let onRead: (() => void) | undefined;
+  const router = new CodexRouter(() => route, (id) => members.get(id), () => {
+    onRead?.();
+    onRead = undefined;
+    return now;
+  });
   cleanup.push(() => { router.close(); server.close(); server.closeAllConnections(); });
   const grant = await router.open(group);
   const send = (key = grant.key, signal?: AbortSignal, headers?: Record<string, string>) => fetch(`${grant.baseUrl}/responses`, { method: "POST", headers: { Authorization: `Bearer ${key}`, ...headers }, body: "{}", signal });
-  return { send, calls, route, router, members, group, status: () => router.status(group, route)[0]!, advance: (ms: number) => { now += ms; }, respond: (fn: typeof primary) => { primary = fn; } };
+  return {
+    send, calls, route, router, members, group,
+    status: () => router.status(group, route)[0]!,
+    advance: (ms: number) => { now += ms; },
+    nextClockRead: () => new Promise<void>((resolve) => { onRead = resolve; }),
+    respond: (fn: typeof primary) => { primary = fn; },
+    fallback: (fn: typeof backup) => { backup = fn; },
+  };
 }
 
 it("pins addresses, credentials and failover settings separately for concurrent threads", async () => {
@@ -85,13 +99,13 @@ it("does not let a late reply from a replaced endpoint overwrite current route s
   expect(t.status()).toMatchObject({ error: "HTTP 429", retryAt: 61000, lastUsed: false });
 });
 
-it("switches immediately, skips after two failures and reserves the only half-open probe", async () => {
+it("switches immediately, skips after four failures and reserves the only half-open probe", async () => {
   const t = await setup();
   expect((await t.send("wrong")).status).toBe(403);
   expect(t.calls).toEqual([]);
-  for (let i = 0; i < 3; i++) expect(await (await t.send()).json()).toEqual({ ok: true });
+  for (let i = 0; i < 5; i++) expect(await (await t.send()).json()).toEqual({ ok: true });
   const a = "/fast/responses Bearer mock-fast", b = "/normal/responses Bearer mock-normal";
-  expect(t.calls).toEqual([a, b, a, b, b]);
+  expect(t.calls).toEqual([a, b, a, b, a, b, a, b, b]);
   t.advance(60000);
   let unblock!: (res: ServerResponse) => void;
   const pending = new Promise<ServerResponse>((resolve) => { unblock = resolve; });
@@ -158,6 +172,162 @@ it("shows a safe error without pausing the primary when failover is disabled", a
 
 const sseHeaders = { "content-type": "text/event-stream" };
 const created = 'data: {"type":"response.created"}\n\n';
+const completed = 'data: {"type":"response.completed"}\n\n';
+
+it("allows other sessions onto the only recovered backup while the probe is still streaming", async () => {
+  const t = await setup();
+  t.respond((r) => r.writeHead(429, { "retry-after": "300" }).end());
+  t.fallback((r) => r.writeHead(429).end());
+  expect((await t.send()).status).toBe(503);
+  t.advance(60000);
+  const pending = new Promise<ServerResponse>((resolve) => t.fallback(resolve));
+  const probe = t.send();
+  const r = await pending;
+  t.advance(350);
+  r.writeHead(200, sseHeaders).write(created);
+  const stream = await probe;
+  expect(t.router.status(t.group, t.route)[1]).toMatchObject({ probing: false, retryAt: 0, firstResponseMs: 350 });
+  t.fallback((res) => res.end("{}"));
+  expect((await t.send()).status).toBe(200);
+  r.end(completed);
+  expect(await stream.text()).toBe(created + completed);
+  expect(t.calls).toHaveLength(4);
+});
+
+it("tries the last transiently unavailable line once on a new request, never twice for a single POST", async () => {
+  const t = await setup();
+  t.respond((r) => r.writeHead(429, { "retry-after": "300" }).end());
+  t.fallback((r) => r.writeHead(502).end("secret"));
+  for (let i = 0; i < 4; i++) expect((await t.send()).status).toBe(503);
+  expect(t.calls).toHaveLength(5);
+  const pending = new Promise<ServerResponse>((resolve) => t.fallback(resolve));
+  const probe = t.send();
+  const res = await pending;
+  expect(await (await t.send()).text()).toContain("探测中");
+  res.writeHead(502).end();
+  expect((await probe).status).toBe(503);
+  const skipped = await (await t.send()).text();
+  expect(skipped).toContain("未发送");
+  expect(skipped).toContain("HTTP 429");
+  expect(skipped).toContain("HTTP 502");
+  expect(skipped).not.toContain("secret");
+  expect(t.calls).toHaveLength(6);
+  expect(t.router.status(t.group, t.route)[1]).toMatchObject({ failures: 5, retryAt: 61000 });
+  t.advance(60000);
+  t.fallback((r) => r.end("{}"));
+  expect((await t.send()).status).toBe(200);
+});
+
+it("recovers the ordinary line early without waiting out the group cooldown", async () => {
+  const t = await setup();
+  t.fallback((r) => r.writeHead(503).end());
+  for (let i = 0; i < 4; i++) await t.send();
+  t.fallback((r) => r.end("{}"));
+  expect((await t.send()).status).toBe(200);
+  expect(t.calls).toHaveLength(9);
+  expect(t.calls.at(-1)).toContain("/normal/");
+  expect(t.router.status(t.group, t.route)[1]).toMatchObject({ failures: 0, retryAt: 0, lastSuccessAt: 1000, lastFailureAt: 1000 });
+});
+
+it("does not clear a concurrent Retry-After when an earlier probe succeeds", async () => {
+  const t = await setup();
+  const pending = new Promise<ServerResponse>((resolve) => t.respond(resolve));
+  const delayed = t.send();
+  const old = await pending;
+  t.respond((r) => r.writeHead(429).end());
+  await t.send();
+  t.advance(60000);
+  const retry = new Promise<ServerResponse>((resolve) => t.respond(resolve));
+  const probe = t.send();
+  const active = await retry;
+  old.writeHead(429, { "retry-after": "180" }).end();
+  expect((await delayed).status).toBe(200);
+  active.end("{}");
+  expect((await probe).status).toBe(200);
+  expect(t.status()).toMatchObject({ retryAt: 241000, error: "HTTP 429", probing: false });
+});
+
+it("never bypasses a stream rate limit or an explicit wait beyond one day", async () => {
+  const t = await setup();
+  const error = 'data: {"type":"error","code":"rate_limit_exceeded"}\n\n';
+  t.respond((r) => r.writeHead(200, { ...sseHeaders, "retry-after": "172800" }).end(error));
+  t.fallback((r) => r.writeHead(402).end());
+  expect((await t.send()).status).toBe(503);
+  expect(t.status()).toMatchObject({ retryAt: 172801000 });
+  expect(await (await t.send()).text()).toContain("未发送");
+  expect(t.calls).toHaveLength(2);
+});
+
+it.each([401, 402, 403, 429, 503])("respects mandatory cooldowns including Retry-After (HTTP %i)", async (status) => {
+  const t = await setup();
+  t.respond((r) => r.writeHead(status, status === 503 ? { "retry-after": "180" } : {}).end("secret"));
+  t.fallback((r) => r.writeHead(429).end("private"));
+  const failure = await (await t.send()).text();
+  expect(failure).toContain("首选");
+  expect(failure).toContain("备用 1");
+  expect(failure).toContain("HTTP " + status);
+  expect(failure).not.toMatch(/secret|private|mock-|127\.0\.0\.1/);
+  expect(await (await t.send()).text()).toContain("未发送");
+  expect(t.calls).toHaveLength(2);
+});
+
+it("gives an active heartbeat bounded extra time and a fresh, longer deadline to the last line", async () => {
+  const t = await setup();
+  t.route.timeoutSeconds = 60;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const tick = async (ms: number) => { t.advance(ms); await vi.advanceTimersByTimeAsync(ms); };
+  const primary = new Promise<ServerResponse>((resolve) => t.respond(resolve));
+  const backup = new Promise<ServerResponse>((resolve) => t.fallback(resolve));
+  const request = t.send();
+  const a = await primary;
+  await tick(50000);
+  // Wait for the router to timestamp each heartbeat before advancing its clock.
+  const ping = t.nextClockRead();
+  a.writeHead(200, sseHeaders).write(": ping\n\n");
+  await ping;
+  await tick(15000);
+  expect(t.status().error).toBeUndefined();
+  expect(a.destroyed).toBe(false);
+  const again = t.nextClockRead();
+  a.write('event: ping\ndata: {}\n\n');
+  await again;
+  await tick(25000);
+  const b = await backup;
+  expect(t.status().error).toContain("心跳");
+  expect(t.status().error).toContain("90 秒");
+  await tick(119000);
+  b.writeHead(200, sseHeaders).end(created + completed);
+  expect((await request).status).toBe(200);
+  expect(t.router.status(t.group, t.route)[1]).toMatchObject({ firstResponseMs: 119000, failures: 0 });
+});
+
+it("bounds a stalled TLS handshake separately from waiting for HTTP headers", async () => {
+  const t = await setup();
+  t.route.timeoutSeconds = 60;
+  const server = createTcpServer();
+  const port = await listenInStudioRange(server);
+  t.members.get("fast")!.baseUrl = `https://127.0.0.1:${port}`;
+  cleanup.push(() => server.close());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const connected = new Promise<Socket>((resolve) => server.once("connection", resolve));
+  const result = t.send();
+  const socket = await connected;
+  cleanup.push(() => socket.destroy());
+  await vi.advanceTimersByTimeAsync(10000);
+  expect((await result).status).toBe(200);
+  expect(t.status().error).toBe("连接超时（10 秒）");
+});
+
+it("distinguishes no headers from an empty stream and skips a backup with no key", async () => {
+  const t = await setup();
+  t.members.delete("normal");
+  t.respond(() => {});
+  expect(await (await t.send()).text()).toContain("等待响应头超时（2 秒）");
+  t.route.failover = false;
+  t.respond((r) => { r.writeHead(200, sseHeaders); r.flushHeaders(); });
+  expect(await (await t.send()).text()).toContain("等待数据超时（1 秒）");
+});
+
 const failed = 'event: response.failed\r\ndata: {"type":"response.failed",\r\ndata: "response":{"error":{"code":"server_error"}}}\r\n\r\n';
 
 it("retries an initial SSE fault but counts a later fault without replay, even in one chunk", async () => {
@@ -167,10 +337,11 @@ it("retries an initial SSE fault but counts a later fault without replay, even i
   expect(t.status()).toMatchObject({ error: "上游服务异常", retryAt: 0 });
   t.respond((r) => r.writeHead(200, sseHeaders).end(created + failed));
   expect(await (await t.send()).text()).toBe(created + failed);
-  expect(t.status()).toMatchObject({ error: "上游服务异常", retryAt: 61000 });
+  expect(t.status()).toMatchObject({ error: "上游服务异常", failures: 2, retryAt: 0 });
+  t.respond((r) => r.writeHead(200, sseHeaders).end(failed));
   expect(await (await t.send()).json()).toEqual({ ok: true });
   const a = "/fast/responses Bearer mock-fast", b = "/normal/responses Bearer mock-normal";
-  expect(t.calls).toEqual([a, b, a, b]);
+  expect(t.calls).toEqual([a, b, a, a, b]);
 });
 
 it("counts a split rate limit after delivery and ignores event names in model output", async () => {
@@ -201,13 +372,14 @@ it("forwards a non-retryable SSE failure as-is without penalizing the channel", 
   expect(await (await t.send()).text()).toBe(invalid);
   expect(t.calls).toHaveLength(3);
   expect(t.status()).toMatchObject({ retryAt: 0, probing: false, error: undefined });
+  expect(t.status().lastSuccessAt).toBeUndefined();
 });
 
 it("times out heartbeats, but never replays a stream after delivery", async () => {
   const t = await setup();
   t.respond((r) => r.writeHead(200, { "content-type": "text/event-stream" }).write(": ping\n\n"));
   expect(await (await t.send()).json()).toEqual({ ok: true });
-  expect(t.status().error).toBe("首响超时");
+  expect(t.status().error).toContain("心跳");
   t.respond((r) => {
     r.writeHead(200, { "content-type": "text/event-stream" }).write('data: {"type":"response.created"}\n\n');
     setTimeout(() => r.end(), 30);
@@ -215,7 +387,7 @@ it("times out heartbeats, but never replays a stream after delivery", async () =
   const result = await t.send();
   await expect(result.text()).rejects.toThrow();
   expect(t.calls).toHaveLength(3);
-  expect(t.status().retryAt).toBeGreaterThan(0);
+  expect(t.status()).toMatchObject({ retryAt: 0, failures: 2 });
 });
 
 it("stops the upstream on cancellation without counting it as a fault", async () => {

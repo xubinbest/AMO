@@ -48,6 +48,14 @@ export interface BalanceConfig {
   unit?: string;
 }
 
+export const CODEX_ROUTE_TIMEOUT_SECONDS = 60;
+
+/** Shared by the router and the explanation beside the timeout input. */
+export function codexRouteTiming(seconds: number, last: boolean) {
+  const wait = last ? Math.min(300, seconds * 2) : seconds;
+  return { wait, limit: Math.min(300, wait + 30) };
+}
+
 /** Direct Codex channel ids in priority order. */
 export interface CodexRoute {
   members: string[];
@@ -61,6 +69,13 @@ export interface RouteStatus {
   error?: string;
   retryAt: number;
   probing: boolean;
+  failures: number;
+  /** Epoch milliseconds, independent of the current cooldown. */
+  lastSuccessAt?: number;
+  lastFailureAt?: number;
+  lastFailure?: string;
+  /** Time from dispatch to the first usable event (or JSON data), excluding previous lines. */
+  firstResponseMs?: number;
 }
 
 /** A channel as 设置 shows it. Credentials stay in the operating system's credential store. */

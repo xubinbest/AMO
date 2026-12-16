@@ -1,10 +1,16 @@
 import { useEffect, useState } from "react";
-import type { ModelChannel } from "@amo-studio/protocol";
+import { CODEX_ROUTE_TIMEOUT_SECONDS, codexRouteTiming, type ModelChannel } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
 import { Modal } from "../lib/Modal.js";
 import { showToast } from "../lib/toast.js";
 
 type Props = { link: HostLink; channels: ModelChannel[] };
+
+function routeTime(at: number) {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString("zh-CN", { hour12: false });
+  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString("zh-CN")} ${time}`;
+}
 
 export function RouteHealth({ link, channels, channel }: Props & { channel: ModelChannel }) {
   const [rows, setRows] = useState(channel.routeStatus ?? []);
@@ -31,10 +37,17 @@ export function RouteHealth({ link, channels, channel }: Props & { channel: Mode
       const member = channels.find((c) => c.id === row.id);
       const wait = Math.ceil((row.retryAt - Date.now()) / 1000);
       const status = !member?.keySaved ? "未设置 Key" : !channel.route?.failover && i ? "已停用" : row.probing ? "探测中" : wait > 0 && channel.route?.failover ? `暂停 ${wait} 秒` : row.retryAt ? "等待探测" : row.error ? "上次请求失败" : row.lastUsed ? "最近使用" : "待命";
+      const ms = row.firstResponseMs;
       return <div className="route-row" key={row.id}>
         <span className="scheme-chip">{i ? `备用 ${i}` : "首选"}</span>
         <b>{member?.label ?? row.id}</b><span className="settings-hint">{status}{row.error && row.error !== status && ` · ${row.error}`}</span>
         {wait > 0 && channel.route?.failover && <button className="btn-ghost small" onClick={() => void reset(row.id)}>解除暂停</button>}
+        <div className="route-history settings-hint">
+          {row.lastSuccessAt !== undefined && <span>最近成功 {routeTime(row.lastSuccessAt)}</span>}
+          {ms !== undefined && <span>首响 {ms < 1000 ? `${ms} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`}</span>}
+          {row.lastFailureAt !== undefined && <span>最近失败 {routeTime(row.lastFailureAt)}{!row.error && row.lastFailure && `（${row.lastFailure}）`}</span>}
+          {row.failures > 0 && <span>连续失败 {row.failures} 次</span>}
+        </div>
       </div>;
     })}
     {error && <span role="alert" className="form-error">{error}</span>}
@@ -46,7 +59,11 @@ export function RouteDialog({ link, channels, channel, onSaved, onClose }: Props
   const [label, setLabel] = useState(channel?.label ?? "Codex 自动路由");
   const [members, setMembers] = useState(channel?.route?.members ?? []);
   const [failover, setFailover] = useState(channel?.route?.failover ?? true);
-  const [timeout, setTimeoutValue] = useState(String(channel?.route?.timeoutSeconds ?? 30));
+  const [timeout, setTimeoutValue] = useState(String(channel?.route?.timeoutSeconds ?? CODEX_ROUTE_TIMEOUT_SECONDS));
+  const seconds = Number(timeout);
+  const valid = Number.isInteger(seconds) && seconds >= 5 && seconds <= 300;
+  const primary = codexRouteTiming(seconds, false);
+  const last = codexRouteTiming(seconds, true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   function move(from: number, to: number) {
@@ -57,7 +74,7 @@ export function RouteDialog({ link, channels, channel, onSaved, onClose }: Props
   }
   async function save() {
     setBusy(true);
-    const input = { label, route: { members, failover, timeoutSeconds: Number(timeout) } };
+    const input = { label, route: { members, failover, timeoutSeconds: seconds } };
     try {
       if (channel) {
         const saved = await call(link, "PATCH /api/channels/:id", { id: channel.id }, input);
@@ -84,7 +101,12 @@ export function RouteDialog({ link, channels, channel, onSaved, onClose }: Props
     </div>
     <label className="settings-row"><input type="checkbox" checked={failover} onChange={(e) => setFailover(e.target.checked)} />自动故障转移</label>
     <label className="channel-field"><span>首响超时（秒）</span><input className="field" type="number" min={5} max={300} value={timeout} onChange={(e) => setTimeoutValue(e.target.value)} /></label>
+    {valid ? <div className="settings-hint">
+      {failover && `最后一条可用线路等 ${last.wait} 秒。`}
+      {primary.limit > seconds && `收到心跳可延长等待，首选最多等 ${primary.limit} 秒${failover ? `，最后一条最多等 ${last.limit} 秒` : ""}。`}
+      {!failover && primary.limit === seconds && "仅请求首选线路。"}
+    </div> : <span className="form-error">请输入 5 到 300 之间的整数。</span>}
     {error && <span className="form-error" role="alert">{error}</span>}
-    <div className="settings-row end"><button className="btn-ghost small" onClick={onClose}>取消</button><button className="btn-primary small" disabled={busy || members.length < 2 || !label.trim()} onClick={() => void save()}>保存</button></div>
+    <div className="settings-row end"><button className="btn-ghost small" onClick={onClose}>取消</button><button className="btn-primary small" disabled={busy || !valid || members.length < 2 || !label.trim()} onClick={() => void save()}>保存</button></div>
   </Modal>;
 }
