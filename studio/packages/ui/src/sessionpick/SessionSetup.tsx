@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { AttachmentsState } from "../attach/useAttachments.js";
+import { AttachTray } from "../attach/AttachTray.js";
+import { IconPaperclip } from "../attach/icons.js";
 import { REMOTE_SESSION_TITLE_SINCE, type ModelProfile, type NewSessionInput, type SessionOptions } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
 import { activeModel, useProfileChoices } from "../lib/choices.js";
@@ -114,6 +117,7 @@ export function useSessionSetup(opts: { link: HostLink; profiles: readonly Model
  * leave out the name (`noTitle`).
  */
 export function SessionSetupFields({
+  attach,
   setup,
   link,
   profiles,
@@ -125,6 +129,7 @@ export function SessionSetupFields({
   autoFocus = true,
 }: {
   setup: SessionSetup;
+  attach?: AttachmentsState;
   link: HostLink;
   profiles: readonly ModelProfile[];
   busy: boolean;
@@ -135,6 +140,8 @@ export function SessionSetupFields({
   autoFocus?: boolean;
 }) {
   const st = setup.state;
+  const picker = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
   const { remote, pick, options, choices, model, mcp } = st;
   const titleOff = !!remote && !remote.sessionTitle;
   const label = (id: string) => profiles.find((p) => p.id === id)?.label ?? id;
@@ -165,13 +172,18 @@ export function SessionSetupFields({
       </div>
       <div className="fork-field">
         <span className="fork-label">{textLabel}</span>
-        <div>
+        <div className={dragging ? "session-dropping" : undefined}
+          onDragOver={(e) => { if (!busy && attach?.onDragOver(e)) setDragging(true); }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => { setDragging(false); if (!busy) attach?.onDrop(e); }}>
+          {attach && <AttachTray attach={attach} disabled={busy} />}
           <textarea
             className="fork-input new-session-text"
             aria-label={textLabel}
             rows={3}
             value={st.text}
             placeholder={textPlaceholder}
+            onPaste={busy ? undefined : attach?.onPaste}
             onChange={(e) => st.setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
@@ -181,6 +193,13 @@ export function SessionSetupFields({
             }}
             data-testid="new-session-text"
           />
+          {attach && <div className="tray-row">
+            <button type="button" className="round-btn attach" aria-label="添加图片或文件" title="添加图片或文件（也可以粘贴或拖进来）" disabled={busy} onClick={() => picker.current?.click()}><IconPaperclip /></button>
+            <input type="file" hidden multiple ref={picker} onChange={(e) => {
+              attach.addDropped([...(e.currentTarget.files ?? [])]);
+              e.currentTarget.value = "";
+            }} />
+          </div>}
         </div>
       </div>
       <div className="fork-field">

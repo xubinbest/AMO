@@ -4,7 +4,7 @@ import { Store } from "../../store/store.js";
 import { describeReview, CodexRuntime } from "./codex-runtime.js";
 import { FakeServers } from "./fake-servers.test-support.js";
 import { CodexRpcClient } from "./rpc-client.js";
-import { codexPickerModels } from "./account.js";
+import { codexPickerModels, toModelOption } from "./account.js";
 
 const PROFILES: ModelProfile[] = [
   { id: "p-ds", label: "DS", runtime: "codex", provider: "amo-ds", model: "ds-model" },
@@ -46,6 +46,14 @@ const lastAgent = (sessionId: string) => items(sessionId).filter((i): i is Extra
 const idle = (id: string) => () => session(id).status === "idle" && !items(id).some((i) => i.type === "agent" && i.streaming);
 
 describe("CodexRuntime", () => {
+  it("only rules out images if the CLI supplies a nonempty list of input modalities", () => {
+    const model = { model: "gpt", displayName: "GP", description: "", hidden: false, isDefault: true, supportedReasoningEfforts: [], defaultReasoningEffort: "none" };
+    expect(toModelOption(model, PROFILES[1]!).acceptsImages).toBeUndefined();
+    expect(toModelOption({ ...model, inputModalities: [] }, PROFILES[1]!).acceptsImages).toBeUndefined();
+    expect(toModelOption({ ...model, inputModalities: ["text"] }, PROFILES[1]!).acceptsImages).toBe(false);
+    expect(toModelOption({ ...model, inputModalities: ["text", "image"] }, PROFILES[1]!).acceptsImages).toBe(true);
+  });
+
   it("supports a relay that declares only none, not the official account, unrelated models or explicitly limited catalogs", () => {
     const model = "gpt-6.3-astra";
     const own = { ...PROFILES[0]!, model, custom: true, reasoningEffort: "high" };

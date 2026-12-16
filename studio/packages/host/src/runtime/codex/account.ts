@@ -11,6 +11,7 @@ export interface CodexModel {
   hidden: boolean;
   supportedReasoningEfforts: Array<{ reasoningEffort: string }>;
   defaultReasoningEffort: string;
+  inputModalities?: codex.InputModality[];
   isDefault: boolean;
   /** Speed tiers beyond standard (codex-cli 0.162: GPT models list `{ id: "priority", name: "Fast", … }`). */
   serviceTiers?: Array<{ id: string; name: string; description: string }> | null;
@@ -30,6 +31,7 @@ export function toModelOption(m: CodexModel, profile: ModelProfile): ModelOption
   return {
     id: m.model,
     label: m.displayName || m.model,
+    ...(m.inputModalities?.length ? { acceptsImages: m.inputModalities.includes("image") } : {}),
     ...(m.description ? { description: m.description } : {}),
     efforts: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
     defaultEffort: m.model === profile.model && profile.reasoningEffort ? profile.reasoningEffort : m.defaultReasoningEffort,

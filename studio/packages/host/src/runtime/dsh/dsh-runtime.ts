@@ -456,8 +456,18 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     const base = { profileId, permissions: DSH_PERMISSIONS, defaultPermission: DSH_DEFAULT_PERMISSION };
     // A channel with its own model names: those (the efforts are DSH's).
     const own = this.ownModels(profile);
-    if (own) return { ...base, models: channelModels(own, profile.model, config), source: "builtin" };
-    return { ...base, models: config ? this.modelsOf(profile, config) : [], source: config ? "cli" : "builtin" };
+    if (own) {
+      const images = this.ownImages(profile);
+      const models = channelModels(own, profile.model, config).map((m) => ({ ...m, acceptsImages: images.has(m.id.slice(m.id.indexOf("/") + 1)) }));
+      return { ...base, models, source: "builtin" };
+    }
+    // A newer DSH can offer models Studio does not know yet. Let the ACP handshake decide for those.
+    const models = (config ? this.modelsOf(profile, config) : []).map((m) => {
+      const name = m.id.slice(m.id.indexOf("/") + 1);
+      if (DSH_IMAGE_MODELS.has(name)) return { ...m, acceptsImages: true };
+      return name === "deepseek-v4-flash" || name === "deepseek-v4-pro" ? { ...m, acceptsImages: false } : m;
+    });
+    return { ...base, models, source: config ? "cli" : "builtin" };
   }
 
   /**

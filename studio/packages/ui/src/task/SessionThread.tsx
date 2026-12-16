@@ -22,7 +22,7 @@ import { originWho, OriginWhoContext } from "../chat/originWho.js";
 import { useLeadTalk } from "../squads/LeadFeed.js";
 import { readRecap, useBeingThere, useRecaps } from "../squads/leadHere.js";
 import { RecapCard } from "../squads/LeadWords.js";
-import { Thread } from "./Thread.js";
+import { Thread, type DraftRecovery } from "./Thread.js";
 import { useStartOver } from "./useStartOver.js";
 import type { ReadPlace } from "./readPlace.js";
 
@@ -65,6 +65,7 @@ export function canFork(task: Task | null, copy: CopyStatus | null, session: Ses
 
 interface SessionThreadProps {
   link: HostLink;
+  recovery?: DraftRecovery | null;
   /** null: a session without a task (a 小队's, R3-25, plans/squad-view.md). */
   task: Task | null;
   session: Session | null;
@@ -103,7 +104,7 @@ interface SessionThreadProps {
   atPassage?: boolean;
 }
 
-export function SessionThread({ link, task, session, sessions, tasks, workspaces, topics, profiles, settings, copy, data, decisions, squads, onSquadJump, busy, run, onError, onJump, onForkTurn, onPreview, cover, composerAway, shortView = false, initialScroll, atPassage = false }: SessionThreadProps) {
+export function SessionThread({ link, recovery, task, session, sessions, tasks, workspaces, topics, profiles, settings, copy, data, decisions, squads, onSquadJump, busy, run, onError, onJump, onForkTurn, onPreview, cover, composerAway, shortView = false, initialScroll, atPassage = false }: SessionThreadProps) {
   const { items, annotations, annotationRefs } = data;
   const notices = useNotices(link);
   const profile = (id: string) => profiles.find((p) => p.id === id);
@@ -196,6 +197,7 @@ export function SessionThread({ link, task, session, sessions, tasks, workspaces
     <FileLinks link={link} workspaceId={session?.workspaceId ?? task?.workspaceId ?? ""} sessionId={session?.id ?? null} windowSession={session ? mainSessionId(sessions, session.id) : null} onPreview={onPreview} onError={onError} {...(copy && task ? { remoteTask: task.id } : {})}>
       <Thread
         link={link}
+        recovery={recovery}
         {...(copy ? { remote: { blocked: copy.blocked, revoked: copy.state === "revoked" } } : {})}
         presets={settings?.presets ?? []}
         session={session}

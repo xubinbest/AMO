@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import type { Session, Task, Workspace } from "@amo-studio/protocol";
+import type { Session, StateSnapshot, Task, Workspace } from "@amo-studio/protocol";
 import { TINY_PNG_BASE64 } from "@amo-studio/testkit";
 import { launchStudio, screenshot, type Studio } from "../support/studio.js";
 import { answerSaveDialog, copiedImages, png } from "../support/images.js";
@@ -137,6 +137,66 @@ test("pastes an image into the new-task page: it goes with the first sentence (2
   // The page is empty again for the next task.
   await page.getByRole("button", { name: "+ 新任务" }).click();
   await expect(page.getByTestId("attach-thumb")).toHaveCount(0);
+});
+
+test("pastes an image into a new session in an existing task", async () => {
+  studio = await launchStudio();
+  const { page } = studio;
+  await openTask(studio, studio.workspace("alpha"));
+  await page.getByTestId("new-session-toggle").click();
+  const dialog = page.getByTestId("new-session-dialog");
+  const message = dialog.getByTestId("new-session-text");
+  await pasteImage(page, "第二张.png", message);
+  await expect(dialog.getByTestId("attach-thumb")).toHaveAttribute("data-state", "ready");
+  await message.fill("再看一下");
+  await screenshot(studio.app, "studio", "new-session-image", page);
+  await message.press("Control+Enter");
+  await expect(lastAgent(page)).toContainText("MOCK: 再看一下 [images: 1]", { timeout: 30_000 });
+});
+
+test("blocks unsupported images and restores a rejected first message in the new session", async () => {
+  studio = await launchStudio({ dsh: true, env: { FAKE_DSH_NO_IMAGES: "1" } });
+  const { page, app } = studio;
+  const dir = studio.workspace("alpha");
+  const { task } = await openTask(studio, dir);
+  await studio.api("PATCH", `/api/tasks/${task.id}`, { firstMessage: "待办原文" });
+  await page.getByTestId("new-session-toggle").click();
+  const dialog = page.getByTestId("new-session-dialog");
+  const start = dialog.getByTestId("new-session-start");
+  const message = dialog.getByTestId("new-session-text");
+  await message.fill("再看一下");
+  await pasteImage(page, "待重试.png", message);
+  await expect(dialog.getByTestId("attach-thumb")).toHaveAttribute("data-state", "ready");
+  const doc = join(dir, "notes.md");
+  writeFileSync(doc, "# notes\n");
+  await dialog.locator('input[type="file"]').setInputFiles(doc);
+  await expect(dialog.getByTestId("file-chip")).toHaveText("notes.md");
+  await dialog.getByTestId("all-models").click();
+  const dsh = dialog.getByRole("group", { name: "Mock DSH" });
+  await dsh.getByRole("button", { name: "deepseek-v4-flash" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("不支持图片");
+  await expect(start).toBeDisabled();
+  await message.press("Control+Enter");
+  await dialog.getByTestId("all-models").click();
+  await screenshot(app, "studio", "new-session-image-blocked", page);
+  await dialog.getByTestId("all-models").click();
+  await dsh.getByRole("button", { name: "DeepSeek-V4.1-Flash" }).click();
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("toast")).toContainText("已恢复到输入框");
+  await expect(page.getByTestId("thread-head")).toContainText("Mock DSH");
+  await expect(composer(page)).toHaveValue("再看一下");
+  await expect(page.getByTestId("file-chip")).toHaveText("notes.md");
+  await expect.poll(() => page.getByTestId("attach-thumb").locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
+  await screenshot(app, "studio", "new-session-image-recovered", page);
+  const state = await studio.api<StateSnapshot>("GET", "/api/state");
+  expect(state.sessions.filter((s) => s.taskId === task.id)).toHaveLength(2);
+  expect(state.tasks.find((t) => t.id === task.id)?.firstMessage).toBe("待办原文");
+  await page.getByRole("button", { name: "移除 待重试.png" }).click();
+  await composer(page).press("Enter");
+  await expect(lastAgent(page)).toContainText("MOCK-DSH: 再看一下", { timeout: 30_000 });
+  await expect(page.getByTestId("msg-user")).toHaveCount(1);
 });
 
 test("drops an image and a file from disk: thumbnail, file reference, both in the transcript", async () => {

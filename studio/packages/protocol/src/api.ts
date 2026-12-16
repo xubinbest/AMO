@@ -130,6 +130,10 @@ export interface NewSessionInput {
   askFirst?: boolean;
 }
 
+/** The local 新会话 dialog can restore an unsent first message after the session itself was created. */
+export type AddTaskSessionInput = NewSessionInput & { recoverFirstMessage?: boolean };
+export type AddedTaskSession = Session & { firstMessageError?: { message: string; recorded: boolean } };
+
 /**
  * 通用的选会话 / 新建会话 (2026-11-26, plans/cowork.md): where a new session goes — a task's (`taskId`), or a new task's first
  * in a project (`workspaceId`, optional `topicId`, `taskTitle`; blank: the caller's default) — and how it starts.
@@ -183,6 +187,8 @@ export interface ModelOption {
   id: string;
   label: string;
   description?: string;
+  /** Absent when the runtime cannot tell until the session starts. */
+  acceptsImages?: boolean;
   /** Reasoning efforts this model takes (CLI values: low, medium, high, xhigh, max…); empty when it has none. */
   efforts: string[];
   defaultEffort?: string;
@@ -1136,7 +1142,7 @@ export interface HostRoutes
   "POST /api/topics/:id/unarchive": { req: void; res: { topic: Topic; tasks: Task[] } };
   /** A topic session (专题会话): coordinates the topic's tasks; runs in one of its projects or the common space. */
   "POST /api/topics/:id/sessions": { req: NewSessionInput; res: Session };
-  "POST /api/tasks/:id/sessions": { req: NewSessionInput; res: Session };
+  "POST /api/tasks/:id/sessions": { req: AddTaskSessionInput; res: AddedTaskSession };
   /**
    * 拖拽排序 (2026-11-17): the order of sessions side by side in the task's list — the main sessions, or those under one
    * session (never across). `order`: their ids as they should stand; the others of that level keep theirs after them.

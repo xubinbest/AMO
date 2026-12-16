@@ -83,6 +83,8 @@
       "category": "host",
       "purpose": "会话的生命周期和消息：新建、发送、排队（一轮在跑时）、立即发送、撤回、停止；agent 和 Studio 自己往会话里送的东西（中转回复、值守、传话）统一走会话收件箱；session_start 开的子会话和 @ 子会话的设定（setup）。具体怎么跑交给 runtime。",
       "steps": [
+        "本机新会话粘贴图片、拖入文件：NewSessionDialog 把 useAttachments 传给 SessionSetupFields，上传后的图片 ID 走 NewSessionInput.attachments，文件引用用 withFileRefs 拼入首条消息。回归测试在 e2e/studio/attachments.spec.ts。",
+        "首条图片消息：TasksFeature.firstImages 依据 ModelOption.acceptsImages 在新建前检查。只有本机新会话弹窗传 recoverFirstMessage。发送失败时 TaskPage 打开已建会话，消息尚未入库才由 Thread 恢复草稿和附件。",
         "新的「往会话里送一句话」的来源：走 SessionInbox，不要直接调 runtime 发送（人停下的会话要先压着，见 message-delivery 方案）。",
         "子会话的默认设定：sessions/setups.ts（kv subsession-setup:），界面在 设置 → 子会话。",
         "会话列表的顺序（拖拽排序，2026-11-17）：Session.rank 定同一层里的先后（没有 rank 的按 createdAt 排在后面，所以新会话在最后），buildSessionTree / compareSessions 按它排，列表和 agent 的 session_tree 都跟着；保存走 PUT /api/tasks/:id/session-order → TasksFeature.orderSessions（只认同一层，用 sessionSiblings 找层，只写 rank 列、不动 updatedAt）。远程副本转给被控端 rt.order（RemoteTaskSnapshot.order，REMOTE_ORDER_SINCE），被控端的 session 推送把 rank 带回。界面：SessionTree 的 TreeLevel（拖放、Alt ↑/↓）。Focus 不跟这个顺序。",

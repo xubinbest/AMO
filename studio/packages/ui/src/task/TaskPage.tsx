@@ -10,7 +10,7 @@ import { forkOffOf, SessionThread, sessionRuntime, useSessionData } from "./Sess
 import { revealRow } from "./revealRow.js";
 import { SessionSide, SideToggle, useSideShown } from "./SessionSide.js";
 import { ForkDialog } from "./ForkDialog.js";
-import { NewSessionDialog } from "./NewSessionDialog.js";
+import { NewSessionDialog, type FirstMessageDraft } from "./NewSessionDialog.js";
 import { MakeLeadDialog, SquadSessionDialog } from "../desk/SquadStart.js";
 import { useDesk } from "../desk/useDesk.js";
 import { usePassage } from "./locate.js";
@@ -100,6 +100,7 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
   // The first live session; in an archived task (or one whose sessions are all archived), the latest archived one.
   const firstSession = () => own.find((s) => !s.archivedAt) ?? [...own].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
   const [selected, setSelected] = useState<string | null>(initialSessionId ?? firstSession()?.id ?? null);
+  const [recovery, setRecovery] = useState<(FirstMessageDraft & { sessionId: string; done(): void }) | null>(null);
   // Notices float over the window (lib/toast); null clears nothing, they go away by themselves.
   const setToast = (t: Toast) => void (t && showToast(t));
   const [busy, setBusy] = useState(false);
@@ -107,11 +108,12 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
 
   useEffect(() => {
+    if (recovery?.sessionId === selected) return; // The creation reply can arrive before session.upserted.
     if (!selected || !own.some((s) => s.id === selected)) {
       const first = firstSession();
       if (first) setSelected(first.id);
     }
-  }, [selected, own]);
+  }, [selected, own, recovery]);
 
   const session = own.find((s) => s.id === selected) ?? null;
   // The session looked at here, for coming back to this task after a restart (shell/lastPlace).
@@ -250,16 +252,21 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
   };
   // A task filed with a first sentence (放进待办, 2026-11-05): the new session's composer starts with it, to be read
   // and sent (not sent by itself: the person may have picked a model or want to add to it), and the task lets it go.
-  const newSession = (input: NewSessionInput) =>
-    run(starts(input.profileId, () => call(link, "POST /api/tasks/:id/sessions", { id: task.id }, input)), (s) => {
+  const newSession = (input: NewSessionInput, draft?: FirstMessageDraft) =>
+    run(starts(input.profileId, () => call(link, "POST /api/tasks/:id/sessions", { id: task.id }, draft ? { ...input, recoverFirstMessage: true } : input)), (s) => {
       setCreating(false);
       // Something to choose between now: the list shows for this task (as after 分支).
       setSessionsHiddenState(false);
       const first = task.firstMessage;
-      if (first && !copy) {
+      if (s.firstMessageError && draft && !s.firstMessageError.recorded) {
+        // Leave any sentence saved with the task alone. The failed message belongs to this session.
+        setRecovery({ ...draft, sessionId: s.id, done: () => setRecovery(null) });
+        setToast({ error: true, text: `会话已创建，第一条消息未发送，已恢复到输入框。${s.firstMessageError.message}` });
+      } else if (first && !copy) {
         writeSessionDraft(s.id, first);
         void call(link, "PATCH /api/tasks/:id", { id: task.id }, { firstMessage: "" }).catch(() => undefined);
       }
+      if (s.firstMessageError?.recorded) setToast({ error: true, text: `会话已创建，请在对话中查看第一条消息的发送状态。${s.firstMessageError.message}` });
       setSelected(s.id);
     });
   const restore = (id: string) => run(() => call(link, "POST /api/sessions/:id/unarchive", { id }), () => setSelected(id));
@@ -584,7 +591,7 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
           {...(copy ? { remote: { name: copy.name, allowed: task.remote!.allowed, blocked: copy.blocked, mcp: !!task.remote?.mcp, modelChoices: !!task.remote?.modelChoices, sessionTitle: !!task.remote?.sessionTitle } } : {})}
           busy={busy}
           onClose={() => setCreating(false)}
-          onStart={(input) => void newSession(input)}
+          onStart={(input, draft) => void newSession(input, draft)}
         />
       )}
       {squading === "new" && (
@@ -697,6 +704,7 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
           )}
           <SessionThread
             link={link}
+            recovery={recovery}
             task={task}
             session={session}
             sessions={sessions}

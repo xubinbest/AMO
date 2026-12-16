@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { CanvasDoc, Id, NewSessionInput, OutsideSessionList, OutsideSessionPreview, Session, SessionOptions, Task, TaskColumn, Workspace, MessageSender } from "@amo-studio/protocol";
+import type { AddedTaskSession, AddTaskSessionInput, CanvasDoc, Id, NewSessionInput, OutsideSessionList, OutsideSessionPreview, Session, SessionOptions, Task, TaskColumn, Workspace, MessageSender } from "@amo-studio/protocol";
 import { capabilitiesOf, inTurn, isCommon, titleFromText, MAIN_CANVAS_ID, removeTask, sessionSiblings, TASK_COLUMNS, TASK_DESCRIPTION_MAX, TASK_FIRST_MESSAGE_MAX } from "@amo-studio/protocol";
 import { HostError, sessionOptions, sessionMoving, LEGACY_COMMON_WORKSPACE_KEY, COMMON_NAME, SCHEDULER_TASK_KEY } from "../../core/shared.js";
 import { notPurging, purging } from "../../core/purging.js";
@@ -147,10 +147,11 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
   }, by?: MessageSender): Promise<{ task: Task; session: Session | null }> {
     const workspace = input.workspaceId ? this.requireLiveWorkspace(input.workspaceId) : this.commonWorkspace();
     const topic = input.topicId ? this.requireLiveTopic(input.topicId) : null;
+    let images: Id[] = [];
     if (input.firstSession) {
       this.checkModel(input.firstSession);
       if (input.firstSession.workspaceId && input.firstSession.workspaceId !== workspace.id) throw new HostError("bad_request", "a task's sessions run in the task's own workspace");
-      this.firstImages(input.firstSession);
+      if (input.firstSession.attachments !== undefined) images = await this.firstImages(input.firstSession);
       const resumeFrom = this.resumeFrom(input.firstSession);
       // 接续已有会话: refused before the task is made (the session is gone, already taken on, not the subscription).
       if (resumeFrom) await this.wrap(() => this.runtime.checkResume?.(input.firstSession!.profileId, resumeFrom) ?? Promise.resolve());
@@ -166,7 +167,7 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     const task = this.store.createTask({ title, workspaceId: workspace.id, topicId: topic?.id ?? null, column, lead: input.lead === true, ...(firstMessage ? { firstMessage } : {}) });
     this.publish({ type: "task.upserted", task });
     const { subsessions: _setups, ...first } = input.firstSession ?? { profileId: "" };
-    const session = input.firstSession ? await this.startSession({ taskId: task.id, topicId: null }, workspace, first, by) : null;
+    const session = input.firstSession ? await this.startSession({ taskId: task.id, topicId: null }, workspace, first, by, { images }) : null;
     if (session && setups.length) this.f.sessions.rememberSetups(session.id, setups);
     return { task: this.store.getTask(task.id)!, session };
   }
@@ -290,21 +291,27 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
   }
 
   /** `by`: whose word the first message is (R4-27), as startSession's and createTask's. */
-  async addSession(taskId: Id, input: NewSessionInput, by?: MessageSender): Promise<Session> {
+  async addSession(taskId: Id, input: AddTaskSessionInput, by?: MessageSender): Promise<AddedTaskSession> {
     const task = this.requireTask(taskId);
     if (task.archivedAt) throw new HostError("read_only", "archived tasks cannot get new sessions");
     // A copy of a remote task (远程 step 2): the session starts where the task runs, on a model allowed there.
     if (task.remote) return this.f.remote.startCopySession(task, input, by);
     if (input.workspaceId && input.workspaceId !== task.workspaceId) throw new HostError("bad_request", "a task's sessions run in the task's own workspace");
-    this.requireProfile(input.profileId);
-    this.firstImages(input);
-    return this.startSession({ taskId: task.id, topicId: null }, this.requireWorkspace(task.workspaceId), input, by);
+    return this.startSession({ taskId: task.id, topicId: null }, this.requireWorkspace(task.workspaceId), input, by, { recover: input.recoverFirstMessage === true });
   }
 
-  /** The images the first message carries, checked before anything is created; DSH sessions take none. */
-  private firstImages(input: NewSessionInput): Id[] {
+  /** The images the first message carries, checked before anything is created. */
+  private async firstImages(input: NewSessionInput): Promise<Id[]> {
     if (input.attachments === undefined) return [];
     const ids = this.f.sessions.images(input.attachments).map((a) => a.id);
+    const profile = this.requireProfile(input.profileId);
+    if (ids.length && (profile.runtime === "dsh" || profile.runtime === "codex")) {
+      // The choices already include the person's defaults. If the catalog is unavailable, let the runtime decide.
+      const choices = await this.f.config.choices(profile.id).catch(() => null);
+      const model = input.options?.model ?? choices?.models.find((m) => m.isDefault)?.id ?? profile.model;
+      const selected = choices?.models.find((m) => m.id === model);
+      if (selected?.acceptsImages === false) throw new HostError("bad_request", `「${selected.label}」不支持图片，请换一个能看图的型号或移除图片。`);
+    }
     return ids;
   }
 
@@ -339,8 +346,9 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     for (const s of sessions.filter((x) => !x.parentId && x.archivedAt && x.archivedAt >= since && !going.has(x.id))) await this.wrap(() => this.runtime.unarchive(s.id));
   }
 
-  async startSession(owner: { taskId: Id | null; topicId: Id | null; squadId?: Id }, workspace: Workspace, input: NewSessionInput, by?: MessageSender): Promise<Session> {
+  async startSession(owner: { taskId: Id | null; topicId: Id | null; squadId?: Id }, workspace: Workspace, input: NewSessionInput, by?: MessageSender, first?: { images?: Id[]; recover?: boolean }): Promise<AddedTaskSession> {
     const profile = this.checkModel(input);
+    const images = first?.images ?? (input.attachments !== undefined ? await this.firstImages(input) : []);
     const options = await this.withDefaults(input.profileId, sessionOptions(input.options));
     // Pin this session's selection, even if the channel's default later changes.
     if (profile.selectedModels && !options.model && profile.model) options.model = profile.model;
@@ -356,7 +364,6 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     // MCP 设置 (2026-11-04): no level of its own for a task; a new session goes on with the task's latest choices.
     const inherited = this.f.mcp.inherited(owner.taskId);
     if (inherited || picked) options.mcp = { ...(inherited ?? {}), ...(picked ?? {}) };
-    const images = this.firstImages(input);
     // A first message with images goes as an ordinary message once the session exists (the runtimes start with text only).
     const resumeFrom = this.resumeFrom(input);
     if (input.askFirst !== undefined && typeof input.askFirst !== "boolean") throw new HostError("bad_request", "askFirst must be true or false");
@@ -364,11 +371,22 @@ export class TasksFeature extends Feature<"canvases" | "config" | "mcp" | "remot
     // 先问 (2026-11-25, plans/mail-release.md): set as it is made, before anyone can send it a message.
     const session = input.askFirst === true ? this.store.setSessionAskFirst(started.id, true) : started;
     if (session !== started) this.publish({ type: "session.upserted", session });
-    if (images.length) await this.f.sessions.sendMessage(session.id, input.text ?? "", images, [], { by });
+    // By now the session exists. Only a client that can recover the unsent draft should open it on failure.
+    let firstMessageError: AddedTaskSession["firstMessageError"];
+    if (images.length) {
+      try {
+        await this.f.sessions.sendMessage(session.id, input.text ?? "", images, [], { by });
+      } catch (err) {
+        if (!first?.recover) throw err;
+        // A runtime can have written a row (including waiting or unsent) before throwing. Retry from that row only.
+        const recorded = this.store.listItems(session.id).some((item) => item.type === "user" && item.images?.some((img) => img.id && images.includes(img.id)));
+        firstMessageError = { message: err instanceof Error && err.message ? err.message : "图片发送失败", recorded };
+      }
+    }
     // The owner's updatedAt moves with its sessions so the board can sort by activity.
     if (owner.taskId) this.publish({ type: "task.upserted", task: this.store.updateTask(owner.taskId, {}) });
     else if (owner.topicId) this.publish({ type: "topic.upserted", topic: this.store.updateTopic(owner.topicId, {}) });
-    return session;
+    return firstMessageError ? { ...session, firstMessageError } : session;
   }
 
   /** 接续已有会话 (2026-11-05): Claude sessions started outside Studio that a new task can go on from. */

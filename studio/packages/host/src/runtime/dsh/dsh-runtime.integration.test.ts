@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { splitRoleUpdate, type CredentialStatus, type DshStatus, type HostEvent, type ModelProfile, type ProfileChoices, type Session, type SessionItem, type StateSnapshot, type Task, type Workspace } from "@amo-studio/protocol";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { splitRoleUpdate, type AddedTaskSession, type CredentialStatus, type DshStatus, type HostEvent, type ModelProfile, type ProfileChoices, type Session, type SessionItem, type StateSnapshot, type Task, type Workspace } from "@amo-studio/protocol";
 import { fakeAcpAgent, removeTempDir, TINY_PNG_BASE64 } from "@amo-studio/testkit";
 import { startHost, type RunningHost } from "../../host-process.js";
 import { FakeServers } from "../codex/fake-servers.test-support.js";
@@ -444,6 +444,46 @@ describe("DSH runtime", () => {
     await expect(call(host, "POST", `/api/sessions/${s.id}/terminal`, { launch: false })).rejects.toThrow(/不能在终端打开/);
   });
 
+  it("preflights a new session's images and only restores a rejected first message with no existing row", async () => {
+    const host = await boot({ dshEnv: { ...process.env, FAKE_DSH_NO_IMAGES: "1" } });
+    const ws = await call<Workspace>(host, "POST", "/api/workspaces", { path: join(root, "ws") });
+    const { task } = await call<{ task: Task }>(host, "POST", "/api/tasks", { title: "看图", workspaceId: ws.id });
+    const image = host.service.attachments.save(Buffer.from(TINY_PNG_BASE64, "base64"), { name: "shot.png", mime: "image/png" });
+    const endpoint = `/api/tasks/${task.id}/sessions`;
+    const request = { profileId: "dsh-deepseek", text: "看图", attachments: [image.id], recoverFirstMessage: true };
+    const choices = await call<ProfileChoices>(host, "GET", "/api/profiles/dsh-deepseek/choices");
+    expect(choices.models.map((m) => m.acceptsImages)).toEqual([false, true, false]);
+    await expect(call(host, "POST", endpoint, request)).rejects.toThrow(/deepseek-v4-flash.*不支持图片/);
+    const legacy = { ...request, recoverFirstMessage: undefined };
+    await expect(call(host, "POST", endpoint, legacy)).rejects.toThrow(/deepseek-v4-flash.*不支持图片/);
+    await expect(call(host, "POST", "/api/tasks", { workspaceId: ws.id, firstSession: legacy })).rejects.toThrow(/deepseek-v4-flash.*不支持图片/);
+    expect((await call<StateSnapshot>(host, "GET", "/api/state")).tasks.map((t) => t.id)).toEqual([task.id]);
+    expect(host.service.store.listSessions({ taskId: task.id })).toHaveLength(0);
+
+    const supported = { ...request, options: { model: "deepseek-official/deepseek-flash" } };
+    const created = await call<AddedTaskSession>(host, "POST", endpoint, supported);
+    expect(created.firstMessageError).toMatchObject({ recorded: false, message: expect.stringContaining("不收图片") });
+    expect(host.service.store.listSessions({ taskId: task.id }).map((s) => s.id)).toEqual([created.id]);
+    expect((await items(host, created.id)).some((i) => i.type === "user")).toBe(false);
+
+    // A runtime might already have recorded the message by the time sending fails.
+    const send = vi.spyOn(host.service.sessions, "sendMessage");
+    try {
+      for (const delivery of ["unsent", "held"] as const) {
+        send.mockImplementationOnce(async (sessionId, text) => {
+          host.service.store.appendItem({ sessionId, text, type: "user", delivery, id: `item-${delivery}`, createdAt: new Date().toISOString(), images: [{ id: image.id, path: image.path }] });
+          throw new Error("发送失败");
+        });
+        const result = await call<AddedTaskSession>(host, "POST", endpoint, supported);
+        expect(result.firstMessageError).toEqual({ recorded: true, message: "发送失败" });
+      }
+    } finally {
+      send.mockRestore();
+    }
+    // Existing callers still receive the runtime failure as a failed request.
+    await expect(call(host, "POST", endpoint, { ...supported, recoverFirstMessage: undefined })).rejects.toThrow(/不收图片/);
+  });
+
   it("sends images when the session's model takes them; another model is refused by name; switching models restarts the process on the new one (2026-10-26)", async () => {
     const host = await boot();
     const upload = async () => {
@@ -494,12 +534,15 @@ describe("DSH runtime", () => {
     // A relay's own name for V4.1-Flash is text only to DSH until the channel says it takes images (its 能看图).
     const relay = await call<{ id: string; imageModels?: string[] }>(host, "POST", "/api/channels", { kind: "dsh", label: "中转 V4.1", baseUrl: "https://relay.example", key: "sk-relay", models: ["deepseek/v4.1-flash"] });
     expect(relay.imageModels).toEqual([]);
+    const relayModel = async () => (await call<ProfileChoices>(host, "GET", `/api/profiles/${relay.id}/choices`)).models[0];
+    expect(await relayModel()).toMatchObject({ id: "deepseek-official/deepseek/v4.1-flash", acceptsImages: false });
     const { session: t } = await call<{ task: Task; session: Session }>(host, "POST", "/api/tasks", { title: "中转 V4.1", workspaceId: ws.id, firstSession: { profileId: relay.id, text: "hi" } });
     await idle(host, t.id);
     await expect(call(host, "POST", `/api/sessions/${t.id}/messages`, { text: "看图", attachments: [await upload()] })).rejects.toThrow(/「中转 V4.1」的型号都没标「能看图」.*设置 → 模型 →「中转 V4.1」→ 编辑，在「能看图」那一行点亮/);
     // Marked while the session's process is still up: the next picture starts it again on the new catalog.
     const marked = await call<{ imageModels?: string[] }>(host, "PATCH", `/api/channels/${relay.id}`, { imageModels: ["deepseek/v4.1-flash", "not-listed"] });
     expect(marked.imageModels).toEqual(["deepseek/v4.1-flash"]);
+    expect(await relayModel()).toMatchObject({ acceptsImages: true });
     await call(host, "POST", `/api/sessions/${t.id}/messages`, { text: "看图二", attachments: [await upload()] });
     await until(() => items(host, t.id), (l) => replies(l).some((r) => r.includes("看图二 [1 张图 image/png]")));
     // deepseek-flash can be put out too: what the person says counts.

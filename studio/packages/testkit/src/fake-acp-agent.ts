@@ -116,7 +116,8 @@ const ACCOUNT_MODELS = SIGNED_IN
 const MODELS = patchedModels() ?? [...BUILTIN_MODELS, ...ACCOUNT_MODELS];
 const DEFAULT_NAME = patchedDefault();
 const DEFAULT_MODEL = MODELS.find((m) => JSON.stringify([PROVIDER, DEFAULT_NAME]) === m.value) ?? MODELS[0]!;
-const TAKES_IMAGES = (patchedImageModels() ?? IMAGE_MODELS).has((JSON.parse(DEFAULT_MODEL.value) as string[])[1]!);
+// A model listed as taking pictures can still be refused by the new process's ACP handshake.
+const TAKES_IMAGES = process.env.FAKE_DSH_NO_IMAGES !== "1" && (patchedImageModels() ?? IMAGE_MODELS).has((JSON.parse(DEFAULT_MODEL.value) as string[])[1]!);
 const EFFORTS = ["off", "low", "high", "max"];
 
 function load(): Record<string, Stored> {

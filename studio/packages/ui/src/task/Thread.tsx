@@ -16,7 +16,7 @@ import { SubagentStatusContext } from "../chat/ProcessRows.js";
 import { useScrollOnSend, useTranscriptView } from "../chat/prefs.js";
 import { IconArrowDown, IconArrowUp, IconStop } from "../chat/icons.js";
 import { sessionStats, type ApprovalItem } from "../chat/turns.js";
-import { useAttachments } from "../attach/useAttachments.js";
+import { useAttachments, type ComposerAttachments } from "../attach/useAttachments.js";
 import { AttachTray } from "../attach/AttachTray.js";
 import { AttachLink } from "../attach/MessageAttachments.js";
 import { IconPaperclip } from "../attach/icons.js";
@@ -64,8 +64,11 @@ const DRAFT_SAVE_MS = 400;
 const SEND_SLOW_MS = 3000;
 const SEND_GIVE_UP_MS = 30_000;
 
+export type DraftRecovery = ComposerAttachments & { sessionId: string; text: string; done(): void };
+
 interface ThreadProps {
   link: HostLink;
+  recovery?: DraftRecovery | null;
   session: Session | null;
   /** The task was filed with this sentence (放进待办): shown while it has no session; its first session starts with it. */
   firstMessage?: string;
@@ -158,7 +161,7 @@ interface ThreadProps {
 const NO_DECISIONS: readonly DecisionRequest[] = [];
 
 /** Conversation of one session plus its composer. */
-export function Thread({ link, orStartOver, presets, session, firstMessage, profile, profiles = [], subsessionNotes = [], tasks = [], sessions = [], projects, items, annotations, annotationRefs, model, busy, onApprove, onJump, onSend, onInterrupt, onDelivery, canWithdraw = false, withdrawOff, onFork, forkRuntime, forkOff, sendNowOff, typingHold = false, reviewProgress = false, cover, composerAway, shortView = false, onSaveAnnotation, onEditAnnotation, onDeleteAnnotation, onBookmark, initialScroll, atPassage = false, onError, decisions: asksHere = [], askDock, notices, leadTalk = null, onSquadJump, afterChat, remote }: ThreadProps) {
+export function Thread({ link, recovery, orStartOver, presets, session, firstMessage, profile, profiles = [], subsessionNotes = [], tasks = [], sessions = [], projects, items, annotations, annotationRefs, model, busy, onApprove, onJump, onSend, onInterrupt, onDelivery, canWithdraw = false, withdrawOff, onFork, forkRuntime, forkOff, sendNowOff, typingHold = false, reviewProgress = false, cover, composerAway, shortView = false, onSaveAnnotation, onEditAnnotation, onDeleteAnnotation, onBookmark, initialScroll, atPassage = false, onError, decisions: asksHere = [], askDock, notices, leadTalk = null, onSquadJump, afterChat, remote }: ThreadProps) {
   const decisions = askDock ? NO_DECISIONS : asksHere;
   const split = leadTalk && !leadTalk.all ? leadTalk.talk : null;
   const told = leadTalk?.squad.lead.told;
@@ -267,6 +270,13 @@ export function Thread({ link, orStartOver, presets, session, firstMessage, prof
   const compacting = useMemo(() => items.some((i) => i.type === "compaction" && i.state === "running"), [items]);
   const resetAttach = attach.reset;
   useEffect(() => resetAttach(), [session?.id, resetAttach]);
+  const restoreAttach = attach.restore;
+  useEffect(() => {
+    if (!recovery || sessionId !== recovery.sessionId) return;
+    setDraft(recovery.text);
+    restoreAttach(recovery);
+    recovery.done();
+  }, [sessionId, recovery, setDraft, restoreAttach]);
   useEffect(() => setFinding(null), [session?.id]);
   const [dragging, setDragging] = useState(false);
   const picker = useRef<HTMLInputElement>(null);

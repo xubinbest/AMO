@@ -353,6 +353,7 @@
 .fork-dialog { width: 600px; gap: 12px; }
 /* 新会话 (2026-11-17): a dialog like 分支's, wide enough for the model tiles; the first message a few lines high. */
 .new-session-dialog { width: 680px; max-width: calc(100vw - 40px); gap: 12px; }
+.new-session-dialog .session-dropping { outline: 2px dashed var(--accent); }
 .new-session-dialog .new-session-text { height: auto; min-height: 64px; padding: 6px 10px; resize: vertical; line-height: 1.5; }
 /* 先问 (2026-11-25): the switch in the dialog, and the mark on a session that has it (its head and its row). */
 .new-session-dialog .new-session-ask { display: inline-flex; align-items: center; gap: 6px; line-height: var(--ctl); font-size: var(--fs-sm); color: var(--text-dim); cursor: pointer; }

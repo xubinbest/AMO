@@ -125,11 +125,11 @@ export function useAttachments(link: HostLink) {
     setNotice(null);
     return out;
   };
-  const restore = (a: ComposerAttachments) => {
+  const restore = useCallback((a: ComposerAttachments) => {
     for (const i of a.images) live.current.add(i.key);
     setImages((cur) => [...a.images, ...cur]);
     addRefs(a.refs);
-  };
+  }, [addRefs]);
   const release = (a: ComposerAttachments) => {
     for (const i of a.images) {
       live.current.delete(i.key);
