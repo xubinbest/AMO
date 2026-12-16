@@ -3,7 +3,7 @@ dist/
 out/
 .data/
 *.tsbuildinfo
-screenshots/**/tmp-*
+/screenshots/
 test-results/
 playwright-report/
 release/
