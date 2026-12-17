@@ -1,5 +1,7 @@
 import type { ApprovalRules } from "../../core/approval-rules.js";
 import { randomUUID } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import { stripSwitchHistory } from "../../core/switch-history.js";
 import { inTurn, titleFromText, type ApprovalDecision, type Attachment, type Id, type ModelOption, type ModelProfile, type ProfileChoices, type QuestionReply, type Session, type SessionOptions, type SlashCommand, type SlashCommandList, type SlashCommandResult, type UserDelivery, type Workspace, type AccountUsage, type codex, type MessageSender } from "@amo-studio/protocol";
 import type { Store } from "../../store/store.js";
@@ -48,6 +50,8 @@ export interface CodexServers {
 
 export interface CodexRuntimeOptions {
   isolated?: boolean;
+  /** Shared terminal login only. The Studio copies stay in the same profile folders in either mode. */
+  extraSkillHomes?: string;
   store: Store;
   servers: CodexServers;
   profiles: readonly ModelProfile[];
@@ -100,7 +104,9 @@ export class CodexRuntime extends RuntimeBase {
   private readonly modelCache = new Map<Id, { at: number; models: ModelOption[] }>();
   private readonly listingModels = new Map<string, Promise<ModelOption[]>>();
   /** skills/list per profile and folder. */
-  private readonly skillCache = new Map<string, { at: number; skills: CodexSkill[] }>();
+  private readonly skillCache = new Map<string, { at: number; skills: CodexSkill[]; note?: string }>();
+  private skillRevision = 0;
+  private readonly skillRoots = new WeakMap<CodexServerHandle["client"], { revision: number; ready: Promise<{ root?: string; note?: string }> }>();
   private readonly asks: CodexAsks;
   private readonly events: CodexEvents;
 
@@ -630,10 +636,11 @@ export class CodexRuntime extends RuntimeBase {
       },
     ];
     try {
-      for (const skill of await this.skills(session)) {
+      const { skills, note } = await this.skills(session);
+      for (const skill of skills) {
         commands.push({ name: skill.name, description: (skill.shortDescription || skill.description).replace(/\s+/g, " ").trim(), group: "skill" });
       }
-      return { commands };
+      return { commands, ...(note ? { note } : {}) };
     } catch (err) {
       this.emit("log", `skills/list failed for ${sessionId}: ${String(err)}`);
       return { commands, note: `读不到 Codex 的 skills：${String((err as Error).message ?? err)}` };
@@ -641,20 +648,57 @@ export class CodexRuntime extends RuntimeBase {
   }
 
   skillsChanged(): void {
+    this.skillRevision++;
     this.skillCache.clear();
   }
 
-  private async skills(session: Session): Promise<CodexSkill[]> {
+  /** Each profile has its own app-server. Register only its Studio copies, without changing the terminal's config. */
+  private async extraSkills({ client, profileId, adopted }: CodexServerHandle): Promise<{ root?: string; note?: string }> {
+    const homes = this.options.extraSkillHomes;
+    if (!homes || this.options.isolated || !/^[a-zA-Z0-9][\w.-]{0,127}$/.test(profileId)) return {};
+    const last = this.skillRoots.get(client);
+    if (last?.revision === this.skillRevision) return last.ready;
+    const root = join(homes, profileId, "skills");
+    const ready = (async () => {
+      // Serialize a change with registration on this connection. No extra RPC until the first installation.
+      const prior = await last?.ready;
+      try {
+        const files = await readdir(root, { withFileTypes: true }).catch((err: NodeJS.ErrnoException) => {
+          if (err.code === "ENOENT") return null;
+          throw err;
+        });
+        const enabled = files?.some((f) => f.isDirectory() && !f.name.startsWith("."));
+        // Uninstalling the last copy leaves the folder empty. An adopted server can still cache its old contents.
+        if (enabled || prior?.root || (adopted && !prior && files)) await client.request("skills/extraRoots/set", { extraRoots: enabled ? [root] : [] }, { timeoutMs: 2000 });
+        return enabled ? { root } : {};
+      } catch {
+        // Older Codex versions don't support extra roots. Keep the existing session and CLI skills available.
+        return { note: "无法加载 Studio 安装的技能，请检查目录权限或更新 Codex CLI。" };
+      }
+    })();
+    this.skillRoots.set(client, { revision: this.skillRevision, ready });
+    return ready;
+  }
+
+  private async skills(session: Session): Promise<{ skills: CodexSkill[]; note?: string }> {
     const cwd = this.store.getWorkspace(session.workspaceId)?.path;
-    if (!cwd) return [];
+    if (!cwd) return { skills: [] };
     const key = `${session.profileId}|${cwd}`;
     const cached = this.skillCache.get(key);
-    if (cached && Date.now() - cached.at < 60_000) return cached.skills;
+    if (cached && Date.now() - cached.at < 60_000) return cached;
     const handle = await this.handleFor(session.profileId);
-    const r = (await handle.client.request("skills/list", { cwds: [cwd], ...(this.options.isolated ? { forceReload: true } : {}) })) as unknown as { data: Array<{ skills: CodexSkill[] }> };
-    const skills = r.data.flatMap((e) => e.skills).filter((s) => s.enabled !== false);
-    this.skillCache.set(key, { at: Date.now(), skills });
-    return skills;
+    const { root, note } = await this.extraSkills(handle);
+    const revision = this.skillRevision;
+    const r = (await handle.client.request("skills/list", { cwds: [cwd], ...(this.options.isolated || root ? { forceReload: true } : {}) })) as unknown as { data: Array<{ skills: CodexSkill[] }> };
+    // Codex can list the original and its Studio copy under the same name. The slash menu and invocation must agree.
+    const byName = new Map<string, CodexSkill>();
+    for (const skill of r.data.flatMap((e) => e.skills)) {
+      if (skill.enabled === false) continue;
+      if (!byName.has(skill.name) || (root && relative(root, dirname(dirname(skill.path))) === "")) byName.set(skill.name, skill);
+    }
+    const result = { at: Date.now(), skills: [...byName.values()], note };
+    if (revision === this.skillRevision) this.skillCache.set(key, result);
+    return result;
   }
 
   /**
@@ -678,8 +722,9 @@ export class CodexRuntime extends RuntimeBase {
       }
       return { mode: "start" };
     }
-    const skill = (await this.skills(session)).find((s) => s.name === name);
-    if (!skill) throw Object.assign(new Error(`Codex 没有 /${name} 这个命令`), { code: "bad_request" });
+    const { skills, note } = await this.skills(session);
+    const skill = skills.find((s) => s.name === name);
+    if (!skill) throw Object.assign(new Error(note ?? `Codex 没有 /${name} 这个命令`), { code: "bad_request" });
     const sent = await this.send(sessionId, `$${skill.name}${args ? ` ${args}` : ""}`, [], [{ type: "skill", name: skill.name, path: skill.path }], { by: options.by });
     return { mode: sent.mode };
   }
@@ -715,6 +760,7 @@ export class CodexRuntime extends RuntimeBase {
 
   private attach(handle: CodexServerHandle): void {
     if (this.attached.has(handle.client)) return;
+    this.skillCache.clear();
     this.attached.add(handle.client);
     // One message Studio cannot handle stays a line in its session (and the log); the server and other sessions go on.
     handle.client.on("notification", (n) => {
@@ -804,6 +850,7 @@ export class CodexRuntime extends RuntimeBase {
    * resume.
    */
   private async resumeThread(handle: CodexServerHandle, s: Session, loaded: Promise<ReadonlySet<string> | null>): Promise<codex.v2.ThreadResumeResponse> {
+    await this.extraSkills(handle);
     const threadId = s.runtimeRef!;
     const developerInstructions = this.options.identities ? this.options.roleInstructions?.({ sessionId: s.id }) : undefined;
     const r = await handle.client.request("thread/resume", { threadId, excludeTurns: true, ...(this.options.isolated ? { modelProvider: this.profile(s.profileId).provider ?? "openai" } : {}), ...this.identityConfig(s.id), ...this.permissions(s.options), ...(developerInstructions ? { developerInstructions } : {}) });
@@ -962,6 +1009,7 @@ export class CodexRuntime extends RuntimeBase {
   private async handleFor(profileId: Id, requireLogin = false): Promise<CodexServerHandle> {
     const handle = await this.options.servers.ensure(profileId);
     this.attach(handle);
+    await this.extraSkills(handle);
     // A model list does not need a login. A turn on the official channel must never fall back to an API key.
     if (requireLogin && this.options.isolated && !this.profile(profileId).provider) {
       const { account } = await handle.client.request("account/read", { refreshToken: false });

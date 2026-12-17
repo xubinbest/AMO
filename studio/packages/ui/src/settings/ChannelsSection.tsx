@@ -16,9 +16,9 @@ import { AutoCompactSection } from "./AutoCompactSection.js";
 
 /** What a built-in channel is, in a few words. */
 const BUILTIN_SUB: Record<string, string> = {
-  "codex-default": isMac ? "Codex · ChatGPT 官方账号" : "Codex · 本机 Codex 的登录（ChatGPT 订阅）",
+  "codex-default": "Codex · 本机 Codex 的登录（ChatGPT 订阅）",
   "claude-glm": "Claude Code · 智谱 GLM Coding Plan",
-  "claude-subscription": isMac ? "Claude Code · Claude 官方账号" : "Claude Code · Claude 订阅",
+  "claude-subscription": "Claude Code · Claude 订阅",
   "dsh-deepseek": "DSH · DeepSeek 官方（桌面版登录的账号或 API Key）",
   "agy-gemini": "Google 官方 CLI · ACP",
 };
@@ -26,7 +26,9 @@ const BUILTIN_SUB: Record<string, string> = {
 /** A third-party channel's scheme, as the list and the page call it. */
 export const SCHEME: Record<ChannelKind, string> = { codex: "Codex 方案", claude: "Claude 方案", dsh: "DSH 方案" };
 
-function subOf(p: ModelProfile, c: ModelChannel | undefined): string {
+function subOf(p: ModelProfile, c: ModelChannel | undefined, isolated: boolean): string {
+  if (isolated && p.id === "codex-default") return "Codex · ChatGPT 官方账号";
+  if (isolated && p.id === "claude-subscription") return "Claude Code · Claude 官方账号";
   if (c?.route) return `Codex · ${c.route.members.length} 条线路 · ${c.route.failover ? "自动故障转移" : "仅使用首选"}`;
   if (c) return `${CHANNEL_KIND_LABEL[c.kind]} · ${c.baseUrl.replace(/^https?:\/\//, "")}`;
   return BUILTIN_SUB[p.id] ?? (p.runtime === "claude" ? "Claude Code" : RUNTIME_LABELS[p.runtime]);
@@ -101,7 +103,7 @@ function EndpointRow({ link, profileId }: { link: HostLink; profileId: string })
           <span className="channel-endpoint-url" data-testid="channel-endpoint-url">
             {endpoint ? endpoint.url || "（没有）" : "—"}
           </span>
-          <button type="button" className="btn-ghost small" disabled={loading} onClick={() => setTick((t) => t + 1)} title={isMac ? "重新读取 Studio 的渠道地址" : "改过配置（比如用 ccswitch 切换过）后再读一次"} data-testid="channel-endpoint-reload">
+          <button type="button" className="btn-ghost small" disabled={loading} onClick={() => setTick((t) => t + 1)} title="重新读取当前渠道的请求地址" data-testid="channel-endpoint-reload">
             {loading ? "读取中…" : "重新读取"}
           </button>
         </span>
@@ -125,6 +127,34 @@ function EndpointRow({ link, profileId }: { link: HostLink; profileId: string })
         </>
       )}
     </div>
+  );
+}
+
+/** Changing homes while a model is running could resume an existing thread under a different login. */
+function AccountIsolation({ link, active, next }: { link: HostLink; active: boolean; next: boolean }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  async function save(value: boolean) {
+    setSaving(true);
+    setError("");
+    try {
+      await call(link, "PUT /api/settings", {}, { nextIsolatedModelAccounts: value });
+    } catch (err) {
+      setError(err instanceof HostApiError ? err.message : "保存失败，请重试。");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <label className="settings-row feature-row channel-extra">
+      <input type="checkbox" checked={next} disabled={saving} onChange={(e) => void save(e.target.checked)} data-testid="isolate-model-accounts" />
+      <span className="feature-text">
+        <span className="settings-label">在 Studio 单独登录 GPT 和 Claude</span>
+        <span className="settings-hint">开启后，Codex 各渠道使用独立目录，Claude 官方账号与终端分开。需要重新登录，旧会话可能要切回原设置才能继续。</span>
+        {next !== active && <strong role="status">{next ? "已选择独立登录" : "已选择沿用终端登录"}。等会话结束后，完全退出 Studio 再打开即可生效。</strong>}
+        {error && <span className="form-error" role="alert">{error}</span>}
+      </span>
+    </label>
   );
 }
 
@@ -203,7 +233,7 @@ export function ChannelPage({
           <span className="channel-name">
             <b data-testid="channel-title">{profile.label}</b>
             <span className="channel-sub" title={channel?.baseUrl}>
-              {subOf(profile, channel)}
+              {subOf(profile, channel, !!settings?.isolatedModelAccounts)}
             </span>
           </span>
           <label className="channel-hide" title="在新建任务、新会话等处的模型选择里不列出这个渠道；已经在用它的会话照常">
@@ -252,6 +282,9 @@ export function ChannelPage({
           </span>
         )}
         {!profile.custom && <EndpointRow link={link} profileId={profile.id} />}
+        {(profile.id === "codex-default" || profile.id === "claude-subscription") && settings?.nextIsolatedModelAccounts !== undefined && (
+          <AccountIsolation link={link} active={!!settings.isolatedModelAccounts} next={settings.nextIsolatedModelAccounts} />
+        )}
         <CredentialMessage message={message} />
         {extra && <div className="channel-extra">{extra}</div>}
       </section>

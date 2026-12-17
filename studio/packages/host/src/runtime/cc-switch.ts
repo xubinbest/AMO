@@ -141,7 +141,7 @@ export function importSwitch(file: string, registry: ChannelRegistry, ids: unkno
         const channel = registry.create({ ...source(db, item), label, model, models: names, smallModel: quick }, { ref, effort });
         result.added.push({ id: channel.id, label });
       } catch (err) {
-        result.failed.push({ label, reason: err instanceof ChannelError ? err.message : "导入失败，请检查钥匙串授权后重试" });
+        result.failed.push({ label, reason: err instanceof ChannelError ? err.message : "导入失败，请检查系统凭据存储权限后重试" });
       }
     }
     return result;

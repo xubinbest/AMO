@@ -14,6 +14,8 @@ export interface BalanceAsk {
   accessToken?: string | null;
   /** `deepseek-account`: the DSH desktop app's credentials file, read for its sign-in when asked. */
   accountFile?: string;
+  /** A DeepSeek relay's balance request stays on its own origin, even after URL substitution. */
+  sameOrigin?: boolean;
   fetch?: typeof fetch;
   timeoutMs?: number;
 }
@@ -178,14 +180,16 @@ async function getJson(ask: BalanceAsk, url: string, headers: Record<string, str
     throw new BalanceError("查询地址不是一个网址");
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new BalanceError("查询地址要以 http:// 或 https:// 开头");
+  if (ask.sameOrigin && parsed.origin !== new URL(ask.baseUrl).origin) throw new BalanceError("余额查询地址必须与 DeepSeek 渠道同源");
+  const noRedirect = opts.noRedirect || ask.sameOrigin;
   const res = await (ask.fetch ?? fetch)(parsed, {
     method: "GET",
     headers: { Accept: "application/json", "User-Agent": "amo-studio/1.0", ...headers },
-    ...(opts.noRedirect ? { redirect: "error" as const } : {}),
+    ...(noRedirect ? { redirect: "error" as const } : {}),
     signal: AbortSignal.timeout(ask.timeoutMs ?? 10_000),
   }).catch((err: unknown) => {
     const name = err instanceof Error ? err.name : "";
-    throw new BalanceError(name === "TimeoutError" || name === "AbortError" ? "查询超时（10 秒）" : opts.noRedirect ? `连不上 ${parsed.host}，或它要跳转到别处` : `连不上 ${parsed.host}`);
+    throw new BalanceError(name === "TimeoutError" || name === "AbortError" ? "查询超时（10 秒）" : noRedirect ? `连不上 ${parsed.host}，或它要跳转到别处` : `连不上 ${parsed.host}`);
   });
   const text = await res.text();
   if ((res.status === 401 || res.status === 403) && opts.unauthorized) throw new BalanceError(opts.unauthorized);

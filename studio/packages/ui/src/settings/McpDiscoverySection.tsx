@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { McpDiscovery, StudioMcpServer } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
+import { vaultLabel } from "../lib/platform.js";
 
 /** Terminal files stay read-only, even when the person imports a copy. */
 export function McpDiscoverySection({ link, installed, onImport }: { link: HostLink; installed: StudioMcpServer[]; onImport: () => void }) {
@@ -19,7 +20,7 @@ export function McpDiscoverySection({ link, installed, onImport }: { link: HostL
   useEffect(() => { void reload(); }, [reload]);
 
   async function add(row: McpDiscovery["servers"][number]) {
-    if (!window.confirm(`从 ${row.source} 导入「${row.name}」的连接配置？\n${row.summary}\n请只导入可信配置。环境变量和请求头的值会保存到钥匙串。导入后默认关闭，同名项目或会话的单独开关仍然有效。`)) return;
+    if (!window.confirm(`从 ${row.source} 导入「${row.name}」的连接配置？\n${row.summary}\n请只导入可信配置。环境变量和请求头的值会保存到 ${vaultLabel}。导入后默认关闭，同名项目或会话的单独开关仍然有效。`)) return;
     setBusy(true);
     setError("");
     setMessage("");

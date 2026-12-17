@@ -82,11 +82,11 @@ function httpUrl(value: unknown, what: string): string {
   return v.replace(/\/+$/, "");
 }
 
-/** Discovery and Mac DSH launches use the same route constraints, including for older saved channels. */
-export function validateModelUrl(base: string, kind: ChannelKind): void {
+/** Discovery and DSH launches use the same route constraints, including for older saved channels. */
+export function validateModelUrl(base: string): void {
   const parsed = URL.canParse(base) ? new URL(base) : null;
   if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password || /[?#\\\s]/.test(base)) throw new ChannelError("bad_request", "请检查渠道网址，不能包含账号、密码或查询参数");
-  if ((kind !== "dsh" || process.platform === "darwin") && parsed.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) throw new ChannelError("bad_request", "请使用 HTTPS 或本机地址");
+  if (parsed.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) throw new ChannelError("bad_request", "请使用 HTTPS 或本机地址");
 }
 
 /** The DeepSeek balance template is hard-wired to the official API, not to the channel's relay. */
@@ -322,25 +322,24 @@ export class ChannelRegistry {
       channel.claudeAuth = input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer";
     }
     if (kind === "dsh") {
-      if (process.platform === "darwin") {
-        validateModelUrl(channel.baseUrl, kind);
-        validateDshBalance(channel.baseUrl, channel.balance);
-        if (!secret(input.key, "Key")) throw new ChannelError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
-        channel.models = selectedModels(input.models ?? (channel.model ? [channel.model] : []));
-        if (channel.model && !channel.models.includes(channel.model)) channel.model = null;
-      } else channel.models = modelList(input.models);
+      validateModelUrl(channel.baseUrl);
+      validateDshBalance(channel.baseUrl, channel.balance);
+      if (!secret(input.key, "Key")) throw new ChannelError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
+      channel.models = selectedModels(input.models ?? (channel.model ? [channel.model] : []));
+      if (channel.model && !channel.models.includes(channel.model)) channel.model = null;
       if (input.imageModels !== undefined) channel.imageModels = imageList(input.imageModels, channel.models);
     } else if (input.models !== undefined) setModels(channel, input.models);
     this.checkLabel(channel.label, id);
     if (switchRef) {
       const store = this.writable();
-      if (!store || !input.key) throw new ChannelError("read_only", "未能保存到钥匙串");
+      const vault = process.platform === "darwin" ? "macOS 钥匙串" : "Windows 凭据管理器";
+      if (!store || !input.key) throw new ChannelError("read_only", `未能保存到${vault}`);
       const key = keyId(id);
       if (store.read(key)) throw new ChannelError("conflict", "凭据名称冲突，请重试");
       const previous = this.stored();
       try {
         this.applySecrets(channel, input);
-        if ((store.readStored ? store.readStored(key) : store.read(key)) !== input.key) throw new ChannelError("read_only", "钥匙串校验失败");
+        if ((store.readStored ? store.readStored(key) : store.read(key)) !== input.key) throw new ChannelError("read_only", `${vault}校验失败`);
         this.save([...previous, channel]);
       } catch (err) {
         try {
@@ -379,13 +378,12 @@ export class ChannelRegistry {
       if (input.claudeAuth !== undefined) c.claudeAuth = input.claudeAuth === "x-api-key" ? "x-api-key" : "bearer";
     }
     if (c.kind === "dsh") {
-      if (process.platform === "darwin") {
-        validateModelUrl(c.baseUrl, c.kind);
-        if (c.baseUrl !== before.baseUrl && !secret(input.key, "Key")) throw new ChannelError("bad_request", "网址已更改，请重新填写 Key");
-      }
+      validateModelUrl(c.baseUrl);
+      if (c.baseUrl !== before.baseUrl && !secret(input.key, "Key")) throw new ChannelError("bad_request", "网址已更改，请重新填写 Key");
       if (input.models !== undefined) {
-        c.models = process.platform === "darwin" ? selectedModels(input.models) : modelList(input.models);
-        if (c.model && !c.models.includes(c.model)) c.model = null;
+        // Legacy Windows channels without a list use DSH's catalog until the person chooses individual names.
+        c.models = !before.models?.length && Array.isArray(input.models) && !input.models.length ? [] : selectedModels(input.models);
+        if (c.models.length && c.model && !c.models.includes(c.model)) c.model = null;
         if (c.imageModels) {
           const previous = new Set(channelImageModels(before));
           c.imageModels = c.models.filter((m) => before.models?.includes(m) ? previous.has(m) : DSH_IMAGE_MODELS.has(m));
@@ -395,7 +393,11 @@ export class ChannelRegistry {
     if (c.kind !== "dsh" && (input.models !== undefined || c.models)) setModels(c, input.models === undefined ? c.models : input.models);
     if (c.kind === "dsh" && input.imageModels !== undefined) c.imageModels = imageList(input.imageModels, c.models ?? []);
     if (input.balance !== undefined) c.balance = balanceConfig(input.balance);
-    if (process.platform === "darwin" && c.kind === "dsh") validateDshBalance(c.baseUrl, c.balance);
+    if (c.kind === "dsh") {
+      validateDshBalance(c.baseUrl, c.balance);
+      // Even if balance checking is off now, never reuse the old site's New API token later.
+      if (c.baseUrl !== before.baseUrl && !input.accessToken) input = { ...input, accessToken: "" };
+    }
     this.checkLabel(c.label, id);
     const keyBefore = this.keyOf(before);
     const channels = this.stored().map((x) => x.id === id ? c : x);
@@ -441,17 +443,17 @@ export class ChannelRegistry {
   }
 
   /** What a balance query of this profile needs, or null when it has none. */
-  balanceOf(profileId: string): { baseUrl: string; config: BalanceConfig; key: string | null; accessToken: string | null; accountFile?: string } | null {
+  balanceOf(profileId: string): { baseUrl: string; config: BalanceConfig; key: string | null; accessToken: string | null; accountFile?: string; sameOrigin?: boolean } | null {
     const c = this.stored().find((x) => x.id === profileId);
-    if (process.platform === "darwin" && c?.kind === "dsh" && c.balance) {
+    if (c?.kind === "dsh" && c.balance) {
       try {
-        validateModelUrl(c.baseUrl, c.kind);
+        validateModelUrl(c.baseUrl);
         validateDshBalance(c.baseUrl, c.balance);
       } catch {
         return null;
       }
     }
-    if (c) return c.balance ? { baseUrl: c.baseUrl, config: c.balance, key: this.keyOf(c), accessToken: this.read(accessId(c.id)) } : null;
+    if (c) return c.balance ? { baseUrl: c.baseUrl, config: c.balance, key: this.keyOf(c), accessToken: this.read(accessId(c.id)), ...(c.kind === "dsh" ? { sameOrigin: true } : {}) } : null;
     const b = this.options.builtinBalance?.[profileId];
     if (!b) return null;
     const p = this.profiles.find((x) => x.id === profileId);
@@ -471,6 +473,13 @@ export class ChannelRegistry {
   directCall(id: string, model: string | null): { api: "messages" | "responses"; baseUrl: string; key: string; model: string; auth: "bearer" | "x-api-key" | "both" } | null {
     const c = this.stored().find((x) => x.id === id);
     if (!c) return null;
+    if (c.kind === "dsh") {
+      try {
+        validateModelUrl(c.baseUrl);
+      } catch {
+        return null;
+      }
+    }
     const key = this.keyOf(c);
     const chosen = model ?? (c.kind === "dsh" ? (c.model ?? c.models?.[0] ?? null) : c.kind === "claude" ? (c.smallModel ?? c.model) : c.model);
     if (!key || !chosen) return null;
@@ -559,7 +568,7 @@ export class ChannelRegistry {
 
   /** Saves or removes the channel's own key and token, or points it at old AMO's key. */
   private applySecrets(c: StoredChannel, input: ChannelInput): void {
-    if (process.platform === "darwin" && c.kind === "dsh" && input.keyFrom) throw new ChannelError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
+    if (c.kind === "dsh" && input.keyFrom) throw new ChannelError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
     if (input.keyFrom !== undefined) c.keyFrom = input.keyFrom ? this.amoKey(input.keyFrom) : null;
     const key = input.key !== undefined ? secret(input.key, "Key") : undefined;
     const token = input.accessToken !== undefined ? secret(input.accessToken, "令牌") : undefined;

@@ -196,7 +196,7 @@ export class ClaudeAccounts {
     return localClaudeSignedIn(a.dir) === false || this.loggedOut(a);
   }
 
-  /** Let the CLI check its own macOS login once per Host run. Never substitute a key from settings. */
+  /** Let the CLI check its own official login once per Host run. Never substitute a key from settings. */
   async requireOfficial(id = this.currentId()): Promise<void> {
     if (!this.options.isolated || this.confirmed.has(id)) return;
     await this.refresh(id);

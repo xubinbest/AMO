@@ -58,7 +58,7 @@ const GROUPS = [
     pages: [
       { id: "features", label: "功能" },
       { id: "mcp", label: "MCP" },
-      ...(isMac ? [{ id: "skills", label: "Skills" }] as const : []),
+      { id: "skills", label: "Skills" },
       // R5-3 (2026-12-09): which commands models may run without asking.
       { id: "permissions", label: "审批规则" },
       ...(isMac && typeof window !== "undefined" && window.amo?.macAccess ? [{ id: "mac-access", label: "系统权限" }] as const : []),
@@ -345,8 +345,8 @@ export function SettingsDialog({ link, state, settings, page: startPage, onClose
             {page === "data" && <RetentionSection link={link} />}
             {page === "data" && <DataPage link={link} state={state} settings={settings} />}
             {page === "duty" && <DutyPage link={link} state={state} />}
-            {page === "mcp" && <McpPage link={link} workspaces={state.workspaces} />}
-            {page === "skills" && <SkillsPage link={link} onDirty={setSkillDirty} />}
+            {page === "mcp" && <McpPage link={link} workspaces={state.workspaces} isolated={!!settings?.isolatedModelAccounts} />}
+            {page === "skills" && <SkillsPage link={link} onDirty={setSkillDirty} isolated={!!settings?.isolatedModelAccounts} />}
             {page === "permissions" && <PermissionsPage link={link} />}
             {page === "mac-access" && window.amo?.macAccess && <MacAccessPage api={window.amo.macAccess} workspaces={state.workspaces} openMcp={() => open("mcp")} />}
             {page === "maintenance" && (

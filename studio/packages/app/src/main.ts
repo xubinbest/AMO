@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { macTempDir, platformDataDir, removeStudioRunning, resolveDataDir, staleSetupProfiles, writeStudioRunning } from "./paths.js";
 import { runSetup, SETUP_TEMP_PROFILE } from "./setup.js";
 import { StartWindow, type HostStanding } from "./start-window.js";
+import { agyInstallDir } from "@amo-studio/locate";
 import { endHost, hostEndText, hostLookText, lookAtHost } from "@amo-studio/locate/studio-host";
 import { installNotesLink } from "./notes-link.js";
 import { installMacAccess } from "./mac-access.js";
@@ -600,13 +601,14 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
   });
   // Studio's own folder picker lists, makes and renames folders through these (folders.ts, 2026-10-25).
   if (!mac) installFolderIpc();
-  if (mac) ipcMain.handle("amo:pick-agy", async () => {
+  if (mac || process.platform === "win32") ipcMain.handle("amo:pick-agy", async () => {
     if (testMode) return null;
-    const bin = join(app.getPath("home"), ".local", "bin");
+    const bin = mac ? join(app.getPath("home"), ".local", "bin") : agyInstallDir();
     const result = await dialog.showOpenDialog({
-      title: "选择 Google 官方 Antigravity CLI（agy）",
-      defaultPath: existsSync(bin) ? bin : app.getPath("home"),
-      properties: ["openFile", "showHiddenFiles"],
+      title: mac ? "选择 Google 官方 Antigravity CLI（agy）" : "选择 Google 官方 Antigravity CLI（agy.exe）",
+      defaultPath: bin && existsSync(bin) ? bin : app.getPath("home"),
+      properties: mac ? ["openFile", "showHiddenFiles"] : ["openFile"],
+      ...(!mac ? { filters: [{ name: "Antigravity CLI（agy.exe）", extensions: ["exe"] }] } : {}),
     });
     return result.canceled ? null : (result.filePaths[0] ?? null);
   });

@@ -348,7 +348,6 @@ test("设置 → 模型 → a channel's 自动压缩点: 272k by default, its ow
 });
 
 test("a third-party DeepSeek channel run by DSH: its address, its own key and the site's model names reach DSH (2026-10-19)", async () => {
-  test.skip(process.platform === "darwin", "Mac 的型号多选和实际 DSH 启动由 mac-channel-import.spec.ts 覆盖");
   // The relay's model listing (GET /v1/models), as Sub2API answers it; only this key may read it.
   const relay = createServer((req, res) => {
     const ok = req.url === "/v1/models" && req.headers.authorization === "Bearer sk-relay-ds";
@@ -360,6 +359,10 @@ test("a third-party DeepSeek channel run by DSH: its address, its own key and th
   const relayUrl = `http://127.0.0.1:${(relay.address() as AddressInfo).port}`;
   studio = await launchStudio({ dsh: true });
   const { page, app } = studio;
+  if (process.platform === "darwin") {
+    await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Win32" }));
+    await page.reload();
+  }
   const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("alpha") });
 
   await page.getByRole("button", { name: "设置" }).click();
@@ -370,14 +373,15 @@ test("a third-party DeepSeek channel run by DSH: its address, its own key and th
   await expect(form.getByTestId("channel-kind-dsh")).toHaveAttribute("aria-checked", "true");
   await form.getByTestId("channel-label").fill("中转 DeepSeek");
   await form.getByTestId("channel-url").fill(relayUrl);
+  await expect(form.getByTestId("picker-refresh")).toBeDisabled();
+  await expect(form.getByTestId("balance-deepseek")).toHaveCount(0);
   await form.getByTestId("channel-key").fill("sk-relay-ds");
-  // 从网址读取: the site's names to click in; the first clicked is the default.
-  await form.getByTestId("channel-models-read").click();
-  const site = form.getByTestId("channel-site-models");
-  await expect(site.getByRole("button")).toHaveText(["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4-pro", "deepseek/deepseek-ocr"]);
-  await site.getByRole("button", { name: "deepseek/deepseek-v4-pro" }).click();
-  await site.getByRole("button", { name: "deepseek/deepseek-v4.1-flash" }).click();
-  await expect(form.getByTestId("channel-models")).toHaveValue("deepseek/deepseek-v4-pro\ndeepseek/deepseek-v4.1-flash");
+  // Only selected models are saved, in the order checked.
+  await form.getByTestId("picker-refresh").click();
+  await expect(form.getByRole("checkbox")).toHaveCount(3);
+  await expect(form.getByTestId("channel-save")).toBeDisabled();
+  await form.getByRole("checkbox", { name: "deepseek/deepseek-v4-pro" }).check();
+  await form.getByRole("checkbox", { name: "deepseek/deepseek-v4.1-flash" }).check();
   await screenshot(app, "stage-18", "S18-dsh-channel", page);
   // 能看图 (2026-11-11): the relay's own name for V4.1-Flash is not known to take pictures until it is lit; a typed-in
   // deepseek-flash (DSH's own name for it) comes lit.
@@ -386,10 +390,11 @@ test("a third-party DeepSeek channel run by DSH: its address, its own key and th
   await images.filter({ hasText: "deepseek/deepseek-v4.1-flash" }).click();
   await expect(images.filter({ hasText: "deepseek/deepseek-v4.1-flash" })).toHaveAttribute("aria-pressed", "true");
   await expect(images.filter({ hasText: "deepseek/deepseek-v4.1-flash" })).toHaveText("✓ deepseek/deepseek-v4.1-flash");
-  await form.getByTestId("channel-models").fill("deepseek/deepseek-v4-pro\ndeepseek/deepseek-v4.1-flash\ndeepseek-flash");
+  await form.getByLabel("搜索或输入型号").fill("deepseek-flash");
+  await form.getByRole("button", { name: "添加型号" }).click();
   await expect(images).toHaveText(["deepseek/deepseek-v4-pro", "✓ deepseek/deepseek-v4.1-flash", "✓ deepseek-flash"]);
   await screenshot(app, "studio", "dsh-channel-image-models", page);
-  await form.getByTestId("channel-models").fill("deepseek/deepseek-v4-pro\ndeepseek/deepseek-v4.1-flash");
+  await form.getByRole("checkbox", { name: "deepseek-flash", exact: true }).uncheck();
   await form.getByTestId("channel-save").click();
   await expect(form).toHaveCount(0);
   const card = dialog.getByTestId("channel-page");
@@ -398,6 +403,13 @@ test("a third-party DeepSeek channel run by DSH: its address, its own key and th
   const channel = (await studio.api<ModelChannel[]>("GET", "/api/channels")).find((c) => c.kind === "dsh")!;
   expect(channel).toMatchObject({ label: "中转 DeepSeek", baseUrl: relayUrl, model: null, models: ["deepseek/deepseek-v4-pro", "deepseek/deepseek-v4.1-flash"], imageModels: ["deepseek/deepseek-v4.1-flash"], keySaved: true });
   expect(JSON.stringify(channel)).not.toContain("sk-relay-ds");
+  await card.getByTestId("channel-edit").click();
+  await expect(images.filter({ hasText: "deepseek/deepseek-v4.1-flash" })).toHaveAttribute("aria-pressed", "true");
+  await form.getByTestId("channel-url").fill(relayUrl + "/new");
+  await expect(form.getByTestId("channel-key")).toHaveAttribute("placeholder", /重新填写 Key/);
+  await expect(form.getByTestId("picker-refresh")).toBeDisabled();
+  await expect(form.getByTestId("channel-save")).toBeDisabled();
+  await form.getByRole("button", { name: "取消" }).click();
 
   // A session on it: DSH starts with the channel's address, key and model.
   await studio.api<{ task: Task; session: Session }>("POST", "/api/tasks", { title: "走中转 DeepSeek", workspaceId: ws.id, firstSession: { profileId: channel.id, text: "[[endpoint]]" } });

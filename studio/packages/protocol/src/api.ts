@@ -461,6 +461,8 @@ export interface StudioSettings {
   claudeLocal: { dir: string; signedIn: boolean | null };
   /** Built-in GPT and Claude use their own official CLI homes rather than the terminal's. */
   isolatedModelAccounts?: boolean;
+  /** Windows may opt in on the next Host start, without changing active sessions. */
+  nextIsolatedModelAccounts?: boolean;
   /** Claude 多账号 (2026-11-03): the accounts the Claude subscription can run on and which one it runs on now. */
   claudeAccounts: ClaudeAccountsState;
   /** Per profile id: model order and defaults (设置 → 模型). */
@@ -857,6 +859,8 @@ export interface DshCheck {
 export interface AgyStatus {
   /** macOS: a single login managed by Google's standalone CLI. No credentials cross this API. */
   officialCli?: { source: "environment" | "chosen" | "automatic"; path: string | null };
+  /** Windows uses the same program selector but keeps Studio's account management. Older clients use officialCli to select single-account mode. */
+  windowsCli?: AgyStatus["officialCli"];
   /** The agy.exe sessions use and its version; null when none is found (`unavailable` says why). */
   exe: { path: string; version: string | null } | null;
   unavailable: string | null;
@@ -1104,7 +1108,7 @@ export interface HostRoutes
   /** The file itself; also accepts `?token=` so an <img> can load it. */
   "GET /api/attachments/:id": { req: void; res: Blob };
   /** `commonDir`: moves the common space to this folder (created if missing; it must not be a registered project). */
-  "PUT /api/settings": { req: { commonDir?: string; devUiDir?: string | null; presets?: SessionPreset[]; disabledFeatures?: OptionalFeature[]; experimentalFeatures?: ExperimentalFeature[]; teamAutoSend?: boolean; shellHelp?: boolean; scratchpadShortcut?: string; modelPrefs?: Record<string, ModelPrefs | null>; scratchpadSafeNewlines?: boolean; quotaDisplay?: Record<string, QuotaDisplay | null>; quickModels?: QuickModel[]; autoCompactTokens?: number | null; autoCompactProfiles?: Record<string, AutoCompactChoice | null>; projectGroups?: Array<Omit<ProjectGroup, "id"> & { id?: Id }>; topicGroups?: Array<Omit<TopicGroup, "id"> & { id?: Id }>; /** R5-10: all three, in order. */ navSections?: NavSection[]; subsessionNotes?: SubsessionNote[]; showBoard?: boolean; quickFilters?: Array<Omit<QuickFilter, "id"> & { id?: Id }>; pinnedTasks?: Id[]; autoTitle?: Partial<AutoTitleSettings> }; res: StudioSettings };
+  "PUT /api/settings": { req: { commonDir?: string; devUiDir?: string | null; presets?: SessionPreset[]; disabledFeatures?: OptionalFeature[]; experimentalFeatures?: ExperimentalFeature[]; teamAutoSend?: boolean; shellHelp?: boolean; nextIsolatedModelAccounts?: boolean; scratchpadShortcut?: string; modelPrefs?: Record<string, ModelPrefs | null>; scratchpadSafeNewlines?: boolean; quotaDisplay?: Record<string, QuotaDisplay | null>; quickModels?: QuickModel[]; autoCompactTokens?: number | null; autoCompactProfiles?: Record<string, AutoCompactChoice | null>; projectGroups?: Array<Omit<ProjectGroup, "id"> & { id?: Id }>; topicGroups?: Array<Omit<TopicGroup, "id"> & { id?: Id }>; /** R5-10: all three, in order. */ navSections?: NavSection[]; subsessionNotes?: SubsessionNote[]; showBoard?: boolean; quickFilters?: Array<Omit<QuickFilter, "id"> & { id?: Id }>; pinnedTasks?: Id[]; autoTitle?: Partial<AutoTitleSettings> }; res: StudioSettings };
   /** 自动命名 → 试一下 (2026-12-01): names a sample conversation with these settings (the saved ones for what is left out). */
   "POST /api/auto-title/try": { req: Partial<AutoTitleSettings>; res: { title: string; ms: number } };
   /** Models (with reasoning efforts) and permission settings of a profile, asked from its CLI. */

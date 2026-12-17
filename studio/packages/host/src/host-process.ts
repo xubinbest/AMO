@@ -39,6 +39,7 @@ import type { RemoteOptions } from "./features/remote/service.js";
 import type { TeamLinkOptions } from "./core/teamlink.js";
 import { backupBeforeUpgrade, migrationFailed, pendingUpgrade, pruneBackups } from "./store/backup.js";
 import { Store } from "./store/store.js";
+import { isolatedModelAccounts } from "./runtime/model-accounts.js";
 import { MacTerminalLauncher } from "./terminal/mac.js";
 import { WindowsTerminalLauncher, type TerminalLauncher } from "./terminal/launcher.js";
 
@@ -267,14 +268,15 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
     // All saved keys in one run that does not hold up the event loop, before anything reads one.
     if (credentials instanceof WindowsCredentialReader) await credentials.preload();
     await step("channels");
-    // A CC Switch selection rewrites the user's CLI homes. The Mac app keeps its own logins and routes;
-    // never adopt an old shared app-server (including after an upgrade). Explicit test harnesses own their homes.
-    const mac = process.platform === "darwin";
-    const isolated = mac && !options.profiles;
-    const extensions = mac ? {
+    // Login directories and app-server ownership are fixed until the next Host start.
+    const isolated = !options.profiles && isolatedModelAccounts(store);
+    const testing = !!options.profiles || process.env.AMO_STUDIO_TEST === "1" || !!process.env.VITEST;
+    const userHome = testing ? join(options.dataDir, "test-extensions-home") : homedir();
+    const extensions = {
       dataDir: options.dataDir,
-      userHome: options.profiles || process.env.AMO_STUDIO_TEST === "1" || process.env.VITEST ? join(options.dataDir, "test-extensions-home") : homedir(),
-    } : undefined;
+      userHome,
+      sharedCodexHome: isolated ? undefined : options.codexEnv?.CODEX_HOME ?? ((!testing && process.env.CODEX_HOME?.trim()) || join(userHome, ".codex")),
+    };
     // The built-in profiles plus the person's own channels (设置 → 模型). The list and the provider tables are changed
     // in place when a channel is added or edited, so every runtime below sees it at once.
     const channels = new ChannelRegistry({
@@ -336,6 +338,7 @@ export async function startHost(options: StartHostOptions): Promise<RunningHost>
     };
     const codex = new CodexRuntime({
       isolated,
+      extraSkillHomes: isolated ? undefined : join(paths.codex, "isolated", "homes"),
       store,
       servers,
       profiles,
@@ -381,7 +384,7 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
     });
     claude = new ClaudeRuntime({
       isolated,
-      skillPlugin: isolated ? join(options.dataDir, "extensions", "amo-studio") : undefined,
+      skillPlugin: join(options.dataDir, "extensions", "amo-studio"),
       store,
       profiles,
       providers: channels.claudeProviders,
@@ -410,7 +413,7 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
     });
     await step("dsh");
     dsh = new DshRuntime({
-      isolated,
+      isolated: !options.profiles,
       store,
       approvalRules: (ask): PermissionRuleRef[] | null => service.permissions.check(ask),
       profiles,
@@ -452,9 +455,10 @@ ${"sessionId" in who ? roleCard(service, who.sessionId) : roleCardFor(service, {
       credentials,
       localClaudeHome,
       claudeHome: paths.claudeHome,
-      extensions: extensions && { ...extensions, changed: () => { codex.skillsChanged(); claude?.skillsChanged(); } },
-      claudeConfigFile: options.claudeConfigFile ?? personClaudeConfig(localClaudeHome, explicitClaude),
-      ...(mac ? { switchFile: process.env.AMO_STUDIO_TEST === "1" || process.env.VITEST ? join(options.dataDir, "test-cc-switch.db") : join(homedir(), ".cc-switch", "cc-switch.db") } : {}),
+      extensions: { ...extensions, changed: () => { codex.skillsChanged(); claude?.skillsChanged(); } },
+      // A mock Host must not start the user's real MCPs when no test config was supplied.
+      claudeConfigFile: options.claudeConfigFile ?? (testing && !explicitClaude ? join(userHome, ".claude.json") : personClaudeConfig(localClaudeHome, explicitClaude)),
+      switchFile: testing ? join(options.dataDir, "test-cc-switch.db") : join(homedir(), ".cc-switch", "cc-switch.db"),
       ...(isolated && manager ? { chatGpt: (action: "check" | "login") => manager!.chatGpt(action) } : {}),
       ...(options.codexEnv?.CODEX_HOME ? { codexHome: options.codexEnv.CODEX_HOME } : {}),
       claudeAccounts,

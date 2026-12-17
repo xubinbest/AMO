@@ -696,11 +696,8 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
     if ("error" in launch) throw Object.assign(new Error(launch.error), { code: "bad_request" });
     const env: NodeJS.ProcessEnv = { ...shellHelpEnv(this.store), ...withoutHostEnv(source), [DSH_HOME_ENV]: join(this.options.dir, "home"), [DSH_PERMISSION_ENV]: permission };
     if (this.options.isolated || profile?.custom) {
-      delete env[DSH_KEY_ENV];
-      delete env[DSH_BASE_URL_ENV];
-    }
-    if (this.options.isolated) {
-      for (const name of Object.keys(env)) if (/^(AMO_CH_|ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_|CODEX_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)/i.test(name)) delete env[name];
+      // Windows passes environment variables case-insensitively, including overrides inherited from the shell.
+      for (const name of Object.keys(env)) if (/^(DEEPSEEK_API_KEY$|DEEPSEEK_BASE_URL$|AMO_CH_|ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|OPENAI_|CODEX_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)/i.test(name)) delete env[name];
     }
     // A model of the other sign-in (picked before 设置 changed it) is not asked for: the agent starts on its default.
     const usable = model && this.routeAllowed(profile, model) ? model : undefined;
@@ -719,7 +716,7 @@ export class DshRuntime extends RuntimeBase implements SessionRuntimeApi {
       const baseUrl = profile?.provider ? this.options.providers?.[profile.provider]?.baseUrl : undefined;
       if (profile?.custom) {
         if (!baseUrl) throw Object.assign(new Error("这个 DeepSeek 渠道没有配置网址，请在设置中编辑渠道"), { code: "bad_request" });
-        validateModelUrl(baseUrl, "dsh");
+        validateModelUrl(baseUrl);
         env[DSH_BASE_URL_ENV] = baseUrl;
       } else if (this.options.isolated) env[DSH_BASE_URL_ENV] = "https://api.deepseek.com/anthropic";
       else if (baseUrl) env[DSH_BASE_URL_ENV] = baseUrl;

@@ -1,6 +1,6 @@
 import { McpDiscoverySection } from "./McpDiscoverySection.js";
 import { ProjectMcp } from "../mcp/ProjectMcp.js";
-import { isMac, vaultLabel } from "../lib/platform.js";
+import { vaultLabel } from "../lib/platform.js";
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { MCP_SECRET_MASK, mcpSummary, type McpChoices, type McpGatewayState, type McpState, type Workspace, type StudioMcpServer } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
@@ -17,7 +17,7 @@ const EXAMPLE = `{
   }
 }`;
 
-export function McpPage({ link, workspaces }: { link: HostLink; workspaces: Workspace[] }) {
+export function McpPage({ link, workspaces, isolated }: { link: HostLink; workspaces: Workspace[]; isolated: boolean }) {
   const [workspaceId, setWorkspaceId] = useState("");
   const projects = workspaces.filter((w) => !w.builtin && !w.archivedAt);
   const project = projects.find((w) => w.id === workspaceId);
@@ -50,20 +50,21 @@ export function McpPage({ link, workspaces }: { link: HostLink; workspaces: Work
   const setGlobal = (body: { loadLocal?: boolean; choices?: McpChoices }) => run(() => call(link, "PUT /api/mcp", {}, body));
   if (!state) return <section className="settings-section">{error ? <span className="form-error">{error}</span> : <span className="settings-hint">正在读取…</span>}</section>;
   const own = state.entries.filter((e) => e.source !== "studio");
+  const loadLabel = isolated ? "加载隔离目录和项目的 MCP" : "加载本机已配置的 MCP";
 
   return (
     <>
       <section className="settings-section" aria-label="MCP">
         <span className="settings-heading">MCP</span>
         <span className="settings-hint">
-          {isMac ? "Studio 自带 amo。Claude、Gemini 和 DeepSeek 会话可单独开关 MCP。Codex 只使用 Studio 中全局启用的配置，下次启动 Codex 生效。" : <>会话除了 Studio 自带的 amo，还能用哪些 MCP。这里是全局的默认；某个项目可以在「编辑项目」里另外开关，某个会话可以在输入框上方的「MCP」按钮里开关。改了以后，正在运行的 Claude 会话下一次调用工具就能用上 Studio 里加的；换掉本机配置的那几个，要等这一轮回复结束后从下一条消息起生效。DeepSeek 会话从下一条消息起生效。Codex 只用 Studio 里加的、全局开着的，要等 Codex 下次启动（比如重启 Studio）才生效，也不能按项目或会话开关。</>}
+          Studio 自带 amo。Claude、Gemini 和 DeepSeek 可按项目或会话单独开关 MCP。Codex 只接收 Studio 中全局启用的配置，下次启动 Codex 生效。
         </span>
         <label className="settings-row feature-row">
           <input type="checkbox" checked={state.loadLocal} disabled={busy} onChange={(e) => void setGlobal({ loadLocal: e.target.checked })} data-testid="mcp-load-local" />
           <span className="feature-text">
-            <span className="settings-label">{isMac ? "加载隔离目录和项目的 MCP" : "加载本机已配置的 MCP"}</span>
+            <span className="settings-label">{loadLabel}</span>
             <span className="settings-hint">
-              {isMac ? <>读取 Studio 的 Claude 独立配置和项目的 <code>.mcp.json</code>。下方的本机扫描不受此开关影响。</> : <>和在终端里开 Claude Code 一样：读 <code>{state.claudeConfig || "~/.claude.json"}</code> 里的 MCP（<code>claude mcp add</code> 加的就在这里）和项目里的 <code>.mcp.json</code>。Studio 只读这些文件，不会改。关掉后只用下面 Studio 里加的。</>}
+              只读加载{isolated ? " Studio 的 Claude 独立配置" : <>本机 Claude Code 配置 <code>{state.claudeConfig || "~/.claude.json"}</code></>}和项目里的 <code>.mcp.json</code>。关闭后只用 Studio 里加的 MCP，下方的本机扫描和导入仍可用。
             </span>
           </span>
         </label>
@@ -117,8 +118,8 @@ export function McpPage({ link, workspaces }: { link: HostLink; workspaces: Work
         </div>
       </section>
 
-      {isMac && <McpDiscoverySection link={link} installed={state.servers} onImport={reload} />}
-      {isMac && projects.length > 0 && (
+      <McpDiscoverySection link={link} installed={state.servers} onImport={reload} />
+      {projects.length > 0 && (
         <section className="settings-section" aria-label="项目级 MCP">
           <div className="settings-row">
             <span className="settings-heading">项目级 MCP</span>
@@ -127,15 +128,15 @@ export function McpPage({ link, workspaces }: { link: HostLink; workspaces: Work
               {projects.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
             </select>
           </div>
-          {!state.loadLocal && <span className="settings-hint">如需查看 .mcp.json，请先开启「加载隔离目录和项目的 MCP」。</span>}
+          {!state.loadLocal && <span className="settings-hint">如需查看 .mcp.json，请先开启「{loadLabel}」。</span>}
           {project && <ProjectMcp key={project.id} workspace={project} link={link} />}
         </section>
       )}
-      {state.loadLocal && (!isMac || own.length > 0) && (
+      {state.loadLocal && (!isolated || own.length > 0) && (
         <section className="settings-section" aria-label="本机配置的 MCP">
-          <span className="settings-heading">{isMac ? "Claude 隔离目录与会话" : "本机配置的"}</span>
+          <span className="settings-heading">{isolated ? "Claude 隔离目录与会话" : "本机配置的"}</span>
           <span className="settings-hint">
-            {isMac ? <>来自 <code>{state.claudeConfig}</code> 和 Claude 会话中发现的插件或连接器。</> : <>你的 Claude Code 里配置的用户级 MCP，以及 Claude 会话里见过的（插件、claude.ai 连接器等）。只属于某个项目的，在那个项目的「编辑项目」里看。「默认」是没人改过时的样子：<code>amo-relay</code> 和 Studio 自带的中转功能重复，默认不启用。</>}
+            来自 <code>{state.claudeConfig}</code> 和 Claude 会话中发现的插件或连接器。只属于某个项目的配置可在上方「项目级 MCP」查看。
           </span>
           <div className="mcp-list">
             {own.length === 0 && <span className="settings-hint">没有找到。</span>}

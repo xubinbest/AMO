@@ -1,7 +1,6 @@
 import type { AgyStatus, HostErrorCode, Id } from "@amo-studio/protocol";
 import { agyCandidates } from "@amo-studio/locate";
-import { AGY_CHECK_KEY, AGY_MODELS_KEY, AGY_PATH_KEY, AGY_TIER_KEY, readAgyCheck, readAgyModels, readAgyTier, resolveAgy } from "../../runtime/agy/install.js";
-import { resetMacAgyCheck } from "../../runtime/agy/mac-cli.js";
+import { AGY_CHECK_KEY, AGY_MODELS_KEY, AGY_PATH_KEY, AGY_TIER_KEY, readAgyCheck, readAgyModels, readAgyTier, resetAgyCheck, resolveAgy, windowsAgyPath } from "../../runtime/agy/install.js";
 import { agyOffered } from "../../runtime/agy/agy-runtime.js";
 import { accountKey, AGY_DEFAULT_ACCOUNT } from "../../runtime/agy/accounts.js";
 import { HostError } from "../../core/shared.js";
@@ -27,12 +26,12 @@ export class AgyFeature extends Feature {
     const env = runtime?.baseEnv() ?? process.env;
     const test = runtime?.testAgent();
     const resolved = test ? { path: test.args.at(-1) ?? test.command, version: "test" } : resolveAgy(env);
-    const first = test ? undefined : agyCandidates(env)[0];
+    const first = test ? undefined : env.AMO_STUDIO_AGY?.trim() || agyCandidates(env)[0];
     const current = runtime?.accounts.currentId() ?? AGY_DEFAULT_ACCOUNT;
     const chosen = this.store.getKv(AGY_PATH_KEY)?.value;
-    const source = runtime?.environmentPath() ? "environment" : chosen ? "chosen" : "automatic";
+    const cli: NonNullable<AgyStatus["officialCli"]> = { source: runtime?.environmentPath() ? "environment" : chosen ? "chosen" : "automatic", path: env.AMO_STUDIO_AGY?.trim() || null };
     return {
-      ...(runtime?.accounts.cliOnly ? { officialCli: { source, path: env.AMO_STUDIO_AGY?.trim() || null } } : {}),
+      ...(runtime?.accounts.cliOnly ? { officialCli: cli } : runtime && (process.platform === "win32" || test) ? { windowsCli: cli } : {}),
       exe: "error" in resolved ? (first ? { path: first, version: null } : null) : { path: resolved.path, version: resolved.version },
       unavailable: "error" in resolved ? resolved.error : null,
       check: readAgyCheck(this.store, accountKey(AGY_CHECK_KEY, current)),
@@ -49,16 +48,19 @@ export class AgyFeature extends Feature {
   update(body: { extraModels?: unknown; cliPath?: unknown; detect?: unknown }): AgyStatus {
     if (body.cliPath !== undefined || body.detect === true) {
       const runtime = this.agyRuntime();
-      if (!runtime.accounts.cliOnly || body.extraModels !== undefined) throw new HostError("bad_request", "此操作只适用于 macOS 独立 CLI");
-      resetMacAgyCheck();
+      if (body.extraModels !== undefined) throw new HostError("bad_request", "请分别修改程序路径和型号。");
+      if (!runtime.accounts.cliOnly && process.platform !== "win32" && !runtime.testAgent()) throw new HostError("bad_request", "此系统不支持选择 agy 程序。");
+      resetAgyCheck();
       if (body.cliPath !== undefined) {
         if (runtime.environmentPath()) throw new HostError("conflict", "已由 AMO_STUDIO_AGY 指定程序，请先取消该环境变量。");
+        if (runtime.cliBusy()) throw new HostError("conflict", "请等 Antigravity 登录、检查或会话结束后再更换程序。");
         if (body.cliPath !== null) {
-          if (typeof body.cliPath !== "string" || !body.cliPath.startsWith("/") || body.cliPath.length > 4096 || /[\x00-\x1f]/.test(body.cliPath)) throw new HostError("bad_request", "请选择 agy 程序的绝对路径");
+          if (typeof body.cliPath !== "string" || body.cliPath.length > 4096 || /[\x00-\x1f]/.test(body.cliPath) || !(runtime.accounts.cliOnly ? body.cliPath.startsWith("/") : windowsAgyPath(body.cliPath))) {
+            throw new HostError("bad_request", runtime.accounts.cliOnly ? "请选择 agy 程序的绝对路径。" : "请选择本机 agy.exe 的绝对路径，不要填命令或参数。");
+          }
           const result = resolveAgy({ ...runtime.baseEnv(), AMO_STUDIO_AGY: body.cliPath });
           if ("error" in result) throw new HostError("bad_request", result.error);
         }
-        if (runtime.cliBusy()) throw new HostError("conflict", "请等 Antigravity 登录、检查或会话结束后再更换程序。");
         if (body.cliPath === null) this.store.deleteKv(AGY_PATH_KEY);
         else this.store.setKv(AGY_PATH_KEY, body.cliPath);
         runtime.resetCliState();

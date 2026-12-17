@@ -11,6 +11,7 @@ import { StaticCredentialReader } from "../credentials.js";
 import { AGY_PROFILE_ID } from "../profiles.js";
 import { PERSON } from "../runtime.js";
 import { accountKey } from "./accounts.js";
+import * as install from "./install.js";
 import { AGY_QUOTA_KEY } from "./install.js";
 
 // Gemini sessions on Antigravity (2026-11-24, plans/agy.md) through a whole Host, with a scripted ACP agent standing in
@@ -244,6 +245,43 @@ describe("macOS Antigravity via the official CLI protocol", () => {
 });
 
 describe("agy runtime", () => {
+  it("saves only a verified Windows CLI, protects every login, and restores automatic discovery without losing accounts or model preferences", async () => {
+    const host = await boot({ env: { AMO_STUDIO_AGY: "" } });
+    const runtime = host.service.options.agy!;
+    const alt = runtime.addAccount("工作号");
+    const update = (body: unknown) => call<AgyStatus>(host, "PUT", "/api/agy", body);
+    const before = await update({ extraModels: ["claude-sonnet-4-6"] });
+    expect(before.officialCli).toBeUndefined();
+    expect(before.windowsCli).toEqual({ source: "automatic", path: null });
+    await expect(update({ cliPath: "agy.exe --version" })).rejects.toThrow(/绝对路径/);
+    const path = "C:\\Google CLI\\agy.exe";
+    const verify = vi.spyOn(install, "resolveAgy").mockReturnValueOnce({ path, version: "1.5.30" }).mockReturnValueOnce({ error: "无法读取版本" });
+    try {
+      expect((await update({ cliPath: path })).windowsCli).toEqual({ source: "chosen", path });
+      expect(runtime.baseEnv().AMO_STUDIO_AGY).toBe(path);
+      await expect(update({ cliPath: "D:\\agy.exe" })).rejects.toThrow(/无法读取版本/);
+      expect((await update({ detect: true })).windowsCli).toEqual({ source: "chosen", path });
+      runtime.accounts.setBusy(alt, { state: "running", at: new Date().toISOString(), message: "登录中" });
+      await expect(update({ cliPath: null })).rejects.toThrow(/登录/);
+      runtime.accounts.setBusy(alt, null);
+      const automatic = await update({ cliPath: null });
+      expect(automatic.windowsCli).toEqual({ source: "automatic", path: null });
+      expect(automatic.accounts).toEqual(before.accounts);
+      expect(automatic.extraModels).toEqual(before.extraModels);
+      expect(runtime.baseEnv().AMO_STUDIO_AGY).toBe("");
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  it("keeps an explicit AMO_STUDIO_AGY path read-only while allowing re-detection", async () => {
+    const path = "D:\\Google\\agy.exe";
+    const host = await boot({ env: { AMO_STUDIO_AGY: path } });
+    const detect = await call<AgyStatus>(host, "PUT", "/api/agy", { detect: true });
+    expect(detect.windowsCli).toEqual({ source: "environment", path });
+    await expect(call(host, "PUT", "/api/agy", { cliPath: null })).rejects.toThrow(/AMO_STUDIO_AGY/);
+  });
+
   it("always offers Gemini (R5-18: no longer a 测试功能); an \"agy\" left in the saved 测试功能 is dropped quietly", async () => {
     const host = await boot();
     expect((await state(host)).profiles.map((p) => p.id)).toContain(AGY_PROFILE_ID);

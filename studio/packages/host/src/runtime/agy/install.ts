@@ -1,21 +1,24 @@
-import { execFileSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { agyCandidates, olderVersion, versionIn } from "@amo-studio/locate";
 import type { AgyCheck } from "@amo-studio/protocol";
-import { checkMacAgy } from "./mac-cli.js";
+import { withoutHostEnv } from "../agent-env.js";
+import { checkMacAgy, resetMacAgyCheck } from "./mac-cli.js";
 
 // Where the Gemini sessions' agy comes from and what Studio keeps about it (plans/agy.md, 2026-11-24). agy is the
 // person's own install (AMO 平台's 环境 page, Google's installer or winget); Studio never installs or updates it, and
 // starts it with its own updater off (AGY_CLI_DISABLE_AUTO_UPDATE: updates are the platform's, AGENTS.md 第 3 条).
 
 export const AGY_CHECK_KEY = "agy:check";
-export const AGY_PATH_KEY = "settings:agy-mac-path";
+const AGY_MAC_PATH_KEY = "settings:agy-mac-path";
+const AGY_WINDOWS_PATH_KEY = "settings:agy-windows-path";
+export const AGY_PATH_KEY = process.platform === "darwin" ? AGY_MAC_PATH_KEY : AGY_WINDOWS_PATH_KEY;
 
 /** The same selection for channel availability, Settings, login and every new ACP process. */
 export function agyLaunchEnv(kv: { getKv(key: string): { value: string } | undefined }, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  if (process.platform !== "darwin" || env.AMO_STUDIO_AGY?.trim()) return env;
+  if (env.AMO_STUDIO_AGY?.trim()) return env;
   const chosen = kv.getKv(AGY_PATH_KEY)?.value;
   return chosen ? { ...env, AMO_STUDIO_AGY: chosen } : env;
 }
@@ -58,7 +61,7 @@ export const AGY_MIN_VERSION = "1.5.0";
 
 export const AGY_MISSING = process.platform === "darwin"
   ? "未找到 Google 官方 Antigravity CLI（agy）。请按官方说明安装独立 CLI，再点「重新检测」。只装桌面版还不够。"
-  : "没有找到 Antigravity CLI（agy）：在 AMO 平台的环境页安装，或者运行 winget install Google.AntigravityCLI，装好后在 设置 → 模型 → Antigravity 点「检查」";
+  : "没有找到 Antigravity CLI。请选择已安装的 agy.exe，或在 AMO 平台的「环境」页安装后点「重新检测」。";
 
 /**
  * The environment agy runs in: its updater off, and what the Host's own environment says about Google accounts left
@@ -80,31 +83,72 @@ export function agyEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
-const versions = new Map<string, { mtimeMs: number; version: string | null }>();
+const versions = new Map<string, { stamp: string; version: string | null; verified?: boolean; acp?: boolean }>();
 
-/** `agy --version` ("1.5.16"), null when it does not start; remembered until the exe changes. */
-function agyVersion(path: string): string | null {
-  let mtimeMs = 0;
+export function resetAgyCheck(): void {
+  versions.clear();
+  resetMacAgyCheck();
+}
+
+/** A Windows selection must name the local program, never a command, script or network share. */
+export function windowsAgyPath(path: string): boolean {
+  return /^[a-z]:[\\/](?:[^\\/:*?"<>|\x00-\x1f]+[\\/])*agy\.exe$/i.test(path);
+}
+
+// A path submitted from Settings cannot establish the publisher's identity by reporting a version.
+// Ask Windows first. Keep the path out of the script, even when it contains quotes or dollar signs.
+const VERIFY_GOOGLE = [
+  "$ErrorActionPreference = 'Stop'",
+  "$s = Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $env:AMO_AGY_FILE",
+  "if ($s.Status -ne 'Valid' -or $s.SignerCertificate.GetNameInfo('SimpleName', $false) -cne 'Google LLC') { exit 1 }",
+  "[Console]::Write('verified')",
+].join("; ");
+
+function signedByGoogle(path: string): boolean {
+  const shell = win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", VERIFY_GOOGLE], {
+    windowsHide: true, timeout: 10_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...withoutHostEnv(process.env), AMO_AGY_FILE: path },
+  });
+  return result.status === 0 && !result.error && result.stdout.trim() === "verified";
+}
+
+function fileStamp(path: string): string {
+  const file = statSync(path, { bigint: true });
+  if (!file.isFile()) throw new Error("not a file");
+  return `${file.dev}:${file.ino}:${file.size}:${file.ctimeNs}:${file.mtimeNs}`;
+}
+
+/** Automatic discovery keeps its version-only check. Explicit paths require a verified Google signature and ACP support. */
+function probeAgy(candidate: string, base: NodeJS.ProcessEnv, explicit: boolean) {
   try {
-    mtimeMs = statSync(path).mtimeMs;
+    const path = explicit ? realpathSync(candidate) : candidate;
+    if (explicit && !windowsAgyPath(path)) return null;
+    const stamp = fileStamp(path);
+    let entry = versions.get(path);
+    const run = (args: string[]) => {
+      if (explicit && fileStamp(path) !== stamp) throw new Error("CLI changed during verification");
+      const result = spawnSync(path, args, { env: agyEnv(withoutHostEnv(base)), windowsHide: true, encoding: "utf8", timeout: explicit ? 5000 : 15_000, maxBuffer: 128 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+      return result.status === 0 && !result.error ? `${result.stdout}\n${result.stderr}` : "";
+    };
+    if (entry?.stamp !== stamp || (explicit && entry.verified === undefined)) {
+      const verified = !explicit || signedByGoogle(path);
+      entry = { stamp, version: verified ? versionIn(run(["--version"])) : null, ...(explicit ? { verified } : {}) };
+      if (versions.size >= 32) versions.clear();
+      versions.set(path, entry);
+    }
+    if (explicit && entry.version && !olderVersion(entry.version, AGY_MIN_VERSION)) entry.acp ??= /Agent Client Protocol/i.test(run(["acp", "--help"]));
+    if (explicit && fileStamp(path) !== stamp) return null;
+    return { ...entry, path };
   } catch {
     return null;
   }
-  const known = versions.get(path);
-  if (known && known.mtimeMs === mtimeMs) return known.version;
-  let version: string | null = null;
-  try {
-    version = versionIn(execFileSync(path, ["--version"], { encoding: "utf8", timeout: 15_000, windowsHide: true, env: agyEnv(process.env) }));
-  } catch {
-    version = null;
-  }
-  versions.set(path, { mtimeMs, version });
-  return version;
 }
 
 /** The agy sessions run on: the first candidate that says its version. */
 export function resolveAgy(env: NodeJS.ProcessEnv = process.env): { path: string; version: string } | { error: string } {
-  const candidates = agyCandidates(env);
+  // The platform also uses agyCandidates. Only Studio's explicit selection must never fall back to another install.
+  const selected = process.platform === "win32" ? env.AMO_STUDIO_AGY?.trim() : null;
+  const candidates = selected ? [selected] : agyCandidates(env);
   if (process.platform === "darwin") {
     let error: string | undefined;
     for (const path of candidates) {
@@ -114,16 +158,22 @@ export function resolveAgy(env: NodeJS.ProcessEnv = process.env): { path: string
     }
     return { error: error ?? AGY_MISSING };
   }
+  const explicit = !!selected;
   for (const path of candidates) {
-    const version = agyVersion(path);
-    if (!version) continue;
+    if (explicit && !windowsAgyPath(path)) return { error: "请选择本机 agy.exe 的绝对路径，不要填命令或参数。" };
+    const probe = probeAgy(path, env, explicit);
+    if (probe?.verified === false) return { error: "无法验证 agy.exe 的 Google 数字签名，未运行该程序。请检查所选文件，或从 AMO 平台安装官方 CLI。" };
+    if (!probe?.version) continue;
+    const { version } = probe;
     if (olderVersion(version, AGY_MIN_VERSION)) return { error: `agy ${version} 太旧了（要 ${AGY_MIN_VERSION} 以上）：在 AMO 平台的环境页更新` };
-    return { path, version };
+    if (explicit && !probe.acp) return { error: "没有检测到 ACP 支持，请选择 Google 官方 Antigravity CLI（agy.exe）。" };
+    return { path: probe.path, version };
   }
+  if (explicit) return { error: "找不到指定的 agy.exe 或无法读取版本，请重新选择程序或检查安装。" };
   return { error: candidates.length ? `找到了 agy（${candidates[0]}），但它运行不起来` : AGY_MISSING };
 }
 
-/** Availability only: version and (on macOS) signature and ACP help. Never log in or create a session here. */
+/** Availability only. Never log in or create a session here. */
 export function agyUnavailable(env: NodeJS.ProcessEnv = process.env): string | null {
   const r = resolveAgy(env);
   return "error" in r ? r.error : null;

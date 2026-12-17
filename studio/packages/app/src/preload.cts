@@ -11,7 +11,7 @@ const leadPop = electron.ipcRenderer.sendSync("amo:deskwin-lead-pop") === true;
 electron.contextBridge.exposeInMainWorld("amo", {
   host: (): Promise<{ url: string; token: string } | null> => electron.ipcRenderer.invoke("amo:host"),
   pickDirectory: (start?: string | null): Promise<string | null> => electron.ipcRenderer.invoke("amo:pick-directory", start ?? undefined),
-  pickAgy: process.platform === "darwin" ? (): Promise<string | null> => electron.ipcRenderer.invoke("amo:pick-agy") : undefined,
+  pickAgy: process.platform === "darwin" || process.platform === "win32" ? (): Promise<string | null> => electron.ipcRenderer.invoke("amo:pick-agy") : undefined,
   macAccess: process.platform === "darwin" ? {
     info: () => electron.ipcRenderer.invoke("amo:mac-access-info"),
     check: (kind: string, id: string, address: string) => electron.ipcRenderer.invoke("amo:mac-access-check", kind, id, address),

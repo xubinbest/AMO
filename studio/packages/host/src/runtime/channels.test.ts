@@ -74,10 +74,12 @@ describe("ChannelRegistry", () => {
     expect(JSON.stringify(spec.configArgs)).not.toContain("local-only");
   });
 
-  it.runIf(process.platform === "darwin")("keeps a Mac DeepSeek relay on its own key, model list and balance site", () => {
+  it("keeps a DeepSeek relay on its own key, model list and balance site", () => {
     const { r } = registry();
     const input = { kind: "dsh" as const, label: "DS", baseUrl: "https://example.org/anthropic", key: "test-key", models: ["site/pro"] };
     expect(() => r.create({ ...input, key: "" })).toThrow(/Key/);
+    expect(() => r.create({ ...input, keyFrom: "dxx" })).toThrow(/单独填写 Key/);
+    expect(() => r.create({ ...input, baseUrl: "http://relay.example" })).toThrow(/HTTPS/);
     expect(() => r.create({ ...input, models: [] })).toThrow(/至少选择/);
     expect(() => r.create({ ...input, balance: { template: "deepseek" } })).toThrow(/官方余额/);
     expect(() => r.create({ ...input, balance: { template: "general", url: "https://other.example" } })).toThrow(/同源/);
@@ -85,6 +87,27 @@ describe("ChannelRegistry", () => {
     expect(r.update(c.id, { models: ["deepseek-flash", "site/pro"] }).channel.imageModels).toEqual(["deepseek-flash", "site/pro"]);
     expect(r.update(c.id, { models: ["site/pro"] }).channel.imageModels).toEqual(["site/pro"]);
     expect(r.profiles.find((p) => p.id === c.id)?.selectedModels).toEqual(["deepseek-official/site/pro"]);
+    expect(() => r.update(c.id, { models: [] })).toThrow(/至少选择/);
+    expect(() => r.update(c.id, { keyFrom: "dxx" })).toThrow(/单独填写 Key/);
+    expect(() => r.update(c.id, { balance: { template: "custom", url: "https://other.example/balance", remainingPath: "balance" } })).toThrow(/同源/);
+    r.update(c.id, { accessToken: "test-token", balance: { template: "newapi", userId: "1" } });
+    expect(() => r.update(c.id, { baseUrl: "https://other.example" })).toThrow(/重新填写 Key/);
+    expect(r.balanceOf(c.id)).toMatchObject({ key: "test-key", accessToken: "test-token", sameOrigin: true });
+    r.update(c.id, { baseUrl: "https://other.example", key: "other-key" });
+    expect(r.balanceOf(c.id)).toMatchObject({ key: "other-key", accessToken: null, sameOrigin: true });
+  });
+
+  it("keeps the built-in catalog on older DeepSeek channels and blocks unsafe old balance configurations", () => {
+    const { r, store } = registry();
+    const c = r.create({ kind: "dsh", label: "old", baseUrl: "https://relay.example", key: "test-key", model: "deepseek-flash" });
+    const stored = JSON.parse(store.getKv(CHANNELS_KEY)!.value);
+    stored[0].models = [];
+    stored[0].balance = { template: "general", url: "https://other.example" };
+    store.setKv(CHANNELS_KEY, JSON.stringify(stored));
+    expect(r.balanceOf(c.id)).toBeNull();
+    expect(r.update(c.id, { label: "legacy", balance: null, models: [] }).channel).toMatchObject({ models: [], model: "deepseek-flash", keySaved: true });
+    expect(r.dshProviders[c.id]?.models).toBeUndefined();
+    expect(r.update(c.id, { models: ["custom/one"] }).channel).toMatchObject({ models: ["custom/one"], model: null });
     expect(() => r.update(c.id, { models: [] })).toThrow(/至少选择/);
   });
 

@@ -136,26 +136,52 @@ test("Gemini (Antigravity): 左下角 shows Gemini's 5-hour and weekly windows f
   await screenshot(studio.app, "studio", "agy-usage-footer-others", page);
 });
 
+test("Windows Antigravity shows the CLI path and multiple Google accounts together", async () => {
+  studio = await launchStudio({ agy: true, env: { AMO_STUDIO_AGY: "" } });
+  const { page } = studio;
+  if (mac) {
+    await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Win32" }));
+    await page.route("**/api/agy", async (route) => {
+      const response = await route.fetch();
+      const { officialCli, ...status } = await response.json() as AgyStatus;
+      await route.fulfill({ response, json: { ...status, windowsCli: officialCli } });
+    });
+    await page.reload();
+  }
+  await page.getByRole("button", { name: "设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "设置" });
+  await dialog.getByRole("tab", { name: "模型" }).click();
+  await dialog.locator('[data-testid="channel-nav"][data-id="agy-gemini"]').click();
+  const section = dialog.getByTestId("agy-section");
+  await expect(section.getByLabel("agy 程序路径")).toHaveAttribute("placeholder", /agy\.exe/);
+  await expect(section.getByTestId("agy-account-add")).toBeVisible();
+  await expect(section.getByTestId("agy-google")).toHaveCount(0);
+  await screenshot(studio.app, "studio", "windows-agy-settings", page);
+});
+
 // Gemini 多账号 (2026-12-01, plans/agy.md): 添加账号 signs it in (the stand-in's sign-in needs no browser), 切换,
 // and an account Google will not serve (Verify your account): its own words, Google's page, 重新登录 / 登出. The stand-in
 // keeps each added account's sign-in in its own --gemini-dir, as agy does with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1.
 test("Antigravity: Google login, CLI settings and platform-specific account management", async () => {
-  studio = await launchStudio({ agy: true, ...(mac ? { env: { FAKE_AGY_NEEDS_LOGIN: "1" } } : {}) });
+  studio = await launchStudio({ agy: true, env: { AMO_STUDIO_AGY: "", ...(mac ? { FAKE_AGY_NEEDS_LOGIN: "1" } : {}) } });
   const { page } = studio;
   await page.getByRole("button", { name: "设置" }).click();
   const dialog = page.getByRole("dialog", { name: "设置" });
   await dialog.getByRole("tab", { name: "模型" }).click();
   await dialog.locator('[data-testid="channel-nav"][data-id="agy-gemini"]').click();
   const section = dialog.getByTestId("agy-section");
-  if (mac) {
-    await expect(section.getByTestId("agy-account-add")).toHaveCount(0);
+  if (mac || process.platform === "win32") {
     await expect(section.getByTestId("agy-install")).toBeVisible();
     await section.getByRole("button", { name: "重新检测" }).click();
     await section.getByRole("button", { name: "选择程序…" }).click();
-    await section.getByLabel("agy 程序路径").fill("/does-not-exist/agy");
+    await screenshot(studio.app, "studio", "agy-cli-settings", page);
+    await section.getByLabel("agy 程序路径").fill(mac ? "/does-not-exist/agy" : "agy.exe --version");
     await section.getByRole("button", { name: "验证并保存" }).click();
-    await expect(section.getByRole("alert")).toContainText("找不到可执行");
+    await expect(section.getByRole("alert")).toContainText(mac ? "找不到可执行" : "绝对路径");
     await section.getByLabel("agy 程序路径").fill("");
+  }
+  if (mac) {
+    await expect(section.getByTestId("agy-account-add")).toHaveCount(0);
     await section.getByTestId("agy-google").getByRole("button", { name: "检查" }).click();
     await expect(section.getByTestId("agy-check-result")).toContainText("登录 Google");
     await section.getByRole("button", { name: "登录 Google" }).click();

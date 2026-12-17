@@ -5,6 +5,7 @@ import { mergeAutoTitle } from "../../core/auto-title-settings.js";
 import { parseRemoteProfileId, AUTO_COMPACT_MAX, AUTO_COMPACT_MIN, MAX_PROJECT_GROUPS, MAX_QUICK_MODELS, MAX_SUBSESSION_NOTES, SUBSESSION_NOTE_MAX, SUBSESSION_PERMISSIONS, type SubsessionNote, NAV_SECTIONS, navSectionOrder, type NavSection, type SubsessionPermission, OPTIONAL_FEATURES, EXPERIMENTAL_FEATURES, type ExperimentalFeature, type ProjectGroup, type TopicGroup, type QuickModel, type AccountUsage, type CredentialStatus, type OptionalFeature, type ProfileChoices, type SessionPreset, type Id, type QuotaDisplay, type StudioSettings } from "@amo-studio/protocol";
 import { localClaudeHome, localClaudeSignedIn } from "../../runtime/claude/claude-login.js";
 import { autoCompactUnset, readAutoCompact, readAutoCompactProfiles, writeAutoCompact, writeAutoCompactProfiles } from "../../runtime/compact.js";
+import { isolatedModelAccounts, MODEL_ACCOUNTS_KEY } from "../../runtime/model-accounts.js";
 import { readShellHelp, SHELL_HELP_KEY } from "../../runtime/agent-env.js";
 import { applyModelPrefs, readModelPrefs, writeModelPrefs } from "../../core/model-prefs.js";
 import { readAutoArchived } from "../../core/retention.js";
@@ -51,6 +52,7 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
       autoCompactProfiles: readAutoCompactProfiles(this.store),
       claudeLocal: { dir, signedIn: localClaudeSignedIn(dir) },
       ...(this.options.chatGpt ? { isolatedModelAccounts: true } : {}),
+      ...(process.platform === "win32" ? { nextIsolatedModelAccounts: isolatedModelAccounts(this.store) } : {}),
       claudeAccounts: this.f.claudeAccounts.state(),
       modelPrefs: readModelPrefs(this.store),
       quotaDisplay: this.quotaDisplay(),
@@ -371,7 +373,11 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
    * Moves the common space to another folder, replaces the 常用预设 list, turns optional features on or off, sets the
    * scratchpad shortcut (便签) and/or how the Claude subscription signs in (sessions started from then on).
    */
-  updateSettings(input: { commonDir?: unknown; devUiDir?: unknown; presets?: unknown; disabledFeatures?: unknown; experimentalFeatures?: unknown; teamAutoSend?: unknown; shellHelp?: unknown; scratchpadShortcut?: unknown; modelPrefs?: unknown; scratchpadSafeNewlines?: unknown; quotaDisplay?: unknown; quickModels?: unknown; autoCompactTokens?: unknown; autoCompactProfiles?: unknown; projectGroups?: unknown; topicGroups?: unknown; navSections?: unknown; subsessionNotes?: unknown; showBoard?: unknown; quickFilters?: unknown; pinnedTasks?: unknown; autoTitle?: unknown }): StudioSettings {
+  updateSettings(input: { commonDir?: unknown; devUiDir?: unknown; presets?: unknown; disabledFeatures?: unknown; experimentalFeatures?: unknown; teamAutoSend?: unknown; shellHelp?: unknown; nextIsolatedModelAccounts?: unknown; scratchpadShortcut?: unknown; modelPrefs?: unknown; scratchpadSafeNewlines?: unknown; quotaDisplay?: unknown; quickModels?: unknown; autoCompactTokens?: unknown; autoCompactProfiles?: unknown; projectGroups?: unknown; topicGroups?: unknown; navSections?: unknown; subsessionNotes?: unknown; showBoard?: unknown; quickFilters?: unknown; pinnedTasks?: unknown; autoTitle?: unknown }): StudioSettings {
+    if (input.nextIsolatedModelAccounts !== undefined) {
+      if (process.platform !== "win32" || typeof input.nextIsolatedModelAccounts !== "boolean") throw new HostError("bad_request", "只有 Windows 可选择是否使用独立的模型账号");
+      this.store.setKv(MODEL_ACCOUNTS_KEY, input.nextIsolatedModelAccounts ? "1" : "0");
+    }
     if (input.showBoard !== undefined) {
       if (typeof input.showBoard !== "boolean") throw new HostError("bad_request", "showBoard must be true or false");
       this.store.setKv(SHOW_BOARD_KEY, input.showBoard ? "1" : "0");

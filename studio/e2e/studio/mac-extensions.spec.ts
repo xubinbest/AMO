@@ -3,8 +3,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { launchStudio, screenshot } from "../support/studio.js";
 
-test("Mac settings discover terminal MCP and manage isolated skill copies", async () => {
-  test.skip(process.platform !== "darwin");
+test("Settings discover terminal MCP and manage Studio skill copies", async () => {
   const studio = await launchStudio();
   try {
     const { page, app, dataDir } = studio;
@@ -27,9 +26,11 @@ test("Mac settings discover terminal MCP and manage isolated skill copies", asyn
     await expect(add).toBeVisible();
     await expect(dialog).toContainText("3 个名称 · 4 份配置");
     await expect(dialog).toContainText("依赖桌面应用");
-    await screenshot(app, "studio", "mac-mcp-discovery", page);
+    await expect(dialog.getByText("加载本机已配置的 MCP", { exact: true })).toBeVisible();
+    await screenshot(app, "studio", "mcp-discovery", page);
     await dialog.getByTestId("mcp-load-local").click();
     await expect(dialog.getByTestId("mcp-load-local")).not.toBeChecked();
+    await expect(dialog.getByText(/请先开启「加载本机已配置的 MCP」/)).toBeVisible();
     await expect(add).toBeVisible();
     await add.click();
     await expect(dialog.getByTestId("mcp-default-design")).not.toBeChecked();
@@ -44,7 +45,8 @@ test("Mac settings discover terminal MCP and manage isolated skill copies", asyn
     await dialog.getByTestId("skill-codex-release-notes").getByText("安装").click();
     const row = dialog.getByTestId("skill-enabled-release-notes");
     await expect(row).toBeVisible();
-    await screenshot(app, "studio", "mac-skills", page);
+    expect(readFileSync(join(dataDir, "codex/isolated/homes/codex-mock/skills/release-notes/SKILL.md"), "utf8")).toBe(md);
+    await screenshot(app, "studio", "skills", page);
     await row.getByText("查看 / 编辑").click();
     const text = dialog.getByLabel("SKILL.md 内容");
     await expect(text).toHaveValue(md);
@@ -63,6 +65,11 @@ test("Mac settings discover terminal MCP and manage isolated skill copies", asyn
     await expect(row).toHaveCount(0);
     expect(readFileSync(join(demo, "SKILL.md"), "utf8")).toBe(md);
     expect(existsSync(join(dataDir, "codex/isolated/homes/codex-mock/skills/release-notes"))).toBe(false);
+    await dialog.getByLabel("管理渠道").selectOption("claude");
+    await dialog.getByRole("button", { name: "查看本机 Skill" }).click();
+    await dialog.getByTestId("skill-codex-release-notes").getByText("安装").click();
+    await expect(row).toBeVisible();
+    expect(readFileSync(join(dataDir, "extensions/amo-studio/skills/release-notes/SKILL.md"), "utf8")).toBe(md);
     expect(readFileSync(config, "utf8")).toContain("private-token");
   } finally { await studio.close(); }
 });

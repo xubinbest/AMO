@@ -27,6 +27,8 @@ interface PersistedServer {
 
 export interface CodexServerHandle {
   profileId: string;
+  /** A previous Host may have registered Studio skills with this still-running process. */
+  adopted?: boolean;
   url: string;
   port: number;
   /** Capability token. Only ever passed to clients and, through an env var, to attached TUIs. */
@@ -339,7 +341,7 @@ export class CodexServerManager extends EventEmitter<CodexServerManagerEvents> {
   private async connect(entry: Entry, timeoutMs: number): Promise<CodexServerHandle> {
     const url = `ws://127.0.0.1:${entry.port}`;
     const client = await CodexRpcClient.connect({ url, token: entry.token, connectTimeoutMs: timeoutMs });
-    const handle: CodexServerHandle = { profileId: entry.profileId, url, port: entry.port, token: entry.token, client };
+    const handle: CodexServerHandle = { profileId: entry.profileId, url, port: entry.port, token: entry.token, client, adopted: !entry.child };
     const provider = this.options.profiles.find((p) => p.id === entry.profileId)?.provider;
     if (provider) this.options.providers?.[provider]?.router?.trackTurns(entry.profileId, client);
     entry.handle = handle;

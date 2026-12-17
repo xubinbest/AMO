@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { removeTempDir } from "@amo-studio/testkit";
 import type { Attachment, HostEvent, ModelProfile, Session, SessionItem, Workspace } from "@amo-studio/protocol";
 import { Store } from "../../store/store.js";
 import { saveSessionChannels } from "../../core/session-channels.js";
@@ -47,6 +51,75 @@ const lastAgent = (sessionId: string) => items(sessionId).filter((i): i is Extra
 const idle = (id: string) => () => session(id).status === "idle" && !items(id).some((i) => i.type === "agent" && i.streaming);
 
 describe("CodexRuntime", () => {
+  it("registers only the current profile's installed skills with the shared-login server, preferring the Studio copy until disabled", async () => {
+    const homes = mkdtempSync(join(tmpdir(), "amo-studio-test-skill-roots-"));
+    try {
+      const own = new CodexRuntime({ store, servers, profiles: PROFILES, extraSkillHomes: homes });
+      const profileId = "p-ds";
+      const root = join(homes, profileId, "skills");
+      const dir = join(root, "release-notes");
+      mkdirSync(join(root, ".system", "builtin"), { recursive: true });
+      mkdirSync(join(homes, "p-default", "skills", "elsewhere"), { recursive: true });
+      const s = await own.startSession({ taskId, topicId: null, profileId, workspace });
+      expect(servers.fakes.get(profileId)!.calls.some((c) => c.method === "skills/extraRoots/set")).toBe(false);
+      expect((await own.listCommands(s.id)).commands.find((c) => c.name === "release-notes")?.description).toBe("写发布说明");
+      const path = join(dir, "SKILL.md");
+      mkdirSync(dir);
+      writeFileSync(path, "---\nname: release-notes\ndescription: Studio\n---\n");
+      own.skillsChanged();
+      const { client } = await servers.ensure(profileId);
+      const request = vi.spyOn(client, "request").mockResolvedValueOnce({}).mockResolvedValueOnce({ data: [{ skills: [
+        { name: "release-notes", path: join(homes, "original", "SKILL.md"), description: "terminal" },
+        { name: "release-notes", path, description: "Studio" },
+      ] }] });
+      const list = await own.listCommands(s.id);
+      expect(request.mock.calls[0]?.slice(0, 2)).toEqual(["skills/extraRoots/set", { extraRoots: [root] }]);
+      expect(request.mock.calls[1]?.[1]).toMatchObject({ forceReload: true });
+      expect(list.commands.filter((c) => c.name === "release-notes").map((c) => c.description)).toEqual(["Studio"]);
+      await own.runCommand(s.id, "release-notes", "");
+      await until(idle(s.id));
+      expect(servers.fakes.get(profileId)!.calls.find((c) => c.method === "turn/start")?.params).toMatchObject({ input: expect.arrayContaining([{ type: "skill", name: "release-notes", path }]) });
+      renameSync(dir, join(homes, "disabled"));
+      own.skillsChanged();
+      request.mockResolvedValueOnce({});
+      const restored = await own.listCommands(s.id);
+      expect(request.mock.calls.filter(([m]) => m === "skills/extraRoots/set").map(([, p]) => p)).toEqual([{ extraRoots: [root] }, { extraRoots: [] }]);
+      expect(restored.commands.find((c) => c.name === "release-notes")?.description).toBe("写发布说明");
+    } finally { removeTempDir(homes); }
+  });
+
+  it("keeps ordinary shared-login sessions usable if an older Codex cannot load Studio skills", async () => {
+    const homes = mkdtempSync(join(tmpdir(), "amo-studio-test-skill-roots-"));
+    try {
+      const profileId = "p-ds";
+      mkdirSync(join(homes, profileId, "skills", "example"), { recursive: true });
+      const own = new CodexRuntime({ store, servers, profiles: PROFILES, extraSkillHomes: homes });
+      const { client } = await servers.ensure(profileId);
+      const request = vi.spyOn(client, "request").mockRejectedValueOnce(new Error("method not found"));
+      const s = await own.startSession({ taskId, topicId: null, profileId, workspace });
+      expect(request.mock.calls[0]?.[0]).toBe("skills/extraRoots/set");
+      const list = await own.listCommands(s.id);
+      expect(list.note).toContain("更新 Codex CLI");
+      expect(list.commands.some((c) => c.name === "release-notes")).toBe(true);
+    } finally { removeTempDir(homes); }
+  });
+
+  it("drops a previous Host's extra roots when adopting its server after the last copy was uninstalled", async () => {
+    const homes = mkdtempSync(join(tmpdir(), "amo-studio-test-skill-roots-"));
+    try {
+      const profileId = "p-ds";
+      mkdirSync(join(homes, profileId, "skills"), { recursive: true });
+      const own = new CodexRuntime({ store, servers, profiles: PROFILES, extraSkillHomes: homes });
+      const handle = await servers.ensure(profileId);
+      handle.adopted = true;
+      const request = vi.spyOn(handle.client, "request").mockResolvedValueOnce({});
+      const s = await own.startSession({ taskId, topicId: null, profileId, workspace });
+      await own.listCommands(s.id);
+      expect(request.mock.calls[0]?.slice(0, 2)).toEqual(["skills/extraRoots/set", { extraRoots: [] }]);
+      expect(request.mock.calls.filter(([m]) => m === "skills/extraRoots/set")).toHaveLength(1);
+    } finally { removeTempDir(homes); }
+  });
+
   it("only rules out images if the CLI supplies a nonempty list of input modalities", () => {
     const model = { model: "gpt", displayName: "GP", description: "", hidden: false, isDefault: true, supportedReasoningEfforts: [], defaultReasoningEffort: "none" };
     expect(toModelOption(model, PROFILES[1]!).acceptsImages).toBeUndefined();

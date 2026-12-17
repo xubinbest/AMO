@@ -11,7 +11,7 @@ const groups = { installed: "Studio", local: "本机发现", system: "内置" };
 type Group = keyof typeof groups;
 const groupOf = (entry: SkillEntry): Group => entry.source === "system" ? "system" : entry.source === "enabled" || entry.source === "disabled" ? "installed" : "local";
 
-export function SkillsPage({ link, onDirty }: { link: HostLink; onDirty: (dirty: boolean) => void }) {
+export function SkillsPage({ link, onDirty, isolated }: { link: HostLink; onDirty: (dirty: boolean) => void; isolated: boolean }) {
   const [state, setState] = useState<SkillLibraryState | null>(null);
   const [group, setGroup] = useState<Group>("installed");
   const [filter, setFilter] = useState("");
@@ -108,6 +108,7 @@ export function SkillsPage({ link, onDirty }: { link: HostLink; onDirty: (dirty:
           </select>
         </label>
         <span className="settings-hint">选择含 <code>SKILL.md</code> 的文件夹，或从「本机发现」安装。{target === "claude" ? "Claude 各渠道共用，修改后请在新会话中输入 /amo-studio: 查看。" : "Codex 各渠道独立，在会话中输入 / 查看。"}</span>
+        {!isolated && target !== "claude" && <span className="settings-hint">共用终端配置时，停用或卸载只影响 Studio 副本，终端里的同名技能仍可用。如果安装后看不到技能，请更新 Codex CLI。</span>}
         {alert}
         {notice && <span className="settings-hint" role="status">{notice}</span>}
         {state.warnings.map((w, i) => <span key={i} className="form-error">{w}</span>)}

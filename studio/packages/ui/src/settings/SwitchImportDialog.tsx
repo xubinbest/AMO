@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { SwitchCandidate, SwitchImportResult } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink } from "../host/client.js";
+import { vaultLabel } from "../lib/platform.js";
 import { Modal } from "../lib/Modal.js";
 import { ChannelModelPicker } from "./ChannelModels.js";
 
@@ -47,7 +48,7 @@ export function SwitchImportDialog({ link, onClose, onImported }: { link: HostLi
   return (
     <Modal portal backdropClassName="confirm-backdrop" className="channel-modal switch-import" labelledBy="switch-title" testId="switch-import" busy={busy} onClose={onClose}>
       <span className="modal-title" id="switch-title">从 CC Switch 导入</span>
-      <span className="settings-hint">勾选渠道后选择型号。「从上游获取模型」会用该渠道的 Key 查询对应网址。确认导入后，Key 存入 macOS 钥匙串，之后由 Studio 单独管理，不改动 CC Switch。</span>
+      <span className="settings-hint">勾选渠道后选择型号。「从上游获取模型」会用该渠道的 Key 查询对应网址。确认导入后，Key 存入 {vaultLabel}，之后由 Studio 单独管理，不改动 CC Switch。</span>
       {!rows && !error && <span role="status">正在读取供应商…</span>}
       {rows?.length === 0 && <span className="settings-hint">未找到 GPT 或 Claude 的第三方配置，可以手动添加。</span>}
       {(["codex", "claude"] as const).map((kind) => {
@@ -81,7 +82,7 @@ export function SwitchImportDialog({ link, onClose, onImported }: { link: HostLi
         {missing && <span className="settings-hint">每个渠道至少选一个型号</span>}
         <span className="spacer" />
         <button type="button" className="btn-ghost" onClick={onClose} disabled={busy}>取消</button>
-        <button type="button" className="btn-primary" disabled={!ids.length || missing || busy} onClick={() => void confirm()} data-testid="switch-confirm">{busy ? "正在写入钥匙串…" : `导入 ${ids.length} 个渠道`}</button>
+        <button type="button" className="btn-primary" disabled={!ids.length || missing || busy} onClick={() => void confirm()} data-testid="switch-confirm">{busy ? "正在保存密钥…" : `导入 ${ids.length} 个渠道`}</button>
       </div>
     </Modal>
   );

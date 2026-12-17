@@ -58,16 +58,37 @@ describe("Studio skill library", () => {
     await expect(lib.change({ action: "install", target, path: src })).rejects.toThrow("同名");
   });
 
-  it.skipIf(process.platform === "win32")("copies a linked source but rejects nested and destination links", async () => {
+  it("uses the terminal's built-ins read-only while sharing the Studio copies with isolated mode", async () => {
+    const sharedCodexHome = join(home, "terminal");
+    const system = join(sharedCodexHome, "skills", ".system", "builtin");
+    mkdirSync(system, { recursive: true });
+    writeFileSync(join(system, "SKILL.md"), doc.replace("example", "builtin"));
+    const shared = new SkillLibrary(() => ({ userHome: home, dataDir, sharedCodexHome }), () => [{ id: target, runtime: "codex", label: "GPT", provider: null, model: null }]);
+    const builtin = (await shared.list(target)).entries[0]!;
+    expect(builtin).toMatchObject({ name: "builtin", source: "system" });
+    expect((await shared.read({ target, ...builtin })).text).toContain("name: builtin");
+    await expect(shared.change({ action: "remove", target, ...builtin })).rejects.toThrow("副本");
+    await expect(shared.change({ action: "install", target, path: system })).rejects.toThrow("同名");
+    await shared.change({ action: "install", target, path: src });
+    const copy = (await lib.list(target)).entries[0]!;
+    expect(copy).toMatchObject({ name: "example", source: "enabled" });
+    await shared.change({ action: "edit", target, ...copy, text: doc + " Studio" });
+    expect(readFileSync(join(src, "SKILL.md"), "utf8")).toBe(doc);
+    expect(existsSync(join(sharedCodexHome, "skills", "example"))).toBe(false);
+    expect((await shared.list("claude")).entries.map((e) => e.source)).toEqual(["codex"]);
+  });
+
+  it("copies a linked source but rejects nested and destination links", async () => {
+    const kind = process.platform === "win32" ? "junction" : "dir";
     const path = join(home, "linked");
-    symlinkSync(src, path);
+    symlinkSync(src, path, kind);
     await lib.change({ target: "claude", action: "install", path });
     expect(readFileSync(join(dataDir, "extensions/amo-studio/skills/example/SKILL.md"), "utf8")).toBe(doc);
-    symlinkSync(src, join(src, "references", "link"));
+    symlinkSync(src, join(src, "references", "link"), kind);
     await expect(lib.change({ target, action: "install", path })).rejects.toThrow("链接");
     expect((await lib.list(target)).entries.filter((e) => e.source === "enabled")).toEqual([]);
     const dest = join(dataDir, "codex/isolated/homes", target, "skills", "example");
-    symlinkSync(src, dest);
+    symlinkSync(src, dest, kind);
     await expect(lib.change({ action: "remove", target, ...(await lib.list(target)).entries[0], source: "enabled" })).rejects.toThrow("链接");
     expect(existsSync(src)).toBe(true);
   });

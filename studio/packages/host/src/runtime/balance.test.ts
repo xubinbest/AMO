@@ -23,6 +23,16 @@ describe("askBalance", () => {
     expect(asked[0]!.headers.Authorization).toBe("Bearer sk");
   });
 
+  it("restricts a relay balance to the channel origin after substitution and refuses redirects", async () => {
+    const { f, asked } = fake({ "https://relay.example/user/balance": { balance: 1 } });
+    const relay = { profileId: "p", baseUrl: "https://relay.example", sameOrigin: true, key: "test-key", fetch: f };
+    const result = await askBalance({ ...relay, config: { template: "custom", url: "https://{{apiKey}}.example/balance", remainingPath: "balance" } });
+    expect(result.message).toContain("同源");
+    expect(asked).toHaveLength(0);
+    expect((await askBalance({ ...relay, config: { template: "general" } })).ok).toBe(true);
+    expect(asked[0]?.redirect).toBe("error");
+  });
+
   it("New API: the panel's /api/user/self with the access token and user id, quotas ÷ 500000", async () => {
     const { f, asked } = fake({ "https://panel.example/api/user/self": { success: true, data: { quota: 5_000_000, used_quota: 2_500_000, group: "vip" } } });
     const b = await askBalance({ profileId: "p", baseUrl: "https://panel.example/v1", config: { template: "newapi", userId: "42" }, key: "sk", accessToken: "tok", fetch: f });

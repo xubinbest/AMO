@@ -3,11 +3,13 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelProfile, Session, Task, TerminalAttach, Workspace } from "@amo-studio/protocol";
-import { removeTempDir } from "@amo-studio/testkit";
+import { fakeAcpAgent, fakeAgyAgent, removeTempDir } from "@amo-studio/testkit";
 import { HostAlreadyRunningError, hostPaths, readHostInfo, startHost, type RunningHost, type StartHostOptions } from "./host-process.js";
 import { FakeServers } from "./runtime/codex/fake-servers.test-support.js";
+import { StaticCredentialReader } from "./runtime/credentials.js";
+import * as modelAccounts from "./runtime/model-accounts.js";
 import { TERMINAL_TOKEN_ENV } from "./service.js";
 import { listenInStudioRange, PortInUseError } from "./net.js";
 import { StoreUpgradeError } from "./store/backup.js";
@@ -58,6 +60,52 @@ async function call<T>(host: RunningHost, method: string, path: string, body?: u
 }
 
 describe("Host process", () => {
+  it("lets Windows opt into separate homes at the next start without moving active accounts", async () => {
+    const local = join(root, "terminal");
+    const official = join(dataDir, "claude-official");
+    const sharedCodex = join(root, "codex");
+    const start = () => boot({
+      profiles: undefined, servers: undefined, credentials: new StaticCredentialReader({}),
+      claudeBaseEnv: { CLAUDE_CONFIG_DIR: local }, codexEnv: { CODEX_HOME: sharedCodex },
+      dshAgent: fakeAcpAgent(), agyAgent: fakeAgyAgent(), agyGeminiDir: join(root, "agy"),
+    });
+    // Only simulate the Windows login policy and settings. Keep native process handling during each Host start.
+    const readMode = modelAccounts.isolatedModelAccounts;
+    const policy = vi.spyOn(modelAccounts, "isolatedModelAccounts").mockImplementation((store) => readMode(store, "win32"));
+    function choose(host: RunningHost, next: boolean) {
+      const { config } = host.service;
+      vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+      try {
+        expect(config.settings().nextIsolatedModelAccounts).toBe(!next);
+        expect(() => config.updateSettings({ nextIsolatedModelAccounts: "yes" })).toThrow(/模型账号/);
+        const pending = config.updateSettings({ nextIsolatedModelAccounts: next });
+        expect(pending.nextIsolatedModelAccounts).toBe(next);
+        expect(!!pending.isolatedModelAccounts).toBe(!next);
+        expect(pending.claudeLocal.dir).toBe(next ? local : official);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+    try {
+      const first = await start();
+      expect(first.service.options.extensions?.sharedCodexHome).toBe(sharedCodex);
+      choose(first, true);
+      await first.shutdown();
+      const separate = await start();
+      expect(separate.service.options.extensions?.sharedCodexHome).toBeUndefined();
+      expect(separate.service.options.chatGpt).toBeTypeOf("function");
+      choose(separate, false);
+      await separate.shutdown();
+      const restored = await start();
+      expect(restored.service.options.extensions?.sharedCodexHome).toBe(sharedCodex);
+      expect(restored.service.options.chatGpt).toBeUndefined();
+      expect(restored.service.config.settings().claudeLocal.dir).toBe(local);
+      expect(readMode(restored.service.store, "darwin")).toBe(true);
+    } finally {
+      policy.mockRestore();
+    }
+  });
+
   it("writes host.json and a token, and refuses a second instance on the same data dir", async () => {
     const host = await boot();
     expect(readHostInfo(dataDir)).toMatchObject({ url: host.info.url, pid: process.pid });

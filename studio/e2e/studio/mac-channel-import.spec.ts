@@ -21,9 +21,55 @@ function relayStudio() {
   return launchStudio({ root, env: { AMO_STUDIO_CODEX: codex } });
 }
 
-test("Mac: preview, select and import multiple CC Switch plans once, without displaying a key", async () => {
-  test.skip(process.platform !== "darwin", "Mac 独立渠道");
-  const studio = await relayStudio();
+test("Windows model settings: independent logins are opt-in and CC Switch works without changing them", async ({}, info) => {
+  const studio = await launchStudio({ env: { CLAUDE_CONFIG_DIR: join(info.outputDir, "my-claude") } });
+  try {
+    const { app, page } = studio;
+    if (process.platform !== "win32") {
+      await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "Win32" }));
+      // Simulate the Windows Host's pending preference, keeping the test Host on its mock login.
+      await page.route("**/api/settings", async (route) => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), nextIsolatedModelAccounts: true } });
+      });
+      await page.reload();
+    }
+    await page.getByRole("button", { name: "设置" }).click();
+    const dialog = page.getByRole("dialog", { name: "设置" });
+    await dialog.getByRole("tab", { name: "模型" }).click();
+    await dialog.locator('[data-testid="channel-nav"][data-id="claude-subscription"]').click();
+    const isolation = dialog.getByTestId("isolate-model-accounts");
+    if (process.platform === "win32") {
+      await expect(isolation).not.toBeChecked();
+      await isolation.check();
+    }
+    await expect(isolation).toBeChecked();
+    await expect(dialog).toContainText("完全退出 Studio");
+    await screenshot(app, "studio", "windows-channel-logins", page);
+    await dialog.getByTestId("switch-open").click();
+    const modal = page.getByTestId("switch-import");
+    await expect(modal).toContainText("Windows 凭据管理器");
+    await expect(modal).toContainText("未找到本机 CC Switch 数据库");
+    const db = new DatabaseSync(join(studio.dataDir, "test-cc-switch.db"));
+    try {
+      db.exec("CREATE TABLE providers(id TEXT, app_type TEXT, name TEXT, is_current INTEGER, category TEXT, settings_config TEXT)");
+      db.prepare("INSERT INTO providers VALUES ('c', 'claude', '测试渠道', 1, 'custom', ?)").run(JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://relay.example", ANTHROPIC_API_KEY: "mock-only-key", ANTHROPIC_MODEL: "mock-sonnet" } }));
+    } finally {
+      db.close();
+    }
+    await modal.getByRole("button", { name: "刷新预览" }).click();
+    await modal.getByRole("checkbox", { name: "测试渠道" }).check();
+    await expect(modal).not.toContainText("mock-only-key");
+    await screenshot(app, "studio", "windows-channel-import", page);
+    await modal.getByTestId("switch-confirm").click();
+    await expect(dialog.getByTestId("credential-message")).toContainText("Windows 凭据管理器");
+    await expect(dialog.getByTestId("channel-title")).toHaveText("测试渠道");
+    expect((await studio.api<StudioSettings>("GET", "/api/settings")).isolatedModelAccounts).toBeFalsy();
+  } finally { await studio.close(); }
+});
+
+test("preview, select and import multiple CC Switch plans once, without displaying a key", async () => {
+  const studio = process.platform === "darwin" ? await relayStudio() : await launchStudio();
   try {
     const { page, app } = studio;
     const db = new DatabaseSync(join(studio.dataDir, "test-cc-switch.db"));
@@ -52,6 +98,7 @@ test("Mac: preview, select and import multiple CC Switch plans once, without dis
     const confirm = modal.getByTestId("switch-confirm");
     await expect(confirm).toHaveText("导入 0 个渠道");
     await expect(modal.getByRole("checkbox")).toHaveCount(3);
+    await expect(modal).toContainText(process.platform === "darwin" ? "macOS 钥匙串" : "Windows 凭据管理器");
     await expect(modal).not.toContainText(/mock-only-|不适用的 API/);
     const candidates = await studio.api<SwitchCandidate[]>("GET", "/api/channels/cc-switch");
     expect(JSON.stringify(candidates)).not.toContain("mock-only-");
@@ -74,7 +121,7 @@ test("Mac: preview, select and import multiple CC Switch plans once, without dis
     await plan("gpt-6.3-astra").check();
     await plan("mock-model").uncheck();
     expect(asked).toEqual([{ id: candidates[0]!.id }]);
-    await screenshot(app, "studio", "mac-switch-preview", page);
+    await screenshot(app, "studio", "switch-preview", page);
     await plan("开发 API fast").check();
     await plan("Claude Max API").check();
     await expect(confirm).toHaveText("导入 3 个渠道");
@@ -96,7 +143,7 @@ test("Mac: preview, select and import multiple CC Switch plans once, without dis
     expect(JSON.stringify(channels)).not.toContain("mock-only-");
     const state = await studio.api<StateSnapshot>("GET", "/api/state");
     expect(state.profiles.filter((p) => p.custom).map((p) => p.id)).toEqual(channels.map((c) => c.id));
-    await screenshot(app, "studio", "mac-switch-channels", page);
+    await screenshot(app, "studio", "switch-channels", page);
     await dialog.getByTestId("switch-open").click();
     await expect(modal.getByText("已导入", { exact: true })).toHaveCount(3);
     await expect(confirm).toBeDisabled();

@@ -6,9 +6,10 @@ import { z } from "zod";
 import type { ModelProfile, SkillEntry, SkillLibraryState, SkillRef, SkillSource } from "@amo-studio/protocol";
 import { HostError } from "../../core/shared.js";
 
-type Paths = { userHome: string; dataDir: string; changed?: () => void };
+export type ExtensionPaths = { userHome: string; dataDir: string; sharedCodexHome?: string; changed?: () => void };
 type Roots = Partial<Record<SkillSource, string>>;
-const component = /^[a-zA-Z0-9][\w.-]{0,127}$/;
+// Windows aliases trailing dots and device names even with an extension. Never address a Studio copy through an alias.
+const component = process.platform === "win32" ? /^(?!(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$))(?!.*\.$)[a-z0-9][\w.-]{0,127}$/i : /^[a-zA-Z0-9][\w.-]{0,127}$/;
 const ref = z.object({
   target: z.string(), folder: z.string().regex(component), revision: z.string(),
   source: z.enum(["enabled", "disabled", "system", "codex", "claude", "agents"]),
@@ -80,15 +81,15 @@ async function copyPackage(from: string, to: string) {
   await copy(from, to, 0);
 }
 
-/** Settings manages copies in the actual Codex profile homes and an isolated local Claude plugin. */
+/** Both login modes use the same Studio copies. Only the read-only built-ins come from the active Codex home. */
 export class SkillLibrary {
   private busy = false;
-  constructor(private readonly paths: () => Paths | undefined, private readonly profiles: () => readonly ModelProfile[]) {}
+  constructor(private readonly paths: () => ExtensionPaths | undefined, private readonly profiles: () => readonly ModelProfile[]) {}
 
   private context(id: string | null) {
     const paths = this.paths();
     if (!paths) throw new HostError("bad_request", "当前客户端不支持管理 Skills");
-    const { dataDir, userHome } = paths;
+    const { dataDir, userHome, sharedCodexHome } = paths;
     const targets = this.profiles().filter((p) => p.runtime === "codex" && component.test(p.id)).map((p) => ({ id: p.id, label: "Codex · " + p.label }));
     targets.push({ id: "claude", label: "Claude · 全部渠道" });
     const target = id ?? targets[0]!.id;
@@ -96,7 +97,7 @@ export class SkillLibrary {
     const enabled = target === "claude" ? join(dataDir, "extensions", "amo-studio", "skills") : join(dataDir, "codex", "isolated", "homes", target, "skills");
     const roots = {
       enabled, disabled: join(dataDir, "extensions", "disabled", target),
-      ...(target !== "claude" ? { system: join(enabled, ".system") } : {}),
+      ...(target !== "claude" ? { system: join(sharedCodexHome ? join(sharedCodexHome, "skills") : enabled, ".system") } : {}),
       codex: join(userHome, ".codex", "skills"), claude: join(userHome, ".claude", "skills"), agents: join(userHome, ".agents", "skills"),
     };
     return { paths, roots, targets, target };
@@ -109,7 +110,7 @@ export class SkillLibrary {
     for (const source of Object.keys(roots) as SkillSource[]) {
       const root = roots[source]!;
       try {
-        if (!external(source)) await safeDir(paths.dataDir, root);
+        if (!external(source)) await safeDir(source === "system" ? paths.sharedCodexHome ?? paths.dataDir : paths.dataDir, root);
         for (const folder of (await readdir(root)).sort()) {
           if (!component.test(folder)) continue;
           const dir = join(root, folder);
@@ -132,11 +133,11 @@ export class SkillLibrary {
     return { targets, target, entries, warnings };
   }
 
-  private async current(item: SkillRef, roots: Roots, base: string) {
+  private async current(item: SkillRef, roots: Roots, paths: ExtensionPaths) {
     const root = roots[item.source];
     if (!root) throw new HostError("not_found", "没有这个来源");
     const dir = join(root, item.folder);
-    if (!external(item.source)) await safeDir(base, dir);
+    if (!external(item.source)) await safeDir(item.source === "system" ? paths.sharedCodexHome ?? paths.dataDir : paths.dataDir, dir);
     const doc = await document(dir);
     if (doc.revision !== item.revision) throw new HostError("conflict", "文件已经变化，请刷新后重试");
     return { ...doc, dir };
@@ -147,7 +148,7 @@ export class SkillLibrary {
     if (!result.success) throw new HostError("bad_request", "请选择一个 Skill");
     const { roots, paths } = this.context(result.data.target);
     try {
-      const { text } = await this.current(result.data, roots, paths.dataDir);
+      const { text } = await this.current(result.data, roots, paths);
       return { text };
     } catch (e) {
       if (e instanceof HostError) throw e;
@@ -166,7 +167,7 @@ export class SkillLibrary {
       const base = paths.dataDir;
       if (item.action === "install" || item.action === "copy") {
         if (item.action === "copy" && !external(item.source)) throw new HostError("read_only", "仅支持从本机目录安装");
-        const from = item.action === "install" ? item.path : (await this.current(item, roots, base)).dir;
+        const from = item.action === "install" ? item.path : (await this.current(item, roots, paths)).dir;
         if (!isAbsolute(from)) throw new HostError("bad_request", "请选择含 SKILL.md 的文件夹");
         const src = await realpath(from);
         const doc = await document(src);
@@ -174,7 +175,7 @@ export class SkillLibrary {
         await safeDir(base, roots.enabled, true);
         await safeDir(base, roots.disabled, true);
         const dest = join(roots.enabled, name);
-        if (await exists(dest) || await exists(join(roots.disabled, name)) || (roots.system && await exists(join(roots.system, name))))
+        if (await exists(dest) || await exists(join(roots.disabled, name)) || (roots.system && (await exists(join(roots.system, name)) || await exists(join(roots.enabled, ".system", name)))))
           throw new HostError("conflict", "已有同名 Skill，未覆盖");
         const staging = await mkdtemp(join(base, ".skill-install-"));
         try {
@@ -187,7 +188,7 @@ export class SkillLibrary {
         }
       } else {
         if (item.source !== "enabled" && item.source !== "disabled") throw new HostError("read_only", "只能修改 Studio 内的副本");
-        const { dir } = await this.current(item, roots, base);
+        const { dir } = await this.current(item, roots, paths);
         if (item.action === "edit") {
           if (metadata(item.text).name !== item.folder) throw new HostError("bad_request", "name 需与目录名 " + item.folder + " 一致");
           const tmp = join(dir, ".SKILL-" + randomUUID());

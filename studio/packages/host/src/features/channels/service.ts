@@ -194,9 +194,10 @@ export class ChannelsFeature extends Feature {
     const config = this.run(() => balanceConfig(input.balance));
     if (!config) throw new HostError("bad_request", "先选一个余额查询方式");
     const baseUrl = typeof input.baseUrl === "string" && input.baseUrl.trim() ? input.baseUrl.trim() : (stored?.baseUrl ?? "");
-    if (process.platform === "darwin" && (stored?.kind ?? input.kind) === "dsh") {
+    const dsh = (stored?.kind ?? input.kind) === "dsh";
+    if (dsh) {
       this.run(() => {
-        validateModelUrl(baseUrl, "dsh");
+        validateModelUrl(baseUrl);
         validateDshBalance(baseUrl, config);
       });
       if (input.keyFrom) throw new HostError("bad_request", "请为 DeepSeek 渠道单独填写 Key");
@@ -209,7 +210,7 @@ export class ChannelsFeature extends Feature {
         ...(typeof input.accessToken === "string" ? { accessToken: input.accessToken } : {}),
       }),
     );
-    return askBalance({ profileId: id ?? "draft", baseUrl, config, ...secrets });
+    return askBalance({ profileId: id ?? "draft", baseUrl, config, ...secrets, sameOrigin: dsh });
   }
 
   switchModels(id: unknown) {

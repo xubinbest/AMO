@@ -208,6 +208,16 @@ describe("自动命名 parts", () => {
     ]);
   });
 
+  it("keeps a relay's x-api-key on the configured site when naming a task", async () => {
+    let options: RequestInit | undefined;
+    const target = { api: "messages", baseUrl: modelUrl, key: "test-only", model: "relay-model", auth: "both" } as const;
+    await askTitle(target, "系统", "对话", 20, 1000, async (_url, init) => {
+      options = init;
+      return Response.json(answer.body);
+    });
+    expect(options).toMatchObject({ redirect: "error", headers: { "x-api-key": "test-only" } });
+  });
+
   it("asks a Responses API for a Codex channel, with the bearer key only", async () => {
     asked.length = 0;
     answer = { status: 200, body: { output: [{ type: "message", content: [{ type: "output_text", text: "响应式标题" }] }] } };

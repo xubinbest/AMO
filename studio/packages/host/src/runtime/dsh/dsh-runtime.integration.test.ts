@@ -255,7 +255,7 @@ describe("DSH runtime", () => {
     expect(await dsh.backfillStats(0)).toBe(0);
   });
 
-  it.skipIf(process.platform !== "darwin")("Mac: isolates the desktop account, official key and multiple DSH channels from each other and the shell", async () => {
+  it("isolates the desktop account, official key and multiple DSH channels from each other and the shell", async () => {
     const file = join(root, ".credentials.yaml");
     writeFileSync(file, "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n");
     const host = await boot({ profiles: undefined, dshEnv: { ...process.env, DSH_HOME: root, DEEPSEEK_BASE_URL: "https://wrong.example", DEEPSEEK_API_KEY: "wrong" } });
@@ -279,6 +279,9 @@ describe("DSH runtime", () => {
       expect(choices.models[0]?.efforts).toContain("high");
       expect(await chat(channel.id)).toBe(`ENDPOINT base=https://${name}.example/anthropic key=key-${name} model=["deepseek-official","custom/${name}"]`);
     }
+    await expect(call(host, "POST", "/api/channels/balance-test", { id: a.id, kind: "codex", balance: { template: "general", url: "https://elsewhere.example" } })).rejects.toThrow(/同源/);
+    await expect(call(host, "POST", "/api/channels/balance-test", { id: a.id, baseUrl: "https://other.example", balance: { template: "general" } })).rejects.toThrow(/先保存渠道/);
+    await expect(call(host, "POST", "/api/channels/models-test", { id: a.id, baseUrl: "https://other.example" })).rejects.toThrow(/重新填写 Key/);
     await expect(call(host, "PATCH", `/api/channels/${a.id}`, { baseUrl: "https://other.example" })).rejects.toThrow(/重新填写 Key/);
     await call(host, "PATCH", `/api/channels/${a.id}`, { key: "" });
     await expect(chat(a.id)).rejects.toThrow(/还没有 Key/);
@@ -480,20 +483,21 @@ describe("DSH runtime", () => {
     writeFileSync(join(claudeDir, ".claude.json"), JSON.stringify({ mcpServers: { figma: { type: "http", url: "https://mcp.figma.com/mcp" }, "amo-relay": { command: "node" } } }));
     const host = await boot({ localClaudeHome: claudeDir });
     await call(host, "POST", "/api/mcp/servers", { name: "img", spec: { command: "npx", args: ["img-mcp"], env: { KEY: "k" } } });
-    // An SSE server DSH does not take (2026-11-09: it refused the whole session): left out, and the session says so.
+    // The gateway presents both stdio and SSE to DSH as HTTP. Figma still connects directly, so its SSE is skipped.
     await call(host, "POST", "/api/mcp/servers", { name: "canvas", spec: { type: "sse", url: "https://canvas.example/api/mcp/sse" } });
+    await call(host, "POST", "/api/mcp/servers", { name: "figma-sse", spec: { type: "sse", url: "https://figma.example/mcp/sse" } });
     const s = await start(host, "[[mcp-list]]");
     await idle(host, s.id);
-    expect(replies(await items(host, s.id))[0]).toBe("MCP-LIST amo:http,figma:http,img:stdio");
+    expect(replies(await items(host, s.id))[0]).toBe("MCP-LIST amo:http,canvas:http,figma:http,img:http");
     const told = (await items(host, s.id)).filter((i) => i.type === "notice" && i.message.includes("没带上 MCP"));
-    expect(told.map((i) => (i.type === "notice" ? i.message : ""))).toEqual([expect.stringContaining("canvas（SSE 连接）。DeepSeek 不支持这种连接方式")]);
+    expect(told.map((i) => (i.type === "notice" ? i.message : ""))).toEqual([expect.stringContaining("figma-sse（SSE 连接）。DeepSeek 不支持这种连接方式")]);
     const changed = await call<{ apply: string; entries: Array<{ name: string; on: boolean }> }>(host, "PUT", `/api/sessions/${s.id}/mcp`, { choices: { figma: false, "amo-relay": true } });
     expect(changed.apply).toBe("next-message");
     expect(Object.fromEntries(changed.entries.map((e) => [e.name, e.on]))).toMatchObject({ figma: false, "amo-relay": true, img: true });
     await call(host, "POST", `/api/sessions/${s.id}/messages`, { text: "[[mcp-list]]" });
     await until(() => items(host, s.id), (l) => replies(l).length === 2);
-    expect(replies(await items(host, s.id))[1]).toBe("MCP-LIST amo:http,amo-relay:stdio,img:stdio");
-    // Its process started again (the change), still without canvas: not said a second time.
+    expect(replies(await items(host, s.id))[1]).toBe("MCP-LIST amo:http,amo-relay:http,canvas:http,img:http");
+    // Its process started again (the change), still without figma-sse: not said a second time.
     expect((await items(host, s.id)).filter((i) => i.type === "notice" && i.message.includes("没带上 MCP"))).toHaveLength(1);
   });
 
@@ -503,7 +507,7 @@ describe("DSH runtime", () => {
     await call(host, "POST", "/api/mcp/servers", { name: "figma", spec: { type: "http", url: "https://unreachable.example/mcp" } });
     const s = await start(host, "[[mcp-list]]");
     await idle(host, s.id);
-    expect(replies(await items(host, s.id))[0]).toBe("MCP-LIST amo:http,img:stdio");
+    expect(replies(await items(host, s.id))[0]).toBe("MCP-LIST amo:http,img:http");
     const told = (await items(host, s.id)).filter((i) => i.type === "notice" && i.message.includes("没带上 MCP"));
     expect(told.map((i) => (i.type === "notice" ? i.message : ""))).toEqual([expect.stringContaining("figma（initial connection or tool synchronization failed）。DeepSeek 连不上它")]);
     // Another MCP choice starts its process again (session/resume): still without figma, and not said again.

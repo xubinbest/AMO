@@ -22,8 +22,6 @@ type Draft = {
   label: string;
   baseUrl: string;
   model: string;
-  /** DSH: the site's model names, one per line. */
-  models: string;
   /** DSH: 能看图 lit or put out by the person in this dialog; a name not here keeps what it was (imageChecked). */
   images: Record<string, boolean>;
   smallModel: string;
@@ -48,13 +46,12 @@ function draftOf(c: ModelChannel | null, kind: ChannelKind): Draft {
     label: c?.label ?? "",
     baseUrl: c?.baseUrl ?? "",
     model: c?.model ?? "",
-    models: (c?.models ?? []).join("\n"),
     images: {},
     smallModel: c?.smallModel ?? "",
     claudeAuth: c?.claudeAuth ?? "bearer",
     key: "",
     keyFrom: c?.keyFrom ?? null,
-    template: b?.template ?? "none",
+    template: c?.kind === "dsh" && b?.template === "deepseek" ? "none" : b?.template ?? "none",
     balanceUrl: b?.url ?? "",
     userId: b?.userId ?? "",
     accessToken: "",
@@ -64,11 +61,6 @@ function draftOf(c: ModelChannel | null, kind: ChannelKind): Draft {
     divisor: b?.divisor ? String(b.divisor) : "",
     unit: b?.unit ?? "",
   };
-}
-
-/** The model names typed for a DSH channel: one per line (commas and spaces also split). */
-export function modelLines(text: string): string[] {
-  return [...new Set(text.split(/[\s,，]+/).map((s) => s.trim()).filter(Boolean))];
 }
 
 /**
@@ -99,8 +91,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<FormErr | null>(null);
   const [test, setTest] = useState<ChannelBalance | null>(null);
-  const [siteModels, setSiteModels] = useState<string[] | null>(null);
-  const [selection, setSelection] = useState<string[] | null>(() => d.kind === "dsh" ? (isMac ? channel?.models ?? [] : null) : channel?.models ?? null);
+  const [selection, setSelection] = useState<string[] | null>(() => channel?.models ?? (d.kind === "dsh" ? [] : null));
   const [fetchOnOpen, setFetchOnOpen] = useState(false);
   const [sourceRevision, setSourceRevision] = useState(0);
   const first = useRef<HTMLInputElement>(null);
@@ -110,14 +101,17 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       // Discard results (including pending responses) for the previous address or credential.
       setSourceRevision((v) => v + 1);
       setFetchOnOpen(false);
+      setTest(null);
+    }
+    if (channel?.kind === "dsh" && patch.baseUrl !== undefined && patch.baseUrl !== d.baseUrl) {
+      patch.key = "";
+      patch.accessToken = "";
     }
     if (patch.kind && patch.kind !== d.kind) {
-      setSelection(isMac && patch.kind === "dsh" ? [] : null);
+      setSelection(patch.kind === "dsh" ? [] : null);
       patch.model = "";
-      patch.models = "";
       patch.images = {};
-      if (isMac && patch.kind === "dsh" && d.template === "deepseek") patch.template = "none";
-      setSiteModels(null);
+      if (patch.kind === "dsh" && d.template === "deepseek") patch.template = "none";
     }
     setD((cur) => ({ ...cur, ...patch }));
   };
@@ -126,10 +120,11 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
   const keyFromLabel = AMO_CHANNEL_KEYS.find((k) => k.id === d.keyFrom)?.label;
   const changedAddress = !!channel && channel.baseUrl !== d.baseUrl.trim().replace(/\/+$/, "");
   const canFetch = !!d.baseUrl.trim() && !!(d.key.trim() || (channel?.keySaved && !changedAddress));
-  const typed = d.kind === "dsh" && selection ? selection : modelLines(d.models);
+  const keepDshCatalog = channel?.kind === "dsh" && !channel.models?.length && !selection?.length;
   // Changing the key or label of an older channel is not a request to narrow its model list.
   const single = d.model.trim();
   const chosen = selection ?? (isMac && d.kind !== "dsh" && single && single !== channel?.model ? [single] : undefined);
+  const missingModel = (!!selection || (isMac && !editing)) && !chosen?.length && !keepDshCatalog;
   function choose(fetch: boolean) {
     setSelection(single ? [single] : []);
     setFetchOnOpen(fetch);
@@ -141,10 +136,9 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
     const input: ChannelInput = {
       label: d.label,
       baseUrl: d.baseUrl,
-      // DSH: the list's first name is the default; empty = DSH's built-in models.
-      model: d.kind === "dsh" ? null : d.model.trim() || null,
-      ...(chosen ? { models: chosen } : {}),
-      ...(d.kind === "dsh" ? { models: typed, imageModels: typed.filter((m) => imageChecked(m, d.images, channel)) } : {}),
+      // Older Windows DSH channels with no explicit list keep their catalog and default model.
+      ...(!keepDshCatalog ? { model: d.kind === "dsh" ? null : d.model.trim() || null, ...(chosen ? { models: chosen } : {}) } : {}),
+      ...(d.kind === "dsh" && selection?.length ? { imageModels: selection.filter((m) => imageChecked(m, d.images, channel)) } : {}),
       balance: balanceOf(d),
       ...(d.kind === "claude" ? { smallModel: d.smallModel.trim() || null, claudeAuth: d.claudeAuth } : {}),
       ...(d.key.trim() ? { key: d.key.trim() } : { keyFrom: d.keyFrom }),
@@ -185,27 +179,6 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
     }
   }
 
-  /** DSH: 从网址读取 — the names the site lists, to pick from. */
-  async function readModels() {
-    setSiteModels(null);
-    setError(null);
-    setBusy(true);
-    try {
-      const r = await call(link, "POST /api/channels/models-test", {}, {
-        ...(channel ? { id: channel.id } : {}),
-        baseUrl: d.baseUrl,
-        ...(d.key.trim() ? { key: d.key.trim() } : d.keyFrom ? { keyFrom: d.keyFrom } : {}),
-      });
-      setSiteModels(r.models);
-      if (!r.models.length) setError({ text: "网址回了一个空的模型列表" });
-    } catch (err) {
-      setError(formErr(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-  const toggleModel = (m: string) => set({ models: (typed.includes(m) ? typed.filter((x) => x !== m) : [...typed, m]).join("\n") });
-
   const tpl = BALANCE_TEMPLATES.find((t) => t.id === d.template);
   return (
     <Modal portal backdropClassName="confirm-backdrop" className="channel-modal" labelledBy="channel-title" testId="channel-dialog" onClose={onClose}>
@@ -241,7 +214,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
               spellCheck={false}
               value={d.key}
               onChange={(e) => set({ key: e.target.value })}
-              placeholder={changedAddress && isMac && d.kind === "dsh" ? "网址已更改，请重新填写 Key" : keyFromLabel ? `正在用${keyFromLabel}；粘贴新 Key 改用它` : channel?.keySaved ? "已保存；粘贴新 Key 以替换" : "sk-…"}
+              placeholder={changedAddress && d.kind === "dsh" ? "网址已更改，请重新填写 Key" : keyFromLabel ? `正在用${keyFromLabel}；粘贴新 Key 改用它` : channel?.keySaved ? "已保存；粘贴新 Key 以替换" : "sk-…"}
               aria-label="API Key"
               data-testid="channel-key"
             />
@@ -259,8 +232,8 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
             ))}
           </span>
         </label>
-        {isMac && d.kind === "dsh" && (
-          <span className="settings-hint" data-testid="channel-dsh-hint">请填支持 Anthropic Messages 的根地址，不是 OpenAI 的 /v1 地址。只保存勾选的型号，首个为默认；支持图片的型号请在下方点亮。</span>
+        {d.kind === "dsh" && (
+          <span className="settings-hint" data-testid="channel-dsh-hint">请填支持 Anthropic Messages 的 HTTPS 根地址或本机地址。{keepDshCatalog ? "不选型号时沿用 DSH 自带的型号。" : "只保存勾选的型号，首个为默认。"}支持图片的型号请在下方点亮。</span>
         )}
         {selection ? (
           <ChannelModelPicker key={sourceRevision} value={selection} onChange={setSelection} disabled={busy} fetchDisabled={!canFetch} fetchOnOpen={fetchOnOpen}
@@ -275,55 +248,20 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
             </div>
           </div>
         )}
-        {d.kind === "dsh" && (
-          <>
-            {!isMac && <div className="channel-field">
-              <span>模型</span>
-              <span className="channel-models">
-                <textarea
-                  className="field mono"
-                  rows={3}
-                  value={d.models}
-                  spellCheck={false}
-                  onChange={(e) => set({ models: e.target.value })}
-                  placeholder={"第三方叫这些模型的名字，一行一个，第一个是默认\n例如 deepseek/deepseek-v4-pro\n留空用 DSH 自带的（deepseek-v4-pro 等官方名字）"}
-                  aria-label="模型列表"
-                  data-testid="channel-models"
-                />
-                <button type="button" className="btn-ghost small" disabled={busy || !d.baseUrl.trim()} onClick={() => void readModels()} title="向网址要它的模型列表（GET 网址/v1/models），点选加进来" data-testid="channel-models-read">
-                  从网址读取
-                </button>
-              </span>
-            </div>}
-            {siteModels && siteModels.length > 0 && (
-              <div className="channel-site-models" role="group" aria-label="网址上的模型" data-testid="channel-site-models">
-                {siteModels.map((m) => (
-                  <button key={m} type="button" className="chip small mono" aria-pressed={typed.includes(m)} onClick={() => toggleModel(m)}>
-                    {m}
+        {d.kind === "dsh" && selection && selection.length > 0 && (
+          <div className="channel-field">
+            <span>能看图</span>
+            <span className="channel-images" role="group" aria-label="能看图的型号" data-testid="channel-image-models">
+              {selection.map((m) => {
+                const on = imageChecked(m, d.images, channel);
+                return (
+                  <button key={m} type="button" className="chip small mono" aria-pressed={on} title={on ? "能看图：DSH 会给它发图片；点一下取消" : "不收图片；这个型号能看图的话点亮它"} onClick={() => set({ images: { ...d.images, [m]: !on } })}>
+                    {on ? `✓ ${m}` : m}
                   </button>
-                ))}
-              </div>
-            )}
-            {/* 2026-11-11, the person: 渠道里标哪个型号能看图 — DSH sends pictures only to the names lit here. */}
-            {typed.length > 0 && (
-              <div className="channel-field">
-                <span>能看图</span>
-                <span className="channel-images" role="group" aria-label="能看图的型号" data-testid="channel-image-models">
-                  {typed.map((m) => {
-                    const on = imageChecked(m, d.images, channel);
-                    return (
-                      <button key={m} type="button" className="chip small mono" aria-pressed={on} title={on ? "能看图：DSH 会给它发图片；点一下取消" : "不收图片；这个型号能看图的话点亮它"} onClick={() => set({ images: { ...d.images, [m]: !on } })}>
-                        {on ? `✓ ${m}` : m}
-                      </button>
-                    );
-                  })}
-                </span>
-              </div>
-            )}
-            {!isMac && <span className="settings-hint" data-testid="channel-dsh-hint">
-              DSH 用 Anthropic 接口连 DeepSeek：网址要填第三方的 Anthropic 兼容地址（不是 /v1 的 OpenAI 接口）。第三方的模型名和官方不一样时（比如 deepseek/deepseek-v4-pro），在上面列出来，DSH 就按这些名字发请求。「能看图」里点亮的型号才能在会话里发图片：DeepSeek 能看图的是 DeepSeek-V4.1-Flash（官方名 deepseek-flash，填进来会自动点亮），第三方给它起了别的名字时自己点亮。
-            </span>}
-          </>
+                );
+              })}
+            </span>
+          </div>
         )}
         {d.kind === "claude" && (
           <>
@@ -353,13 +291,14 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
       <div className="channel-balance">
         <span className="settings-label">余额查询</span>
         <div className="settings-row" role="radiogroup" aria-label="余额查询方式">
-          {[{ id: "none" as const, label: "不查", hint: "不查询余额" }, ...BALANCE_TEMPLATES].filter((t) => !isMac || d.kind !== "dsh" || t.id !== "deepseek").map((t) => (
+          {[{ id: "none" as const, label: "不查", hint: "不查询余额" }, ...BALANCE_TEMPLATES].filter((t) => d.kind !== "dsh" || t.id !== "deepseek").map((t) => (
             <button key={t.id} type="button" role="radio" className="chip small" aria-checked={d.template === t.id} aria-pressed={d.template === t.id} title={t.hint} onClick={() => set({ template: t.id })} data-testid={`balance-${t.id}`}>
               {t.label}
             </button>
           ))}
         </div>
         {tpl && <span className="settings-hint">{tpl.hint}</span>}
+        {d.kind === "dsh" && tpl && <span className="settings-hint">{changedAddress ? "网址已更改，请先保存渠道再测试余额。原系统访问令牌不会沿用。" : "余额查询网址的协议、主机和端口须与渠道网址一致。"}</span>}
         {(d.template === "newapi" || d.template === "sub2api" || d.template === "openai" || d.template === "general") && (
           <label className="channel-field">
             <span>{d.template === "newapi" ? "面板网址" : "查询网址"}</span>
@@ -374,7 +313,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
             </label>
             <label className="channel-field">
               <span>系统访问令牌</span>
-              <input className="field" type="password" autoComplete="off" value={d.accessToken} onChange={(e) => set({ accessToken: e.target.value })} placeholder={channel?.accessTokenSaved ? "已保存；粘贴新令牌以替换" : "面板 → 个人设置 → 生成系统访问令牌"} aria-label="系统访问令牌" />
+              <input className="field" type="password" autoComplete="off" value={d.accessToken} onChange={(e) => set({ accessToken: e.target.value })} placeholder={changedAddress && d.kind === "dsh" ? "网址已更改，请重新填写令牌" : channel?.accessTokenSaved ? "已保存；粘贴新令牌以替换" : "面板 → 个人设置 → 生成系统访问令牌"} aria-label="系统访问令牌" />
             </label>
           </>
         )}
@@ -395,7 +334,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
         )}
         {d.template !== "none" && (
           <div className="settings-row">
-            <button type="button" className="btn-ghost small" disabled={busy} onClick={() => void runTest()} data-testid="balance-test">
+            <button type="button" className="btn-ghost small" disabled={busy || (d.kind === "dsh" && changedAddress)} onClick={() => void runTest()} data-testid="balance-test">
               测试查询
             </button>
             {test && (
@@ -413,7 +352,7 @@ export function ChannelDialog({ link, channel, kind = "claude", onClose, onSaved
         <button type="button" className="btn-ghost small" onClick={onClose}>
           取消
         </button>
-        <button type="button" className="btn-primary small" disabled={busy || !d.label.trim() || !d.baseUrl.trim() || ((!!selection || (isMac && !editing)) && !chosen?.length) || (isMac && d.kind === "dsh" && !canFetch)} onClick={() => void save()} data-testid="channel-save">
+        <button type="button" className="btn-primary small" disabled={busy || !d.label.trim() || !d.baseUrl.trim() || missingModel || (d.kind === "dsh" && !canFetch)} onClick={() => void save()} data-testid="channel-save">
           {editing ? "保存" : "添加"}
         </button>
       </div>

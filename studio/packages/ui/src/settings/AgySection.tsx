@@ -51,10 +51,11 @@ export function AgySection({ link }: { link: HostLink }) {
 
   const others = (status?.offered ?? []).filter((m) => !/^gemini/i.test(m.id));
   const current = status?.accounts.find((a) => a.id === status.current);
-  const cli = status?.officialCli;
+  const cli = status?.officialCli ?? status?.windowsCli;
+  const singleAccount = !!status?.officialCli;
   const [draftPath, setDraftPath] = useState<string | null>(null);
   const path = draftPath ?? cli?.path ?? "";
-  const locked = !!busy || current?.login?.state === "running";
+  const locked = !!busy || status?.accounts.some((a) => a.login?.state === "running");
   const savePath = (cliPath: string | null) => void act("path", async () => {
     const next = await call(link, "PUT /api/agy", {}, { cliPath });
     setDraftPath(null);
@@ -111,7 +112,7 @@ export function AgySection({ link }: { link: HostLink }) {
   return (
     <div className="dsh-section agy-section" data-testid="agy-section">
       <span className="settings-hint">
-        {cli ? "使用 Google 官方 Antigravity CLI（agy），与终端共用登录。" : status ? "用 Google 的 Antigravity CLI（agy）跑 Gemini，登录的是你自己的 Google 账号，用量算在这个账号上。运行中发的消息会排队，这一轮做完接着发；不能分支、不能在终端打开。权限：只读 = agy 的计划模式，可写 = 自动接受编辑（命令照样问你），完全访问 = 不再询问。" : null}
+        {singleAccount ? "使用 Google 官方 Antigravity CLI（agy），与终端共用登录。" : status ? "用 Google 的 Antigravity CLI（agy）跑 Gemini，登录的是你自己的 Google 账号，用量算在这个账号上。运行中发的消息会排队，这一轮做完接着发；不能分支、不能在终端打开。权限：只读 = agy 的计划模式，可写 = 自动接受编辑（命令照样问你），完全访问 = 不再询问。" : null}
       </span>
       <div className="settings-row" data-testid="agy-exe">
         <span className="settings-label">agy</span>
@@ -137,7 +138,7 @@ export function AgySection({ link }: { link: HostLink }) {
             <span className="settings-hint">由 AMO_STUDIO_AGY 指定：<code>{cli.path}</code></span>
           ) : (
             <div className="settings-row">
-              <input className="field" aria-label="agy 程序路径" placeholder="自动检测，或填写 agy 的绝对路径" value={path} disabled={locked} onChange={(e) => setDraftPath(e.target.value)} />
+              <input className="field" aria-label="agy 程序路径" placeholder={singleAccount ? "自动检测，或填写 agy 的绝对路径" : "自动检测，或填写 agy.exe 的完整路径"} value={path} disabled={locked} onChange={(e) => setDraftPath(e.target.value)} />
               {window.amo?.pickAgy && <button type="button" className="btn-ghost small" disabled={locked} onClick={async () => {
                 const picked = await window.amo?.pickAgy?.();
                 if (picked) savePath(picked);
@@ -145,7 +146,7 @@ export function AgySection({ link }: { link: HostLink }) {
               <button type="button" className="btn-ghost small" disabled={locked || !path.trim() || path.trim() === cli.path} onClick={() => savePath(path.trim())}>验证并保存</button>
             </div>
           )}
-          {!status.unavailable && current && (
+          {singleAccount && !status.unavailable && current && (
             <>
               <div className="settings-row" data-testid="agy-google">
                 <span className="settings-label">Google 账号</span>
@@ -160,7 +161,12 @@ export function AgySection({ link }: { link: HostLink }) {
           )}
         </>
       )}
-      {status && !cli && !status.unavailable && (
+      {message && (
+        <span className={message.error ? "form-error" : "settings-hint"} role={message.error ? "alert" : "status"}>
+          {message.text}
+        </span>
+      )}
+      {status && !singleAccount && !status.unavailable && (
         <>
           <span className="settings-label">Google 账号</span>
           <div className="claude-accounts" role="list" data-testid="agy-accounts">
@@ -227,7 +233,7 @@ export function AgySection({ link }: { link: HostLink }) {
       {status?.tier && !status.unavailable && (
         <div className="settings-row" data-testid="agy-tier">
           <span className="settings-label">套餐</span>
-          <span className="settings-hint" title={cli ? "官方 CLI 返回的套餐；额度在检查时读取。" : "agy 开会话时自己报的套餐名；额度剩多少在左下角（从 agy 自己的 /usage 读，设置 → 额度 里可以关）"}>
+          <span className="settings-hint" title={singleAccount ? "官方 CLI 返回的套餐；额度在检查时读取。" : "agy 开会话时自己报的套餐名；额度剩多少在左下角（从 agy 自己的 /usage 读，设置 → 额度 里可以关）"}>
             {status.tier}
           </span>
         </div>
@@ -249,11 +255,6 @@ export function AgySection({ link }: { link: HostLink }) {
         </>
       )}
       {status && !status.unavailable && !status.offered.length && <span className="settings-hint">agy 有哪些型号要「检查」一次（或开一个会话）才知道。</span>}
-      {message && (
-        <span className={message.error ? "form-error" : "settings-hint"} role={message.error ? "alert" : "status"}>
-          {message.text}
-        </span>
-      )}
     </div>
   );
 }

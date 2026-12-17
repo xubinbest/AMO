@@ -4,7 +4,7 @@ import type { HostLink } from "../host/client.js";
 import { CredentialMessage, useCredentials, type SettingsMessage } from "./CredentialsSection.js";
 import { PresetsSection } from "./PresetsSection.js";
 import { ChannelNavItem, ChannelPage, SCHEME, useChannels } from "./ChannelsSection.js";
-import { isMac } from "../lib/platform.js";
+import { isMac, vaultLabel } from "../lib/platform.js";
 import { SwitchImportDialog, ChatGptLogin } from "./SwitchImportDialog.js";
 import { ChannelDialog } from "./ChannelDialog.js";
 import { RouteDialog, RouteHealth } from "./RouteDialog.js";
@@ -87,9 +87,9 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
   return (
     <div className="models-layout">
       <nav className="models-nav" aria-label="渠道">
+        <button type="button" className="btn-ghost small switch-open" data-testid="switch-open" onClick={() => setImporting(true)}>从 CC Switch 导入</button>
         {isMac ? (
           <>
-            <button type="button" className="btn-ghost small switch-open" data-testid="switch-open" onClick={() => setImporting(true)}>从 CC Switch 导入</button>
             {(["codex", "claude", "dsh"] as const).map((kind) => (
               <Fragment key={kind}>
                 <span className="models-nav-group">{kind === "codex" ? "GPT" : kind === "dsh" ? "DeepSeek" : "Claude"}</span>
@@ -145,7 +145,7 @@ export function ModelsPage({ link, settings }: { link: HostLink; settings: Studi
           setImporting(false);
           reloadChannels();
           if (added[0]) setView({ kind: "channel", id: added[0].id });
-          setMessage({ text: [`已导入 ${added.length} 个渠道，密钥已保存到钥匙串。`, ...failed.map((f) => `${f.label}：${f.reason}`)].join(" "), error: !!failed.length });
+          setMessage({ text: [`已导入 ${added.length} 个渠道，密钥已保存到 ${vaultLabel}。`, ...failed.map((f) => `${f.label}：${f.reason}`)].join(" "), error: !!failed.length });
         }} />
       )}
       {routeDialog !== undefined && <RouteDialog link={link} channel={routeDialog} channels={channels} onClose={() => setRouteDialog(undefined)} onSaved={(c) => {

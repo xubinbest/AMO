@@ -46,6 +46,7 @@ import { TitlesFeature } from "./features/titles/service.js";
 import { PermissionsFeature } from "./features/permissions/service.js";
 import { ChatFilesFeature } from "./features/chatfiles/service.js";
 import { CliFeature } from "./features/cli/service.js";
+import type { ExtensionPaths } from "./features/cli/skills.js";
 import { DataFeature } from "./features/datamgmt/service.js";
 import { RetentionFeature } from "./features/retention/service.js";
 import { StatsFeature } from "./features/stats/service.js";
@@ -152,10 +153,10 @@ export class HostService extends EventEmitter<HostServiceEvents> {
       claudeAccounts?: ClaudeAccounts;
       /** The person's own model channels (设置 → 模型); `profiles` is its list. */
       channels?: ChannelRegistry;
-      /** Mac: the only CC Switch source (the HTTP client cannot name a file), and the isolated official Codex server. */
+      /** Only the Host can select a CC Switch database. */
       switchFile?: string;
-      /** Mac settings only. Never derive a scan or write root from a renderer-supplied profile or path. */
-      extensions?: { userHome: string; dataDir: string; changed?: () => void };
+      /** Never derive a scan or write root from a renderer-supplied profile or path. */
+      extensions?: ExtensionPaths;
       chatGpt?: (action: "check" | "login") => Promise<{ signedIn: boolean; authUrl?: string }>;
       /** DeepSeek on a DSH clone (stage 17): 设置 → 模型 →「检查」 runs through it. */
       dsh?: DshRuntime;

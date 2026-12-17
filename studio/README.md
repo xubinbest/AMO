@@ -34,6 +34,14 @@ Studio 的首次启动：
 
 换一台机器用开发版：装好 Node（24 LTS）和 Git，`git clone`（`master`）后双击 `studio/start-studio.cmd`。它会在依赖缺失或 `package-lock.json` 变了时 `npm ci`，再构建并打开 Studio；`start-studio.cmd -Install` 强制重装依赖，`start-studio.cmd -Stop` 停掉 Host。Codex 模型还要 `npm i -g @openai/codex`；Claude 订阅默认用本机 Claude Code 的登录（先在终端运行 `claude` 登录一次）；各通道的 Key 在 设置 → 模型 里填。
 
+## Windows 上的模型和扩展
+
+- **从 CC Switch 导入**。在「设置 → 模型」点击「从 CC Switch 导入」，从本机 CC Switch 4.x 的 `%USERPROFILE%\.cc-switch\cc-switch.db` 选择第三方 GPT、Claude 渠道和型号。渠道需要独立的 HTTPS 地址和 API Key，GPT 渠道还需要支持 Responses。只有查询上游型号或确认导入时才读取所选渠道的 Key。导入后 Key 存在 Windows 凭据管理器，Studio 不会修改 CC Switch 配置。
+- **单独登录**。GPT 和 Claude 默认沿用终端登录。在任一官方渠道勾选「在 Studio 单独登录 GPT 和 Claude」后，等正在运行的会话结束，完全退出 Studio 再打开。此时需重新登录，Codex 各渠道使用独立目录。切换前的会话可能要切回原设置才能继续。
+- **第三方 DeepSeek**。添加 DSH 方案时，填写兼容 Anthropic Messages 的 HTTPS 根地址或本机地址，填入该渠道自己的 Key，选择型号并标出支持图片的型号。旧渠道没有选过型号的，继续使用 DSH 自带的列表。
+- **Antigravity**。在渠道页可手选本机的 `agy.exe`，验证并保存后用于后续会话。也可恢复自动检测。
+- **Skills 和 MCP**。在「设置 → Skills」中安装和管理技能副本，不会改动原文件。共用终端配置时，若看不到新装的技能，请更新 Codex CLI。「设置 → MCP」可从本机扫描、导入服务，或为项目单独开关服务。Codex 使用全局配置，下一次启动 Codex 生效。
+
 ## 随 Studio 一起的两个小程序
 
 - **AMO 便签**（`packages/notes`）：独立进程，托盘图标，全局快捷键（默认 Ctrl+Shift+F12）。Studio 启动时会把它带起来（Portable 里是 `AMO Studio.exe --amo-app=notes`）；单独启动 `npm run notes`。设置在它自己的托盘菜单里。

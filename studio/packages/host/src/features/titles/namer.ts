@@ -84,6 +84,8 @@ export async function askTitle(target: NamerTarget, system: string, input: strin
   try {
     res = await fetchImpl(url, {
       method: "POST",
+      // A redirect can forward the custom x-api-key header to a different site.
+      ...(target.auth !== "bearer" ? { redirect: "error" as const } : {}),
       headers: { ...auth, "content-type": "application/json", ...(target.api === "messages" ? { "anthropic-version": "2023-06-01" } : {}) },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),

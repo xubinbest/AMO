@@ -1051,7 +1051,8 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   cliBusy(): boolean {
     // A process might be in initialize/session/new and not yet have a session ID.
     return this.cliProcesses.size > this.live.size || this.starting.size > 0 || this.checks.size > 0 || this.usageRuns.size > 0 ||
-      this.accounts.busyOf(AGY_DEFAULT_ACCOUNT)?.state === "running" || [...this.live].some(([id, live]) => this.working(id, live));
+      this.accounts.ids().some((id) => this.accounts.busyOf(id)?.state === "running") ||
+      [...this.live].some(([id, live]) => this.working(id, live) || live.queue.length || live.waiting.size);
   }
 
   private clearCliCache(): void {
@@ -1061,6 +1062,12 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
   resetCliState(): void {
     // Only idle sessions can be here. They resume with the newly selected executable on the next message.
     for (const id of [...this.live.keys()]) void this.release(id);
+    if (!this.accounts.cliOnly) {
+      // Windows accounts and their quotas, sign-ins and model selections are independent of the CLI installation.
+      this.store.deleteKv(AGY_OPTIONS_KEY);
+      for (const id of this.accounts.ids()) this.store.deleteKv(accountKey(AGY_CHECK_KEY, id));
+      return;
+    }
     this.clearCliCache();
     this.store.deleteKv(AGY_SIGN_IN_KEY);
     this.store.deleteKv(AGY_MODELS_KEY);
@@ -1087,16 +1094,12 @@ export class AgyRuntime extends RuntimeBase implements SessionRuntimeApi {
       args = ["acp"];
     }
     if (skip) args.push("--dangerously-skip-permissions");
-    if (this.accounts.cliOnly) {
-      const conn: AcpConnection = new AcpConnection({ command, args, cwd, env, privateStderr: true, label: "agy" }, (method, params) => this.onRequest(conn, method, params));
-      this.cliProcesses.add(conn);
-      conn.once("exit", () => this.cliProcesses.delete(conn));
-      return conn;
-    }
     if (home.geminiDir) args.push("--gemini-dir", home.geminiDir);
     const logFile = join(this.options.dir, "logs", `${label}.log`);
-    rotateLog(logFile);
-    const conn: AcpConnection = new AcpConnection({ command, args, cwd, env, logFile, label: "agy" }, (method, params) => this.onRequest(conn, method, params));
+    if (!this.accounts.cliOnly) rotateLog(logFile);
+    const conn: AcpConnection = new AcpConnection({ command, args, cwd, env, ...(this.accounts.cliOnly ? { privateStderr: true } : { logFile }), label: "agy" }, (method, params) => this.onRequest(conn, method, params));
+    this.cliProcesses.add(conn);
+    conn.once("exit", () => this.cliProcesses.delete(conn));
     return conn;
   }
 

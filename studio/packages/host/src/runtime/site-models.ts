@@ -48,7 +48,7 @@ async function readPage(res: Response): Promise<ModelPage | null> {
 export async function listSiteModels({ baseUrl, key, kind, claudeAuth }: ModelSource, timeoutMs = 10_000): Promise<string[]> {
   if (!key) throw new ChannelError("bad_request", "先填 API Key");
   const base = baseUrl.trim().replace(/\/+$/, "");
-  validateModelUrl(base, kind);
+  validateModelUrl(base);
   const headers: Record<string, string> = { accept: "application/json" };
   if (kind !== "claude" || claudeAuth !== "x-api-key") headers.authorization = `Bearer ${key}`;
   if (kind === "dsh" || (kind === "claude" && claudeAuth === "x-api-key")) headers["x-api-key"] = key;
