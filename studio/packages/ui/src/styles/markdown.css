@@ -7,6 +7,10 @@
 .md-code-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--text-dim); font-family: var(--font-code); }
 .md-copy { height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 5px; background: transparent; color: var(--text-dim); font-size: 11.5px; cursor: pointer; }
 .md-copy:hover { color: var(--text); }
+.md-code-head > span { margin-right: auto; }
+.md-code-head .md-copy + .md-copy { margin-left: 4px; }
+.md-diagram { overflow-x: auto; padding: 10px 6px; }
+.md-diagram img { display: block; margin: 0 auto; max-width: 100%; height: auto; }
 .md-table-wrap { overflow-x: auto; }
 .md-table { border-collapse: collapse; font-size: 13px; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; vertical-align: top; }

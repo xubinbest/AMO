@@ -1,8 +1,9 @@
-import { createContext, Fragment, lazy, memo, Suspense, useContext, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { createContext, Fragment, lazy, memo, Suspense, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { copyText } from "../host/client.js";
 import { languageForFence } from "./highlight.js";
 import { CodeTokens } from "./CodeTokens.js";
 import { useWorkerHighlight } from "./useWorkerHighlight.js";
+import { requestDiagram, type Diagram } from "./mermaid-client.js";
 
 // Safe markdown for agent replies: fenced code, headings, nested lists, tables, quotes, paragraphs, and inline
 // code / bold / italic / links / math. No raw HTML. Every block carries its
@@ -25,7 +26,7 @@ export interface ListNode {
 type ListLine = { indent: number; ordered: boolean; num: number; text: string; para?: true };
 
 export type Block = { start: number; end: number } & (
-  | { kind: "code"; lang: string; text: string }
+  | { kind: "code"; lang: string; text: string; closed: boolean }
   | { kind: "math"; text: string }
   | { kind: "heading"; level: number; text: string }
   | { kind: "list"; list: ListNode }
@@ -119,7 +120,7 @@ export function parseBlocks(source: string): Block[] {
       i++;
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i]!)) body.push(lines[i++]!);
       const last = Math.min(i, lines.length - 1);
-      blocks.push({ kind: "code", lang: fence[1] ?? "", text: body.join("\n"), start: offsets[first]!, end: lineEnd(last) });
+      blocks.push({ kind: "code", lang: fence[1] ?? "", text: body.join("\n"), closed: i < lines.length, start: offsets[first]!, end: lineEnd(last) });
       continue;
     }
     const mathEnd = displayMathEnd(lines, i);
@@ -352,18 +353,17 @@ function renderList(list: ListNode, inline: (text: string) => ReactNode[]) {
   );
 }
 
-const CodeBlock = memo(function CodeBlock({ lang, text }: { lang: string; text: string }) {
+function CodeFrame({ lang, text, action, children }: { lang: string; text: string; action?: ReactNode; children: ReactNode }) {
   const [copied, setCopied] = useState(false);
-  // Syntax colours (stage 12), from the highlight worker once the text rests (2026-10-20: on the window's thread, and
-  // again on every streamed token); plain until then, or when too long.
-  const lines = useWorkerHighlight(text, languageForFence(lang));
   return (
     <div className="md-codeblock">
       <div className="md-code-head">
         <span>{lang || "代码"}</span>
+        {action}
         <button
           type="button"
           className="md-copy"
+          title={action ? "复制源码" : undefined}
           onClick={() => {
             void copyText(text).then(() => {
               setCopied(true);
@@ -374,6 +374,17 @@ const CodeBlock = memo(function CodeBlock({ lang, text }: { lang: string; text: 
           {copied ? "已复制" : "复制"}
         </button>
       </div>
+      {children}
+    </div>
+  );
+}
+
+const CodeBlock = memo(function CodeBlock({ lang, text }: { lang: string; text: string }) {
+  // Syntax colours (stage 12), from the highlight worker once the text rests (2026-10-20: on the window's thread, and
+  // again on every streamed token); plain until then, or when too long.
+  const lines = useWorkerHighlight(text, languageForFence(lang));
+  return (
+    <CodeFrame lang={lang} text={text}>
       <pre className="md-pre" data-lang={lines ? (languageForFence(lang) ?? undefined) : undefined}>
         {lines
           ? text.replace(/\r\n?/g, "\n").split("\n").map((line, i, all) => (
@@ -384,7 +395,25 @@ const CodeBlock = memo(function CodeBlock({ lang, text }: { lang: string; text: 
             ))
           : text}
       </pre>
-    </div>
+    </CodeFrame>
+  );
+});
+
+const MermaidBlock = memo(function MermaidBlock({ text }: { text: string }) {
+  const [diagram, setDiagram] = useState<Diagram | null>(null);
+  const [source, setSource] = useState(false);
+  useEffect(() => requestDiagram(text, setDiagram), [text]);
+  const toggle = diagram && (
+    <button type="button" className="md-copy" onClick={() => setSource(!source)}>{source ? "查看图表" : "查看源码"}</button>
+  );
+  return (
+    <CodeFrame lang="mermaid" text={text} action={toggle}>
+      {diagram && !source ? (
+        <div className="md-diagram">
+          <img src={diagram.src} alt="Mermaid 图表" width={diagram.width} style={{ minWidth: diagram.width * 0.85 }} onError={() => setDiagram(null)} />
+        </div>
+      ) : <pre className="md-pre">{text}</pre>}
+    </CodeFrame>
   );
 });
 
@@ -426,7 +455,7 @@ function MarkdownBlocks({ blocks, highlights, previews }: { blocks: readonly Blo
           case "code":
             return (
               <div key={key} {...range} className="md-block">
-                <CodeBlock lang={b.lang} text={b.text} />
+                {b.closed && b.lang.toLowerCase() === "mermaid" ? <MermaidBlock key={b.text} text={b.text} /> : <CodeBlock lang={b.lang} text={b.text} />}
               </div>
             );
           case "heading":

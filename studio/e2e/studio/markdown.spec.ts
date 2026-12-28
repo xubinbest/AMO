@@ -107,6 +107,48 @@ test("renders Chinese fractions and inline math in replies, preserving code and 
   expect(await equation.evaluate((el) => el.scrollWidth > el.clientWidth && el.querySelector(".katex")!.getBoundingClientRect().left >= el.getBoundingClientRect().left)).toBe(true);
 });
 
+test("renders a Mermaid cycle, keeps its source available and falls back for incomplete syntax", async () => {
+  studio = await launchStudio({ taskSidebar: false });
+  const { page, app } = studio;
+  const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("alpha") });
+  const chart = `flowchart LR
+    A[异兽入侵] --> B[获得御灵石]
+    B --> C[召唤灵兽]
+    C --> D[灵兽升级与吞噬]
+    D --> E[战斗伤害提升]
+    E --> F[异兽伤害排名提高]
+    F --> G[获得更多御灵石]
+    G --> C`;
+  const invalid = "flowchart LR\nA --> B[";
+  const text = ["灵兽自身也形成了一个完整的自增强循环。", "", "```mermaid", chart, "```", "", "```mermaid", invalid, "```"].join("\n");
+  await studio.api("POST", "/api/tasks", { title: "灵兽养成循环", workspaceId: ws.id, firstSession: { profileId: "codex-mock", text } });
+  await page.getByTestId("task-card").first().click();
+  const reply = page.getByTestId("msg-agent").last();
+  const block = reply.locator(".md-codeblock").first();
+  const image = block.getByRole("img", { name: "Mermaid 图表" });
+  await expect(image).toBeVisible({ timeout: 30_000 });
+  await image.evaluate((el: HTMLImageElement) => el.decode());
+  const svg = decodeURIComponent((await image.getAttribute("src"))!);
+  expect(svg).toContain("召唤灵兽");
+  expect(svg).toContain("获得更多御灵石");
+  expect(svg).toContain('data-id="L_G_C_0"');
+  await expect(reply.locator(".md-pre")).toHaveText(invalid);
+  await reply.evaluate((el) => { el.style.width = "836px"; });
+  await screenshot(app, "studio", "markdown-mermaid-light", page);
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  await screenshot(app, "studio", "markdown-mermaid", page);
+  expect(await block.locator(".md-diagram").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+  await block.getByRole("button", { name: "复制" }).click();
+  await expect.poll(() => app.evaluate(() => (globalThis as { __amoCopied?: string[] }).__amoCopied)).toEqual([chart]);
+  await block.getByRole("button", { name: "查看源码" }).click();
+  await expect(block.locator(".md-pre")).toHaveText(chart);
+  await block.getByRole("button", { name: "查看图表" }).click();
+  await expect(image).toBeVisible();
+  await reply.evaluate((el) => { el.style.width = "240px"; });
+  expect(await block.locator(".md-diagram").evaluate((el) => el.scrollWidth > el.clientWidth && el.querySelector("img")!.getBoundingClientRect().left >= el.getBoundingClientRect().left)).toBe(true);
+});
+
 test("Ctrl+F finds text in the conversation", async () => {
   studio = await launchStudio();
   const { page, app } = studio;

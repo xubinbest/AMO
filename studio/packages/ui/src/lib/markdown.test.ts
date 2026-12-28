@@ -81,6 +81,17 @@ describe("parseBlocks", () => {
     expect(parseBlocks("```\npartial")).toMatchObject([{ kind: "code", lang: "", text: "partial" }]);
   });
 
+  it("waits for the closing Mermaid fence and preserves the source range for annotations", () => {
+    const text = "flowchart LR\nA --> B\nB --> A";
+    const partial = "```Mermaid\n" + text;
+    expect(parseBlocks(partial)).toMatchObject([{ kind: "code", lang: "Mermaid", text, closed: false }]);
+    const full = partial + "\n```";
+    const src = "循环\n" + full + "\n下一段";
+    const blocks = parseBlocks(src);
+    expect(blocks[1]).toMatchObject({ kind: "code", lang: "Mermaid", text, closed: true });
+    expect(slice(src, blocks[1]!)).toBe(full);
+  });
+
   it("keeps display formulas together across Markdown-like operators, with their source ranges", () => {
     const math = ["\\[", "每日购买体力=\\frac{800\\div(1+额外收益率)", "- 600}{5}", "\\]"].join("\n");
     const src = ["计算公式为：", math, "$$a * b * c$$", "结尾"].join("\n");
