@@ -12,7 +12,7 @@ import { launchStudio, screenshot, studioRoot, type Studio } from "../support/st
 // B from the task page; B's board shows it as a remote task; B's message runs on A's mock session and the reply comes
 // back; an approval waits on B (not on A's Focus) and B allows it, A's card follows; B starts a session on the one model
 // A allows; the relay goes away (B greys out, the draft stays, nothing is sent) and comes back (B catches up); A takes
-// the grant back and B says so.
+// the grant back and B hides the copy until A grants it again.
 
 const relay = (await import(pathToFileURL(join(studioRoot, "packages", "relay", "dist", "index.js")).href)) as typeof import("../../packages/relay/src/index.js");
 const account = (await import(pathToFileURL(join(studioRoot, "packages", "account", "dist", "index.js")).href)) as typeof import("../../packages/account/src/index.js");
@@ -21,9 +21,12 @@ let root = "";
 let store: InstanceType<typeof relay.RelayStore> | undefined;
 let server: Awaited<ReturnType<typeof relay.startRelayServer>> | undefined;
 const studios: Studio[] = [];
+const homes: string[] = [];
 
 test.afterEach(async () => {
   for (const s of studios.splice(0)) await s.close().catch(() => undefined);
+  // macOS stores the test accounts' credentials in Keychain, outside the temporary directory.
+  for (const dir of homes.splice(0)) await account.logout({ env: { AMO_HOME: dir } });
   await server?.close();
   store?.close();
   server = undefined;
@@ -35,6 +38,7 @@ test.afterEach(async () => {
 async function home(name: string, key: string, device: string): Promise<string> {
   const dir = join(root, `home-${name}`);
   await account.saveAccount({ server: server!.url, name, key }, { env: { AMO_HOME: dir } });
+  homes.push(dir);
   account.setDeviceName(device, { env: { AMO_HOME: dir } });
   return dir;
 }
@@ -283,20 +287,35 @@ test("A grants a task; B works in it, sees approvals A's Focus leaves to it, rid
   await expect(b.page.getByTestId("msg-agent").filter({ hasText: "B 断线时 A 说的" })).toBeVisible({ timeout: 60_000 });
   await screenshot(b.app, "studio", "remote-b-caught-up", b.page);
 
-  // A takes the grant back: B keeps the record and says the grant is gone.
+  // Revocation closes the open copy and removes it from every task surface, without deleting either record.
   await a.page.getByTestId("granted-revoke").click();
   await expect(a.page.getByTestId("granted-banner")).toHaveCount(0);
-  await expect(b.page.getByTestId("remote-banner")).toHaveAttribute("data-state", "revoked", { timeout: 30_000 });
-  await expect(b.page.getByTestId("remote-banner")).toContainText("授权已收回");
-  await expect(b.page.getByTestId("msg-agent").filter({ hasText: "B 断线时 A 说的" })).toBeVisible();
-  await screenshot(b.app, "studio", "remote-b-revoked", b.page);
-  await b.page.getByTestId("back").click();
-  await expect(b.page.getByTestId("task-card").filter({ hasText: "远程一起做的任务" })).toHaveAttribute("data-remote", "revoked");
+  await expect(b.page.getByTestId("column-review")).toBeVisible({ timeout: 30_000 });
+  await expect(b.page.getByTestId("task-title")).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+  await expect(b.page.getByTestId("scope-all").locator(".count")).toHaveText("0");
+  await expect(bFocus.getByTestId("focus-entry")).toHaveCount(0);
   await screenshot(b.app, "studio", "remote-b-board-revoked", b.page);
-  // Archived on B: the copy goes from B (back on the board), the task stays on A.
-  await b.page.getByTestId("task-card").filter({ hasText: "远程一起做的任务" }).click();
-  await b.page.getByTestId("task-archive").click();
-  await expect(b.page.getByTestId("task-card").filter({ hasText: "远程一起做的任务" })).toHaveCount(0);
-  await expect(b.page.getByTestId("column-doing")).toBeVisible();
+  const saved = await b.api<{ tasks: Task[]; sessions: Session[] }>("GET", "/api/state");
+  expect(saved.tasks.find((t) => t.id === task.id)?.remote?.state).toBe("revoked");
+  expect(saved.sessions.some((s) => s.id === session.id)).toBe(true);
   expect((await a.api<{ tasks: Task[] }>("GET", "/api/state")).tasks.find((t) => t.id === task.id)?.archivedAt).toBeNull();
+
+  await b.page.reload();
+  await expect(b.page.getByTestId("column-review")).toBeVisible();
+  await expect(card).toHaveCount(0);
+  await b.page.getByTestId("search-input").fill("远程一起做的任务");
+  await expect(b.page.getByTestId("search-results")).toContainText("没有找到");
+  await b.page.keyboard.press("Escape");
+  await b.page.getByTestId("topbar-remote").click();
+  await expect(b.page.getByTestId("remote-no-copies")).toBeVisible();
+  await b.page.keyboard.press("Escape");
+  await b.page.locator(".view-tabs").getByRole("button", { name: "列表", exact: true }).click();
+  await expect(b.page.getByTestId("list-total")).toHaveText("0 个任务");
+  await expect(row).toHaveCount(0);
+
+  // A new grant makes the same task and its sessions available again.
+  await a.api("POST", "/api/remote/grants", { taskId: task.id, account: "笔记本的我", device: (await b.api<RemoteState>("GET", "/api/remote")).device!.id });
+  await expect(row).toHaveCount(1, { timeout: 30_000 });
+  await expect(row.getByTestId("list-session")).toHaveCount(2);
 });

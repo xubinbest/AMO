@@ -407,7 +407,7 @@ export class RemoteCopies {
     this.publish({ type: "task.upserted", task: this.store.updateTask(taskId, { remote: { ...t.remote, state: "revoked", reason } }) });
   }
 
-  /** The pairing ended: every copy of that device's is revoked (readable until archived). */
+  /** The pairing ended. Keep the synced records and let Studio hide all copies from that device. */
   revokePeer(peer: DeviceRef, reason: string): void {
     for (const t of this.copies(peer)) this.revokeCopy(t.id, reason);
   }

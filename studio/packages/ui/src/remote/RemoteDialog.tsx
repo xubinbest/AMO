@@ -3,7 +3,7 @@ import { DEFAULT_REMOTE_SECURITY, isCommon, NO_REMOTE_PROJECTS, PEER_PRESENCE_LA
 import { call, HostApiError, type HostLink } from "../host/client.js";
 import { ConfirmDialog } from "../lib/ConfirmDialog.js";
 import { relativeTime } from "../lib/status.js";
-import { copyStatus, useRemote } from "./remote.js";
+import { copyStatus, REVOKE_HINT, useRemote } from "./remote.js";
 import { AskRows, IncomingTaskRequests } from "./RemoteRequests.js";
 import { IncomingProjects, ProjectSettings } from "./RemoteProjects.js";
 import { TeamPanel } from "./TeamPanel.js";
@@ -329,7 +329,7 @@ export function RemoteDialog({
                         <button type="button" className="btn-ghost small" onClick={() => onOpenTask(g.taskId)} disabled={!tasks.some((t) => t.id === g.taskId)} data-testid="remote-grant-open">
                           打开
                         </button>
-                        <button type="button" className="btn-ghost small danger" disabled={busy} title="那边保留已经同步的记录（只读），不能再操作这个任务" onClick={() => void run(() => call(link, "POST /api/remote/grants/revoke", {}, { taskId: g.taskId, account: g.account, device: g.device }), `已收回 ${g.name} 对「${taskTitle(g.taskId)}」的授权`)} data-testid="remote-revoke">
+                        <button type="button" className="btn-ghost small danger" disabled={busy} title={REVOKE_HINT} onClick={() => void run(() => call(link, "POST /api/remote/grants/revoke", {}, { taskId: g.taskId, account: g.account, device: g.device }), `已收回 ${g.name} 对「${taskTitle(g.taskId)}」的授权`)} data-testid="remote-revoke">
                           收回
                         </button>
                       </div>
@@ -539,11 +539,11 @@ export function RemoteDialog({
               const gone = remote.grants.filter((g) => g.account === unpairing.account && g.device === unpairing.device);
               return gone.length > 0 ? (
                 <li data-testid="remote-unpair-grants">
-                  同时收回授权给它的 {gone.length} 个任务：{gone.map((g) => `「${taskTitle(g.taskId)}」`).join("、")}。那边保留已经同步的记录（只读），任务在这台电脑上照常。
+                  同时收回授权给它的 {gone.length} 个任务：{gone.map((g) => `「${taskTitle(g.taskId)}」`).join("、")}。对方的 Studio 会隐藏这些任务和会话，已同步的记录仍保留在对方设备上。本机任务照常运行。
                 </li>
               ) : null;
             })()}
-            {remote.peers.some((p) => p.role === "guest" && p.account === unpairing.account && p.device === unpairing.device) && <li>它授权给这台电脑的远程任务会变成「授权已收回」，记录还能看。</li>}
+            {remote.peers.some((p) => p.role === "guest" && p.account === unpairing.account && p.device === unpairing.device) && <li>这台电脑会隐藏来自该设备的远程任务和会话，保留已同步的记录。</li>}
             <li>对方现在不在线的话，它下次连上服务器时就会知道。</li>
             <li>以后想再用，要重新发配对请求，再在被找的那台电脑上允许一次。</li>
           </ul>

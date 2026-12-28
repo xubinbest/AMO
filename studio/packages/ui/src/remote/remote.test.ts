@@ -90,8 +90,8 @@ describe("copyStatus", () => {
   });
 
   it("is revoked, saying why when it was not A taking it back", () => {
-    expect(copyStatus(task("revoked", "授权已收回"), state([peer(true)]), now)).toMatchObject({ state: "revoked", label: "授权已收回", blocked: "授权已收回：记录还能看，不能再发消息" });
-    expect(copyStatus(task("revoked", "配对已解除"), null, now)!.blocked).toBe("授权已收回（配对已解除）：记录还能看，不能再发消息");
+    expect(copyStatus(task("revoked", "授权已收回"), state([peer(true)]), now)).toMatchObject({ state: "revoked", label: "授权已收回", blocked: "授权已收回，不能再发消息" });
+    expect(copyStatus(task("revoked", "配对已解除"), null, now)!.blocked).toBe("授权已收回（配对已解除），不能再发消息");
   });
 
   it("lists the grants of a task on A", () => {

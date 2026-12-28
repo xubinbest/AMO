@@ -49,7 +49,7 @@ import { TowerSwitch, TowerView, useTracksOn, type TowerPickTarget } from "../tr
 import { cardWindowOpen, composerInWindow, roundChatTarget, useRoundWindows } from "../tracks/rounds.js";
 import { experimentalOn } from "../lib/features.js";
 import type { ReadPlace } from "./readPlace.js";
-import { copyStatus, grantsOf, useRemote } from "../remote/remote.js";
+import { copyStatus, grantsOf, REVOKE_HINT, useRemote } from "../remote/remote.js";
 import { MarkTag } from "../lib/MarkTag.js";
 import { TaskMarks } from "../lib/taskMarks.js";
 import { GrantDialog } from "./GrantDialog.js";
@@ -508,7 +508,7 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
               type="button"
               role="menuitem"
               disabled={busy}
-              title="那边保留已经同步的记录（只读），不能再操作这个任务"
+              title={REVOKE_HINT}
               onClick={() => {
                 setTaskMenu(null);
                 void run(() => call(link, "POST /api/remote/grants/revoke", {}, { taskId: task.id, account: g.account, device: g.device }), () => setToast({ text: `已收回 ${g.name} 的授权` }));
@@ -584,7 +584,7 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
             我也关心
           </label>
           {granted.map((g) => (
-            <button key={`${g.account}\n${g.device}`} type="button" className="btn-ghost small" disabled={busy} onClick={() => void run(() => call(link, "POST /api/remote/grants/revoke", {}, { taskId: task.id, account: g.account, device: g.device }), () => setToast({ text: `已收回 ${g.name} 的授权` }))} data-testid="granted-revoke">
+            <button key={`${g.account}\n${g.device}`} type="button" className="btn-ghost small" disabled={busy} title={REVOKE_HINT} onClick={() => void run(() => call(link, "POST /api/remote/grants/revoke", {}, { taskId: task.id, account: g.account, device: g.device }), () => setToast({ text: `已收回 ${g.name} 的授权` }))} data-testid="granted-revoke">
               收回{granted.length > 1 ? ` ${g.name}` : ""}
             </button>
           ))}

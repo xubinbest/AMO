@@ -206,7 +206,7 @@ export interface TaskRemote {
   device: string;
   /** A's device name, as last heard. */
   name: string;
-  /** active: granted; revoked: A took it back, or the pairing ended — readable here until archived, never reached again. */
+  /** active: granted; revoked: A took it back or the pairing ended. Studio hides the copy until a new grant. */
   state: "active" | "revoked";
   /** Why it was revoked, for the person. */
   reason?: string;
@@ -1068,7 +1068,7 @@ export interface RemoteRoutes {
   "POST /api/remote/reconnect": { req: void; res: RemoteState };
   /** Step 2: grants a task (and every session in it) to a device this computer allowed to pair. */
   "POST /api/remote/grants": { req: { taskId: Id; account: string; device: string }; res: RemoteState };
-  /** Step 2: takes a grant back (the device keeps what it has, readable, and reaches the task no more). */
+  /** Step 2: takes a grant back. The device keeps its synced records and stops accessing the original task. */
   "POST /api/remote/grants/revoke": { req: { taskId: Id; account: string; device: string }; res: RemoteState };
   /** Step 2: 远端允许的默认配置. */
   "PUT /api/remote/allowed": { req: RemoteAllowed; res: RemoteState };

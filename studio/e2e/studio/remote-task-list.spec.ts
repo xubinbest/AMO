@@ -18,9 +18,11 @@ let root = "";
 let store: InstanceType<typeof relay.RelayStore> | undefined;
 let server: Awaited<ReturnType<typeof relay.startRelayServer>> | undefined;
 const studios: Studio[] = [];
+const homes: string[] = [];
 
 test.afterEach(async () => {
   for (const s of studios.splice(0)) await s.close().catch(() => undefined);
+  for (const dir of homes.splice(0)) await account.logout({ env: { AMO_HOME: dir } });
   await server?.close();
   store?.close();
   server = undefined;
@@ -32,6 +34,7 @@ test.afterEach(async () => {
 async function home(name: string, key: string, device: string): Promise<string> {
   const dir = join(root, `home-${name}`);
   await account.saveAccount({ server: server!.url, name, key }, { env: { AMO_HOME: dir } });
+  homes.push(dir);
   account.setDeviceName(device, { env: { AMO_HOME: dir } });
   return dir;
 }
@@ -119,4 +122,17 @@ test("远程's task lists stop at 10 rows and scroll; the filter narrows them by
   await screenshot(b.app, "studio", "remote-list-copies", b.page);
   await bRemote.getByTestId("remote-task-filter").fill("清单任务 1");
   await expect(copies.getByTestId("remote-copy")).toHaveCount(2); // 10 and 11
+
+  // Unpairing revokes all twelve at once. The local task with the same title stays on B's board.
+  await b.api("POST", "/api/tasks", { title: "看日志的任务" });
+  await a.api("POST", "/api/remote/unpair", { account: peer.account, device: peer.device });
+  await expect(bRemote.getByTestId("remote-no-copies")).toBeVisible({ timeout: 30_000 });
+  await b.page.keyboard.press("Escape");
+  await b.page.locator(".view-tabs").getByRole("button", { name: "看板", exact: true }).click();
+  const cards = b.page.getByTestId("task-card");
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("看日志的任务");
+  await expect(cards.getByTestId("mark-remote")).toHaveCount(0);
+  await expect(b.page.getByTestId("scope-all").locator(".count")).toHaveText("1");
+  await screenshot(b.app, "studio", "remote-list-unpaired", b.page);
 });

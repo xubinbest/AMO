@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { experimentalEnabled, type HostEvent, type StateSnapshot } from "@amo-studio/protocol";
 import { call, discoverHost, loadState, type HostLink } from "./client.js";
 import { emitHostEvent, emitHostReconnect } from "./events.js";
@@ -45,6 +45,18 @@ export function applyEvent(state: StateSnapshot, e: HostEvent): StateSnapshot {
       // token (2026-10-20). eventSeq is only read when connecting, and a reconnect loads a fresh snapshot.
       return state;
   }
+}
+
+// Keep the full snapshot for event replay and re-grants. All windows, including Focus and search, see the same
+// projection on initial load and on live changes. An offline device still has its grants.
+export function withoutRevokedCopies(state: StateSnapshot): StateSnapshot {
+  const revoked = new Set(state.tasks.filter((t) => t.remote?.state === "revoked").map((t) => t.id));
+  if (!revoked.size) return state;
+  return {
+    ...state,
+    tasks: state.tasks.filter((t) => !revoked.has(t.id)),
+    sessions: state.sessions.filter((s) => !s.taskId || !revoked.has(s.taskId)),
+  };
 }
 
 export function useHostState() {
@@ -119,5 +131,9 @@ export function useHostState() {
     };
   }, [connect]);
 
-  return host;
+  return useMemo(() => {
+    if (host.kind !== "ready") return host;
+    const state = withoutRevokedCopies(host.state);
+    return state === host.state ? host : { ...host, state };
+  }, [host]);
 }

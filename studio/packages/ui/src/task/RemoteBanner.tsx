@@ -82,7 +82,7 @@ export function RemoteBanner({ task, copy, sessions, profiles, usage }: { task: 
   const title = copy.state === "revoked" ? "授权已收回" : copy.state === "offline" ? copy.label : `在 ${copy.name} 上运行`;
   const detail =
     copy.state === "revoked"
-      ? `${remote.reason && remote.reason !== "授权已收回" ? `${remote.reason}。` : `${copy.name} 收回了这个任务的授权。`}已经同步的记录还能看，不会再连回去。归档会清掉这台电脑上的副本。`
+      ? `${remote.reason && remote.reason !== "授权已收回" ? `${remote.reason}。` : `${copy.name} 收回了这个任务的授权。`}重新获得授权后，这个任务会再次显示。`
       : copy.state === "offline"
         ? `记录能看；现在不能发消息、不能审批，写好的消息留在输入框里。${copy.self ? "这台电脑连上团队服务器后" : `${copy.name} 回来后`}会自动重连，补齐这段时间的记录。`
         : `这是 ${remote.account} 的「${copy.name}」授权给这台电脑的任务：模型调用和命令都在那台电脑上。对话里的 HTML、Markdown 和图片可以点开看（从那台电脑取过来）；这台电脑发消息引出的那一轮里，agent 打开的查看包和 Review 在这里弹出来，可以看、批注；终端和其他操作要在那边用。`;

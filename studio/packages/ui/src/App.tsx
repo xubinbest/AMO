@@ -23,7 +23,7 @@ import { useSettings } from "./settings/useSettings.js";
 import { DevUiBar } from "./settings/DevUi.js";
 import { setQuickModels } from "./lib/recents.js";
 import { TopBar, useFocusToggle, ViewBar } from "./shell/TopBar.js";
-import { HOME, withOrigin, type View, type ViewContext, type ViewDef } from "./shell/views.js";
+import { backTo, HOME, withOrigin, type View, type ViewContext, type ViewDef } from "./shell/views.js";
 import { setListFilter, useListFilter } from "./board/listPrefs.js";
 import { useDraftReport } from "./shell/draftReport.js";
 import { scopeOfChips } from "./shell/filter.js";
@@ -322,7 +322,7 @@ export function App() {
   // A place come back to that is gone (a deleted task, an archived topic, a hidden or archived project).
   useEffect(() => {
     if (!ready) return;
-    if (view.kind === "task" && !ready.tasks.some((t) => t.id === view.taskId)) setShownView(HOME);
+    if (view.kind === "task" && !ready.tasks.some((t) => t.id === view.taskId)) setShownView(backTo(view.back).view);
     const gone =
       (scope.kind === "topic" && !ready.topics.some((t) => t.id === scope.id && !t.archivedAt)) ||
       (scope.kind === "workspace" && !isRemoteScope(scope.id) && (hidden?.has(scope.id) || !ready.workspaces.some((w) => w.id === scope.id && !w.archivedAt)));

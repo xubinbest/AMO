@@ -14,6 +14,8 @@ export function useRemote(link: HostLink | null): RemoteState | null {
   return remote;
 }
 
+export const REVOKE_HINT = "收回后，对方的 Studio 会隐藏这个任务和会话，已同步的记录仍保留在对方设备上。";
+
 /**
  * What waits for the person on the remote page: the dot on the top bar's 「远程」 (beside 设置 until 2026-10-29) —
  * pairing requests and requests for tasks to answer here (step 4), and refusals of this computer's requests not yet put
@@ -78,7 +80,7 @@ export function copySyncing(task: Task, remote: RemoteState | null): string | un
 export function copyStatus(task: Task, remote: RemoteState | null, now: number = Date.now()): CopyStatus | null {
   const r = task.remote;
   if (!r) return null;
-  if (r.state === "revoked") return { state: "revoked", name: r.name, label: "授权已收回", blocked: `授权已收回${r.reason && r.reason !== "授权已收回" ? `（${r.reason}）` : ""}：记录还能看，不能再发消息` };
+  if (r.state === "revoked") return { state: "revoked", name: r.name, label: "授权已收回", blocked: `授权已收回${r.reason && r.reason !== "授权已收回" ? `（${r.reason}）` : ""}，不能再发消息` };
   if (!remote) return { state: "unknown", name: r.name, label: `远程 · ${r.name}`, blocked: null };
   const peer = remote.peers.find((p) => p.account === r.account && p.device === r.device && p.role === "guest");
   const online = remote.connection.state === "online" && !!peer && peerPresence(peer, now) === "online";

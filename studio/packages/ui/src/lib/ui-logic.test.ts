@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { exampleItems, exampleSessions, type HostEvent, type SessionItem } from "@amo-studio/protocol";
+import { exampleItems, exampleSessions, exampleTasks, type HostEvent, type SessionItem } from "@amo-studio/protocol";
 import { applyItemEvent } from "../host/useSessionItems.js";
-import { applyEvent } from "../host/useHostState.js";
+import { applyEvent, withoutRevokedCopies } from "../host/useHostState.js";
 import { relativeTime, taskStatus } from "./status.js";
 
 describe("taskStatus", () => {
@@ -60,5 +60,23 @@ describe("applyEvent", () => {
     const state = { workspaces: [], topics: [], tasks: [], sessions: [exampleSessions[0]!], profiles: [], eventSeq: 3 };
     const delta = { seq: 10, type: "item.delta", sessionId: exampleSessions[0]!.id, itemId: "i-1", delta: "x" } as unknown as HostEvent;
     expect(applyEvent(state, delta)).toBe(state);
+  });
+});
+
+describe("withoutRevokedCopies", () => {
+  it("hides a revoked copy and its sessions until the next grant, keeping local tasks and other grants on the same device", () => {
+    const remote = { account: "a", device: "d", name: "A", grantedAt: "", profiles: [], allowed: [], state: "active" as const };
+    const revoked = { ...exampleTasks[0]!, remote: { ...remote, state: "revoked" as const } };
+    const active = { ...exampleTasks[0]!, id: "still-active", remote };
+    const local = exampleTasks[1]!;
+    const visible = [active.id, local.id, null].map((taskId, i) => ({ ...exampleSessions[0]!, id: `visible-${i}`, taskId }));
+    const state = { workspaces: [], topics: [], tasks: [revoked, active, local], sessions: [...exampleSessions, ...visible], profiles: [], eventSeq: 3 };
+    expect(withoutRevokedCopies(state)).toMatchObject({ tasks: [active, local], sessions: visible });
+
+    const late = applyEvent(state, { seq: 4, type: "session.upserted", session: { ...exampleSessions[0]!, id: "late" } });
+    expect(withoutRevokedCopies(late).sessions).toEqual(visible);
+    const restored = applyEvent(late, { seq: 5, type: "task.upserted", task: { ...revoked, remote } });
+    expect(withoutRevokedCopies(restored)).toBe(restored);
+    expect(restored.sessions.map((s) => s.id)).toEqual([...state.sessions.map((s) => s.id), "late"]);
   });
 });
