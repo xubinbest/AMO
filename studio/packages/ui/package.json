@@ -15,6 +15,7 @@
     "@fontsource-variable/noto-sans-sc": "^5.3.1",
     "@fontsource-variable/noto-serif-sc": "^5.3.1",
     "@shikijs/langs": "4.4.3",
+    "katex": "0.19.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "shiki": "4.4.3",

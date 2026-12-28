@@ -57,7 +57,7 @@ test("a line at each reply's right: left click reads down to a block, right clic
   // The round over before the next message: sent while it still runs, 「好的，收到」 goes into that round, whose reply is
   // then not a finished round's and has no line (seen 2 of 3 runs on 11-25, plans/maintenance.md).
   await expect(page.getByRole("button", { name: "发送" })).toBeVisible({ timeout: 30_000 });
-  await studio.api("POST", `/api/sessions/${session.id}/messages`, { text: "好的，收到" });
+  await studio.api("POST", `/api/sessions/${session.id}/messages`, { text: "好的，收到\n\\[\n掉落率=\\frac{掉落次数}{总次数}\n\\]" });
   await expect(replies).toHaveCount(3, { timeout: 30_000 });
   await expect(page.getByRole("button", { name: "发送" })).toBeVisible({ timeout: 30_000 });
 
@@ -67,6 +67,9 @@ test("a line at each reply's right: left click reads down to a block, right clic
 
   await studio.api("PUT", "/api/settings", { experimentalFeatures: ["review-progress"] });
   await expect(page.getByTestId("read-rail")).toHaveCount(3, { timeout: 15_000 });
+  // The whole display formula counts as one block after the paragraph, including when the view is remeasured.
+  await expect(replies.nth(2).locator(".katex-display .mfrac")).toBeVisible();
+  await expect(replies.nth(2).getByTestId("read-seg")).toHaveCount(2);
   const long = replies.nth(1);
   await expect(long.getByTestId("read-marks")).toHaveAttribute("data-of", "9");
   const segs = long.getByTestId("read-seg");
@@ -151,8 +154,9 @@ test("a line at each reply's right: left click reads down to a block, right clic
   await expect(long.getByTestId("read-seg").nth(7)).toHaveAttribute("data-flag", "true");
 
   // A narrow conversation: the line still beside the text and inside the round, 读到这里 a notch on the line (no room for its words).
-  const size = await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows().find((x) => x.isVisible())!;
+  // Test windows stay hidden on macOS, so identify the window by the page being measured.
+  const main = await app.browserWindow(page);
+  const size = await main.evaluate((w) => {
     const [width, height] = w.getSize();
     w.setSize(width! - 180, height!);
     return { width: width!, height: height! };
@@ -171,13 +175,13 @@ test("a line at each reply's right: left click reads down to a block, right clic
   await expect(page.getByTestId("read-preview")).toHaveCount(0);
   await screenshot(app, "studio", "review-progress-narrow", page);
   // A wide one: 读到这里 written out on the tab beside the line.
-  await app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows().find((x) => x.isVisible())!.setSize(s.width + 480, s.height), size);
+  await main.evaluate((w, s) => w.setSize(s.width + 480, s.height), size);
   await expect.poll(async () => (await box(page.getByTestId("thread"))).width).toBeGreaterThan(900);
   await long.getByTestId("read-at").evaluate((el) => el.scrollIntoView({ block: "center" }));
   await expect.poll(async () => (await box(long.getByTestId("read-at"))).width).toBeGreaterThan(40);
   await page.mouse.move(5, 500);
   await screenshot(app, "studio", "review-progress-wide", page);
-  await app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows().find((x) => x.isVisible())!.setSize(s.width, s.height), size);
+  await main.evaluate((w, s) => w.setSize(s.width, s.height), size);
 
   // The next message carries the new 「!」 to the AI — and the one after it does not again.
   const lastAsk = async () => (await studio!.api<Array<{ type: string; text?: string }>>("GET", `/api/sessions/${session.id}/items`)).filter((i) => i.type === "user").at(-1)!.text ?? "";

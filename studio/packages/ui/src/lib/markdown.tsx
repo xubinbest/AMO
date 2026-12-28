@@ -1,11 +1,11 @@
-import { createContext, Fragment, memo, useContext, useMemo, useState, type ComponentType, type ReactNode } from "react";
+import { createContext, Fragment, lazy, memo, Suspense, useContext, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { copyText } from "../host/client.js";
 import { languageForFence } from "./highlight.js";
 import { CodeTokens } from "./CodeTokens.js";
 import { useWorkerHighlight } from "./useWorkerHighlight.js";
 
 // Safe markdown for agent replies: fenced code, headings, nested lists, tables, quotes, paragraphs, and inline
-// code / bold / italic / links. Everything is rendered as React text, never as HTML. Every block carries its
+// code / bold / italic / links / math. No raw HTML. Every block carries its
 // [start, end) range in the source so annotations can anchor to it (stage 2).
 
 export interface ListItem {
@@ -26,6 +26,7 @@ type ListLine = { indent: number; ordered: boolean; num: number; text: string; p
 
 export type Block = { start: number; end: number } & (
   | { kind: "code"; lang: string; text: string }
+  | { kind: "math"; text: string }
   | { kind: "heading"; level: number; text: string }
   | { kind: "list"; list: ListNode }
   | { kind: "table"; header: string[]; rows: string[][] }
@@ -35,6 +36,21 @@ export type Block = { start: number; end: number } & (
 
 const LIST_ITEM = /^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/;
 const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+/** A standalone formula can contain lines like "- 600" or "> 0" that would otherwise start Markdown blocks.
+ * Don't consume subsequent code samples or a new formula while the closing delimiter is still missing. */
+function displayMathEnd(lines: string[], first: number): number {
+  const start = lines[first]!.trimStart();
+  const close = start.startsWith("\\[") ? "\\]" : start.startsWith("$$") ? "$$" : null;
+  if (!close) return -1;
+  for (let i = first; i < lines.length; i++) {
+    const line = i === first ? start.slice(2) : lines[i]!.trimStart();
+    if (i !== first && (line.startsWith("```") || line.startsWith("\\["))) return -1;
+    const at = line.indexOf(close);
+    if (at >= 0) return line.slice(at + 2).trim() ? -1 : i;
+  }
+  return -1;
+}
 
 function splitRow(line: string): string[] {
   let body = line.trim();
@@ -106,6 +122,14 @@ export function parseBlocks(source: string): Block[] {
       blocks.push({ kind: "code", lang: fence[1] ?? "", text: body.join("\n"), start: offsets[first]!, end: lineEnd(last) });
       continue;
     }
+    const mathEnd = displayMathEnd(lines, i);
+    if (mathEnd >= 0) {
+      flush();
+      const start = offsets[i]!, end = lineEnd(mathEnd);
+      blocks.push({ kind: "math", text: src.slice(start, end).trim(), start, end });
+      i = mathEnd;
+      continue;
+    }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flush();
@@ -175,7 +199,20 @@ export function parseBlocks(source: string): Block[] {
   return blocks;
 }
 
-const INLINE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(!\[[^\]]*\]\([^)\s]+\))|(\[[^\]]+\]\([^)\s]+\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+// Match math in the same pass as code so whichever opens first owns its contents. A single $ is common in prices and shell examples.
+const INLINE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(!\[[^\]]*\]\([^)\s]+\))|(\[[^\]]+\]\([^)\s]+\))|(?<!\\)(\\\([^\n]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+
+// Keep KaTeX and its fonts out of the initial load for conversations without math.
+const MathFormula = lazy(() => import("./MathFormula.js"));
+
+function formula(source: string, key?: number) {
+  if (!source.slice(2, -2).trim()) return source;
+  return (
+    <Suspense key={key} fallback={source}>
+      <MathFormula source={source} />
+    </Suspense>
+  );
+}
 
 /**
  * Where an image of the Markdown loads from (2026-10-29: the viewer gives one, for pictures beside the file — a remote
@@ -266,7 +303,8 @@ function inlineNodes(text: string, pictures: ReactNode[], preview?: PreviewRefer
       const Tag = m[2] ? "strong" : "em";
       const n = m[2] ? 2 : 1;
       out.push(<Tag key={key++}>{inlineNodes(token.slice(n, -n), pictures, preview, inLink)}</Tag>);
-    } else if (inLink) out.push(token);
+    } else if (m[6]) out.push(formula(token, key++));
+    else if (inLink) out.push(token);
     else if (m[4]) {
       const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(token)!;
       const alt = image[1]!, src = image[2]!;
@@ -379,6 +417,12 @@ function MarkdownBlocks({ blocks, highlights, previews }: { blocks: readonly Blo
         const range = { "data-src-start": b.start, "data-src-end": b.end, ...(marked ? { "data-annotated": "" } : {}) };
         const key = `${b.start}-${b.kind}`;
         switch (b.kind) {
+          case "math":
+            return (
+              <div key={key} {...range} className="md-block">
+                {formula(b.text)}
+              </div>
+            );
           case "code":
             return (
               <div key={key} {...range} className="md-block">

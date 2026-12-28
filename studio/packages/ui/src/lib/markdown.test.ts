@@ -81,6 +81,25 @@ describe("parseBlocks", () => {
     expect(parseBlocks("```\npartial")).toMatchObject([{ kind: "code", lang: "", text: "partial" }]);
   });
 
+  it("keeps display formulas together across Markdown-like operators, with their source ranges", () => {
+    const math = ["\\[", "每日购买体力=\\frac{800\\div(1+额外收益率)", "- 600}{5}", "\\]"].join("\n");
+    const src = ["计算公式为：", math, "$$a * b * c$$", "结尾"].join("\n");
+    const blocks = parseBlocks(src.replaceAll("\n", "\r\n"));
+    expect(kinds(blocks)).toEqual(["paragraph", "math", "math", "paragraph"]);
+    expect(blocks.map((b) => slice(src, b))).toEqual(["计算公式为：", math, "$$a * b * c$$", "结尾"]);
+    expect(blocks[1]).toMatchObject({ text: math });
+  });
+
+  it("leaves unfinished formulas and fenced examples alone", () => {
+    const src = ["\\[", "x +", "```tex", "\\[x\\]", "$$y$$", "```", "\\[z\\]"].join("\n");
+    expect(parseBlocks(src)).toMatchObject([
+      { kind: "paragraph", text: "\\[\nx +" },
+      { kind: "code", text: "\\[x\\]\n$$y$$" },
+      { kind: "math", text: "\\[z\\]" },
+    ]);
+    expect(kinds(parseBlocks("$$\nx\n\n# 标题"))).toEqual(["paragraph", "heading"]);
+  });
+
   it("treats html as plain text", () => {
     expect(parseBlocks("<script>alert(1)</script>")).toMatchObject([{ kind: "paragraph", text: "<script>alert(1)</script>" }]);
   });

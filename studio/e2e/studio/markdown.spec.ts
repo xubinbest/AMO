@@ -75,6 +75,38 @@ test("a bold Markdown link opens a relative HTML file with a Chinese name in the
   await expect(viewer.frameLocator('[data-testid="viewer-html"]').getByRole("heading")).toHaveText("分阶段养成目标");
 });
 
+test("renders Chinese fractions and inline math in replies, preserving code and invalid TeX", async () => {
+  studio = await launchStudio();
+  const { page, app } = studio;
+  const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: studio.workspace("alpha") });
+  const tex = String.raw`每日购买体力=\frac{800\div(1+额外收益率)-600}{5}`;
+  const text = ["计算公式为：", "", "\\[", tex, "\\]", "", "当 \\(r = 0\\) 时，结果为 40。", "", "示例 `\\(r = 0\\)`，价格 $10 到 $20。", "", "\\[\\frac{1}\\]"].join("\n");
+  await studio.api("POST", "/api/tasks", { title: "公式排版", workspaceId: ws.id, firstSession: { profileId: "codex-mock", text } });
+  await page.getByTestId("task-card").first().click();
+
+  const reply = page.getByTestId("msg-agent").last();
+  const equation = reply.getByRole("math", { name: tex });
+  await expect(equation.locator(".mfrac")).toBeVisible({ timeout: 30_000 });
+  await expect(equation).toContainText("每日购买体力");
+  await expect(equation).toContainText("额外收益率");
+  await expect(equation).toContainText("÷");
+  await expect(reply.locator(".katex")).toHaveCount(2);
+  await expect(reply.locator(".md-code")).toHaveText("\\(r = 0\\)");
+  await expect(reply).toContainText("价格 $10 到 $20");
+  await expect(reply).toContainText("\\[\\frac{1}\\]");
+  await page.evaluate(async () => {
+    document.documentElement.dataset.theme = "dark";
+    await document.fonts.ready;
+  });
+  await screenshot(app, "studio", "markdown-math", page);
+  await page.getByRole("button", { name: "复制回复" }).click();
+  await expect.poll(() => app.evaluate(() => (globalThis as { __amoCopied?: string[] }).__amoCopied)).toEqual(["MOCK: " + text]);
+
+  // On a narrow pane the formula should scroll internally with its left edge still reachable.
+  await reply.evaluate((el) => { el.style.width = "220px"; });
+  expect(await equation.evaluate((el) => el.scrollWidth > el.clientWidth && el.querySelector(".katex")!.getBoundingClientRect().left >= el.getBoundingClientRect().left)).toBe(true);
+});
+
 test("Ctrl+F finds text in the conversation", async () => {
   studio = await launchStudio();
   const { page, app } = studio;

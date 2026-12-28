@@ -11,4 +11,9 @@
 .md-table { border-collapse: collapse; font-size: 13px; }
 .md-table th, .md-table td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; vertical-align: top; }
 .md-table th { background: var(--panel-raised); font-weight: 600; }
+.md-math { white-space: pre-wrap; }
+.md-math .katex { font-size: 1.12em; }
+.md-math .cjk_fallback { font-family: var(--font-ui); font-size: 0.9em; }
+.md-math-display { display: block; overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
+.md-math-display .katex-display { margin: 0; width: max-content; min-width: 100%; }
 a.md-link { cursor: pointer; }
