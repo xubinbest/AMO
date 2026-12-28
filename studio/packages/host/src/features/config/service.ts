@@ -102,7 +102,9 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
       if (o.chips !== undefined && (!Array.isArray(o.chips) || o.chips.length > 20)) throw new HostError("bad_request", "chips must be a list of at most 20");
       const chips: FilterChip[] = ((o.chips as unknown[] | undefined) ?? []).map((c) => {
         const x = c && typeof c === "object" ? (c as Record<string, unknown>) : {};
-        if (!["workspace", "group", "topic", "status"].includes(x.kind as string) || typeof x.value !== "string" || !x.value || x.value.length > 80) throw new HostError("bad_request", "chips are { kind: workspace | group | topic | status, value, neg? }");
+        // A remote project filter combines the account, device and project id.
+        const max = x.kind === "workspace" && typeof x.value === "string" && x.value.startsWith("remote:") ? 256 : 80;
+        if (!["workspace", "group", "topic", "status"].includes(x.kind as string) || typeof x.value !== "string" || !x.value || x.value.length > max) throw new HostError("bad_request", "chips are { kind: workspace | group | topic | status, value, neg? }");
         return { kind: x.kind as FilterChip["kind"], value: x.value, ...(x.neg === true ? { neg: true } : {}) };
       });
       if (!chips.length && !text) throw new HostError("bad_request", "a quick filter needs chips or text");

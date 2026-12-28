@@ -197,3 +197,4 @@
 .tl-squad-state.on { color: var(--running-text); }
 .tl-squad-state[data-needs] { color: var(--attention); font-weight: 600; }
 .tl-squad-more { margin-left: 34px; max-width: calc(100% - 40px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-remote-project { flex: none; max-width: 28%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-cap); color: var(--primary); }

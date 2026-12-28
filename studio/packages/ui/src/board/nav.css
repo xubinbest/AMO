@@ -43,7 +43,7 @@
 .nav-item:hover .pin-btn, .pin-btn:focus-visible { opacity: 1; }
 .pin-btn[aria-pressed="true"] { color: var(--attention); }
 .pin-btn[aria-pressed="true"] svg { fill: currentColor; }
-.nav-item:hover .nav-row .count, .nav-item:has(.pin-btn:focus-visible) .nav-row .count { visibility: hidden; }
+.nav-item:has(.pin-btn):hover .nav-row .count, .nav-item:has(.pin-btn:focus-visible) .nav-row .count { visibility: hidden; }
 .nav-more { border: none; background: none; padding: 4px 8px; text-align: left; font-size: var(--fs-cap); color: var(--text-faint); cursor: pointer; }
 .nav-more:hover { color: var(--text); }
 
@@ -141,3 +141,4 @@
 .scope-nav.collapsed .spacer { flex: 1; }
 /* 画布审阅: questions waiting on the topic's canvas. */
 .nav-asking { flex: none; padding: 0 5px; border-radius: 999px; background: var(--attention-bg); border: 1px solid var(--attention); color: var(--attention); font-size: 11px; font-weight: 600; line-height: 16px; }
+.nav-remote-head { margin-top: 6px; padding: 3px 6px; color: var(--primary); font-size: var(--fs-cap); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

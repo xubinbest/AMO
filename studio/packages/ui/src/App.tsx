@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState, useRef } from "react";
 import { OPEN_SETTINGS_EVENT } from "./mcp/shared.js";
 import type { Session } from "@amo-studio/protocol";
 import type { Scope } from "./board/Board.js";
+import { CreatedProjects, isRemoteScope, useCreatedProjectFeed } from "./remote/createdProjects.js";
 import { ScopeNav } from "./board/ScopeNav.js";
 import { useHostState } from "./host/useHostState.js";
 import type { Passage } from "./host/client.js";
@@ -144,6 +145,7 @@ export function App() {
   const deskLead = useDeskLead(host.kind === "ready" ? { link: host.link, state: host.state } : null, deskTask, (next) => setView(next));
   // 远程 (2026-10-29): the top bar's button — 「远程 · N 在线」, a dot while something waits.
   const remoteState = useRemote(host.kind === "ready" ? host.link : null);
+  const remoteProjects = useCreatedProjectFeed(host.kind === "ready" ? host.link : null, remoteState);
   // 值守 (2026-10-31): kept live for the top bar, its dialog and the marks on tasks and sessions.
   useDraftReport(host.kind === "ready" ? host.link : null);
   useDutyWatch(host.kind === "ready" ? host.link : null);
@@ -186,7 +188,7 @@ export function App() {
       return task ? { topicId: task.topicId ?? "none", workspaceId: task.workspaceId, taskId: task.id } : {};
     }
     if (scope.kind === "topic") return { topicId: scope.id };
-    return scope.kind === "workspace" ? { workspaceId: scope.id } : {};
+    return scope.kind === "workspace" && !isRemoteScope(scope.id) ? { workspaceId: scope.id } : {};
   };
   useMarksShortcut(marksTarget);
   // 外部打开 Review (2026-10-18): another tool asked the Host (POST /api/review/open); this window opens the review window.
@@ -309,7 +311,7 @@ export function App() {
     if (view.kind === "task" && !ready.tasks.some((t) => t.id === view.taskId)) setShownView(HOME);
     const gone =
       (scope.kind === "topic" && !ready.topics.some((t) => t.id === scope.id && !t.archivedAt)) ||
-      (scope.kind === "workspace" && !ready.workspaces.some((w) => w.id === scope.id && !w.archivedAt));
+      (scope.kind === "workspace" && !isRemoteScope(scope.id) && !ready.workspaces.some((w) => w.id === scope.id && !w.archivedAt));
     if (gone) setScope({ kind: "all" });
   }, [ready, view, scope]);
 
@@ -356,7 +358,7 @@ export function App() {
     if (lost) openSessionWindow(lost.id);
   };
   const scopeName =
-    scope.kind === "topic" ? (state.topics.find((t) => t.id === scope.id)?.title ?? "") : scope.kind === "workspace" ? (state.workspaces.find((w) => w.id === scope.id)?.name ?? "") : "";
+    scope.kind === "topic" ? (state.topics.find((t) => t.id === scope.id)?.title ?? "") : scope.kind === "workspace" ? (state.workspaces.find((w) => w.id === scope.id)?.name ?? remoteProjects.find((p) => p.scopeId === scope.id)?.name ?? "") : "";
   const ctx: ViewContext = {
     link,
     state,
@@ -392,6 +394,7 @@ export function App() {
 
   return (
     <FeaturesProvider disabled={disabled}>
+    <CreatedProjects.Provider value={remoteProjects}>
     <div className="app">
       <TopBar
         mark={mascot?.src}
@@ -542,6 +545,7 @@ export function App() {
         />
       )}
     </div>
+    </CreatedProjects.Provider>
     </FeaturesProvider>
   );
 }

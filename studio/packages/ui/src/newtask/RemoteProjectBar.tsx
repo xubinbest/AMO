@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
+import { createPortal } from "react-dom";
 import type { RemoteProjectAsk, RemoteProjectOffer } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
 import type { RemoteTarget } from "./remoteTargets.js";
-import { RemoteDirectory } from "./RemoteDirectory.js";
+import { DirectoryTree } from "../folders/DirectoryTree.js";
 
 /** The caller chooses one name. No folder picker or path from this machine goes to the other computer. */
-export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
+export function RemoteProjectBar({ link, target, offer, busy, onRequest, directoryPanel }: {
+  directoryPanel: HTMLDivElement | null;
   link: HostLink;
   target: RemoteTarget;
   offer: RemoteProjectOffer;
@@ -14,12 +16,20 @@ export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
 }) {
   const [mode, setMode] = useState<RemoteProjectAsk["mode"] | null>(null);
   const [browsing, setBrowsing] = useState(false);
+  const [parent, setParent] = useState<string[]>([]);
+  const { account, device } = target;
+  const { revision } = offer;
+  const load = useCallback((parts: string[], page: number) =>
+    call(link, "POST /api/remote/project-directory", {}, { account, device, revision, parts, page }),
+    [link, account, device, revision, offer.latest?.state, offer.latest?.id]);
+  const destination = [offer.label, ...parent].join(" / ");
   const [name, setName] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [sent, setSent] = useState<string | null>(null);
   const { latest } = offer;
   const waiting = latest?.state === "pending";
+  const requested = latest && [...(latest.parent ?? []), latest.name].join(" / ");
   const auto = mode === "new" && offer.auto;
   const change = (next: typeof mode) => {
     setError("");
@@ -33,7 +43,7 @@ export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
     setSending(true);
     onRequest("sending");
     try {
-      const r = await call(link, "POST /api/remote/project", {}, { account: target.account, device: target.device, revision: offer.revision, mode, name: name.trim() });
+      const r = await call(link, "POST /api/remote/project", {}, { account: target.account, device: target.device, revision, mode, name: name.trim(), ...(mode === "new" && parent.length ? { parent } : {}) });
       setMode(null);
       setSent(r.id);
       onRequest(r.id);
@@ -47,8 +57,9 @@ export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
   return (
     <div className="remote-project-bar" data-testid="remote-project-bar">
       <div className="pick-row">
-        <span className="pick-lab">根目录</span>
-        <strong>{offer.label}</strong>
+        <span className="pick-lab">新建到</span>
+        <strong data-testid="remote-destination">{destination}</strong>
+        {!!parent.length && <button type="button" className="link-btn" disabled={sending} onClick={() => setParent([])}>选回根目录</button>}
         <span className="drawer-note">由 {target.name} 指定</span>
         {offer.browse !== undefined && (
           <button type="button" className="link-btn primary" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)} data-testid="remote-project-browse">{browsing ? "收起目录" : "查看目录"}</button>
@@ -57,8 +68,11 @@ export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
         <button type="button" className="chip" disabled={waiting || busy || sending} aria-pressed={mode === "new"} onClick={() => change(mode === "new" ? null : "new")} data-testid="remote-project-new">+ 新建项目</button>
         {!!offer.folders.length && <button type="button" className="chip" disabled={waiting || busy || sending} aria-pressed={mode === "existing"} onClick={() => change(mode === "existing" ? null : "existing")} data-testid="remote-project-existing">添加已有项目</button>}
       </div>
-      {browsing && (offer.browse ? (
-        <RemoteDirectory link={link} target={target} offer={offer} />
+      {browsing && (offer.browse ? directoryPanel && createPortal(
+        <DirectoryTree label={offer.label} title="远程目录" load={load} close={() => setBrowsing(false)}
+          selected={offer.subfolders ? parent : undefined} select={offer.subfolders && !sending ? setParent : undefined}
+          note={offer.subfolders ? "点文件夹名选择新建位置，点箭头展开或收起。" : "远端版本只支持在根目录新建项目。"} />,
+        directoryPanel,
       ) : (
         <span className="drawer-note" role="status">请在 {target.name} 的「远程 → 远程设置 → 远程创建项目」里为这台设备勾选「允许查看目录」并保存。</span>
       ))}
@@ -79,11 +93,11 @@ export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
         </div>
       )}
       {error && <span className="form-error" role="alert">{error}</span>}
-      {waiting ? <span className="drawer-note" role="status">「{latest.name}」等待 {target.name} 在「远程」中确认，确认后会加入项目列表。</span>
+      {waiting ? <span className="drawer-note" role="status">「{requested}」等待 {target.name} 在「远程」中确认，确认后会加入项目列表。</span>
         : !mode && sent && latest?.id !== sent ? <span className="drawer-note" role="status">已发送，正在更新项目列表…</span>
-        : !mode && latest?.state === "refused" ? <span className="remote-draft-problem" role="status">「{latest.name}」的申请已被拒绝。</span>
-        : !mode && latest?.state === "revoked" ? <span className="drawer-note" role="status">「{latest.name}」的申请或单独授权已撤销。</span>
-        : !mode && latest?.state === "approved" && sent === latest.id && <span className="remote-draft-notice" role="status">「{latest.name}」已添加到 {target.name}。</span>}
+        : !mode && latest?.state === "refused" ? <span className="remote-draft-problem" role="status">「{requested}」的申请已被拒绝。</span>
+        : !mode && latest?.state === "revoked" ? <span className="drawer-note" role="status">「{requested}」的申请或单独授权已撤销。</span>
+        : !mode && latest?.state === "approved" && sent === latest.id && <span className="remote-draft-notice" role="status">「{requested}」已添加到 {target.name}。</span>}
     </div>
   );
 }

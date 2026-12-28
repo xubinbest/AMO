@@ -14,7 +14,7 @@ import { TaskAsks, TaskRequests } from "./requests.js";
 import { LocalTeam, type EmbeddedRelay } from "./local-team.js";
 import { modelPick } from "./model-choice.js";
 import { RemoteCreates } from "./create.js";
-import { RemoteProjectRoot } from "./project-root.js";
+import { listDirectory, localRoot, RemoteProjectRoot } from "./project-root.js";
 import { sendAlong, UploadInbox } from "./uploads.js";
 import { RemoteUsageCopies, RemoteUsageSender } from "./usage.js";
 
@@ -325,7 +325,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
     if (running) return void running.then(reply);
     const work = this.answerFrame(f).then((answer) => {
       // Never replay a listing after the owner withdrew permission.
-      if (f.kind !== REMOTE_KINDS.projectDirectory) this.answered.remember(f.from, f.id, answer);
+      if (f.kind !== REMOTE_KINDS.projectDirectory && f.kind !== REMOTE_KINDS.taskDirectory) this.answered.remember(f.from, f.id, answer);
       this.inflight.delete(key);
       return answer;
     });
@@ -350,7 +350,20 @@ export class RemoteFeature extends Feature<RemoteUses> {
       }
     };
     // 远程创建 (2026-10-29): what the device may pick, and the task made here now.
+    if (f.kind === REMOTE_KINDS.projectUnder) return said(() => {
+      if (!Array.isArray(body.parent) || !body.parent.length) throw new HostError("bad_request", "请重新选择创建位置");
+      return this.projectRoot.receive(f.from, body);
+    });
     if (f.kind === REMOTE_KINDS.project) return said(() => this.projectRoot.receive(f.from, body));
+    if (f.kind === REMOTE_KINDS.taskDirectory) {
+      return listDirectory(() => {
+        const taskId = typeof body.taskId === "string" ? body.taskId : "";
+        this.grants.grantFor(f.from, taskId);
+        const task = this.store.getTask(taskId);
+        if (!task || task.remote || task.archivedAt) throw new HostError("not_found", "任务已不可用");
+        return this.projectRoot.createdRoot(f.from, task.workspaceId);
+      }, body).then((listing): Answer => ({ kind: REMOTE_KINDS.ok, body: listing }), failed);
+    }
     if (f.kind === REMOTE_KINDS.projectDirectory) return this.projectRoot.directory(f.from, body).then((listing): Answer => ({ kind: REMOTE_KINDS.ok, body: listing }), failed);
     if (f.kind === REMOTE_KINDS.catalog) return said(() => this.creates.serveCatalog(f.from));
     if (f.kind === REMOTE_KINDS.createTemplates) return said(() => ({ templates: this.creates.templates(f.from, body.workspaceId) }));
@@ -755,8 +768,22 @@ export class RemoteFeature extends Feature<RemoteUses> {
 
   async requestProject(peer: DeviceRef, input: Record<string, unknown>): Promise<RemoteProjectResult> {
     const p = this.creatable(peer);
-    const { revision, mode, name } = input;
+    const { revision, mode, name, parent } = input;
+    // An older owner ignores extra fields on rt.project and would create in the wrong folder.
+    if (parent !== undefined) return this.copies.ask<RemoteProjectResult>(peer, REMOTE_KINDS.projectUnder, { revision, mode, name, parent }, 30_000, `${p.name} 不在线`);
     return this.copies.ask<RemoteProjectResult>(peer, REMOTE_KINDS.project, { revision, mode, name }, 30_000, `${p.name} 不在线`);
+  }
+
+  async taskDirectory(task: Task, input: Record<string, unknown>): Promise<RemoteProjectDirectory> {
+    const { parts, page } = input;
+    if (!task.remote) return listDirectory(() => {
+      const ws = this.store.getWorkspace(task.workspaceId);
+      if (!ws) throw new HostError("not_found", "找不到任务项目");
+      return localRoot(ws.path);
+    }, input);
+    const { account, device, state } = task.remote;
+    if (state !== "active" || task.archivedAt) throw new HostError("read_only", "任务授权已收回");
+    return this.copies.ask<RemoteProjectDirectory>({ account, device }, REMOTE_KINDS.taskDirectory, { taskId: task.id, parts, page });
   }
 
   async projectDirectory(peer: DeviceRef, input: Record<string, unknown>): Promise<RemoteProjectDirectory> {

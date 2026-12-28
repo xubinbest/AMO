@@ -38,6 +38,11 @@ const catalog = (patch: Partial<RemoteCatalog> = {}): RemoteCatalog => ({
 });
 
 describe("remote targets", () => {
+  it("distinguishes same-name projects in different folders without a path", () => {
+    const c = catalog({ projects: ["ws-12345678abc", "ws-98765432abc"].map((id) => ({ id, name: "Demo", lastUsed: null })) });
+    expect(catalogProjectChoices(c, null).map((p) => p.name)).toEqual(["Demo #12345678", "Demo #98765432"]);
+  });
+
   it("offers only devices that allowed this computer, once each, online first", () => {
     const s = state([peer("甲", "owner", true), peer("乙", "guest", false), peer("丙", "guest", true), peer("丙", "owner", true)]);
     expect(remoteTargets(s, now).map((t) => [t.name, t.presence])).toEqual([

@@ -58,6 +58,7 @@ export function remoteRoutes(service: HostService): Route[] {
       return service.remote.state();
     }),
     route("POST /api/remote/project", ({ body }) => service.remote.requestProject(peer(body), obj(body))),
+    route("POST /api/tasks/:id/directory", ({ params, body }) => service.remote.taskDirectory(service.requireTask(params.id!), obj(body)), { remoteCopy: "forward" }),
     route("POST /api/remote/project-directory", ({ body }) => service.remote.projectDirectory(peer(body), obj(body))),
     route("PUT /api/remote/security", ({ body }) => service.remote.setSecurity(body)),
     route("PUT /api/remote/usage-share", ({ body }) => {

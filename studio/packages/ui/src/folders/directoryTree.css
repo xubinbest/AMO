@@ -1,0 +1,30 @@
+.dir-dock { display: flex; flex: none; min-height: 0; }
+.dir-panel { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--border); background: var(--bg-nav); font-size: var(--fs-sm); max-width: 40vw; }
+.dir-heading { display: flex; align-items: center; gap: 4px; padding: 10px 10px 10px 16px; border-bottom: 1px solid var(--border); }
+.dir-note, .dir-foot { padding: 9px 14px; overflow-wrap: anywhere; color: var(--text-dim); font-size: var(--fs-cap); }
+.dir-foot { border-top: 1px solid var(--border); }
+.dir-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px; overscroll-behavior: contain; }
+.dir-branch { min-width: 100%; width: max-content; }
+.dir-children { margin-left: 11px; padding-left: 5px; border-left: 1px solid var(--border); }
+.dir-line, .dir-file, .dir-folder, .dir-pages { display: flex; align-items: center; min-height: 28px; gap: 6px; white-space: pre; }
+.dir-line { border-radius: var(--r-m); gap: 0; }
+.dir-line:hover, .dir-heading button:hover { background: var(--panel-raised); }
+.dir-line[data-selected] { background: var(--tint); color: var(--primary); font-weight: 600; }
+.dir-arrow, .dir-folder { border: none; background: transparent; cursor: pointer; color: inherit; font: inherit; padding: 0; }
+.dir-arrow { width: 22px; height: 28px; font-size: 11px; color: var(--text-dim); }
+.dir-arrow:hover { color: var(--primary); }
+.dir-folder { flex: 1; padding-right: 8px; }
+.dir-folder svg, .dir-tick { color: var(--primary); }
+.dir-tick { margin-left: auto; padding-left: 8px; }
+.dir-file { padding: 0 8px 0 22px; color: var(--text-dim); user-select: text; }
+.dir-file svg { width: 15px; }
+.dir-message { padding: 6px 12px; max-width: 210px; overflow-wrap: anywhere; }
+.dir-pages button:disabled { opacity: .45; }
+.draft-body { flex: 1; display: flex; min-height: 0; position: relative; }
+.draft-body .draft-wrap { min-width: 0; }
+.draft-directory { display: flex; }
+.task-body { position: relative; }
+@media (max-width: 1080px) {
+  .dir-dock { position: absolute; inset: 0 0 0 auto; z-index: 5; box-shadow: -6px 0 16px var(--shadow-soft); }
+  .dir-panel { max-width: min(80vw, 380px); }
+}

@@ -136,9 +136,9 @@ test("the task list: tiers, marks, the filter box, quick tags, pins, archiving w
   await todoRow.getByTestId("list-pin").click();
   await expect(list.getByTestId("tier-pinned").getByTestId("list-row")).toHaveCount(1);
 
-  // Several ticked (Ctrl click) and archived at once; 撤销 brings them back.
-  await list.locator(`[data-task-id="${t.common.task.id}"] .tl-main`).click({ modifiers: ["Control"] });
-  await list.locator(`[data-task-id="${t.quiet.task.id}"] .tl-main`).click({ modifiers: ["Control"] });
+  // Several ticked (Cmd/Ctrl click) and archived at once; 撤销 brings them back.
+  await list.locator(`[data-task-id="${t.common.task.id}"] .tl-main`).click({ modifiers: ["ControlOrMeta"] });
+  await list.locator(`[data-task-id="${t.quiet.task.id}"] .tl-main`).click({ modifiers: ["ControlOrMeta"] });
   await expect(page.getByTestId("list-selection")).toContainText("已选 2 个");
   await screenshot(studio.app, "studio", "TL5-selection", page);
   await page.getByTestId("list-archive-selected").click();
@@ -234,7 +234,7 @@ test("a task with several sessions: a thin head, its sessions under it, past thr
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
   await screenshot(studio.app, "studio", "TL10-session-group-dark", page);
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
-  await studio.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())!.setSize(2200, 900));
+  await (await studio.app.browserWindow(page)).evaluate((w) => w.setSize(2200, 900));
   await expect.poll(async () => (await page.getByTestId("task-list").locator(".tl-body").boundingBox())?.width).toBeLessThanOrEqual(1480);
   await screenshot(studio.app, "studio", "TL11-wide", page);
   // By the last reply, newest first (2026-12-02, the user: 按照回复的顺序走), not the task page's order: once all five have

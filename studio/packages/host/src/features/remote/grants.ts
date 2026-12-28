@@ -245,7 +245,8 @@ export class RemoteGrants {
   }
 
   private view(task: Task): RemoteTaskView {
-    return { id: task.id, title: task.title, ...(task.description ? { description: task.description } : {}), column: task.column, createdAt: task.createdAt, updatedAt: task.updatedAt, project: this.projectName(task.workspaceId) };
+    const project = this.projectName(task.workspaceId);
+    return { id: task.id, title: task.title, ...(task.description ? { description: task.description } : {}), column: task.column, createdAt: task.createdAt, updatedAt: task.updatedAt, project, projectId: project === null ? null : task.workspaceId };
   }
 
   /** A project as the device sees it (2026-11-09): its name, never its folder (the path has the user's name in it); null: the common folder. */
@@ -345,7 +346,7 @@ export class RemoteGrants {
 
   // ---- what a device sends
 
-  private grantFor(from: DeviceRef, taskId: Id): RemoteGrant {
+  grantFor(from: DeviceRef, taskId: Id): RemoteGrant {
     const g = this.list().find((x) => x.taskId === taskId && same(x, from));
     if (!g) throw new HostError("not_found", "这个任务没有授权给你（可能已经收回）");
     return g;

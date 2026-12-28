@@ -10,8 +10,10 @@ import { readFolds, readGroupProjects, setListFilter, useListFilter, writeFolds,
 import { ArchivedTasks } from "./ArchivedTasks.js";
 import { ArchiveHelper } from "./ArchiveHelper.js";
 import { KindIcon } from "./KindIcon.js";
+import { primaryKey } from "../lib/platform.js";
 import { shortModel } from "../lib/profiles.js";
 import { TaskMarks } from "../lib/taskMarks.js";
+import { projectScope, useCreatedProjects } from "../remote/createdProjects.js";
 import { copyStatus, useRemote, type CopyStatus } from "../remote/remote.js";
 import { useSessionLatest } from "./sessionLatest.js";
 import { filterSquads, ListSquads } from "../squads/ListSquads.js";
@@ -69,7 +71,8 @@ export function TaskList({
   }, [undo]);
 
   const projectGroups = settings?.projectGroups ?? [];
-  const world: FilterWorld = { tasks: state.tasks, sessions: state.sessions, workspaces: state.workspaces, topics: state.topics, projectGroups, topicGroups: settings?.topicGroups ?? [], asks };
+  const remoteProjects = useCreatedProjects();
+  const world: FilterWorld = { remoteProjects, tasks: state.tasks, sessions: state.sessions, workspaces: state.workspaces, topics: state.topics, projectGroups, topicGroups: settings?.topicGroups ?? [], asks };
   const pinned = settings?.pinnedTasks ?? [];
   const live = useMemo(() => state.tasks.filter((t) => !t.archivedAt), [state.tasks]);
   const all = useMemo(() => filterTasks(live, world, [], ""), [live, state.sessions, asks]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -194,18 +197,25 @@ export function TaskList({
     />
   );
   const byProject = (list: Row[]) => {
-    const groups = new Map<string, { ws: Workspace | undefined; rows: Row[] }>();
+    const groups = new Map<string, { name: string; path?: string; rows: Row[] }>();
     for (const r of list) {
-      const g = groups.get(r.task.workspaceId);
+      const id = projectScope(r.task);
+      const g = groups.get(id);
       if (g) g.rows.push(r);
-      else groups.set(r.task.workspaceId, { ws: state.workspaces.find((w) => w.id === r.task.workspaceId), rows: [r] });
+      else {
+        const remote = r.task.remote;
+        const ws = state.workspaces.find((w) => w.id === id);
+        const project = ws && !isCommon(ws) ? ws : undefined;
+        const name = remote?.projectId && remote.project ? `${remote.project} · ${remote.name}` : project?.name ?? "公共目录";
+        groups.set(id, { name, path: project?.path, rows: [r] });
+      }
     }
     return [...groups.entries()].map(([id, g]) => (
       <div className="tl-pgroup" key={id} data-testid="list-project-group">
         <div className="tl-pgroup-head">
           <KindIcon kind="workspace" />
-          <span className="tl-pgroup-name">{!g.ws || isCommon(g.ws) ? "公共目录" : g.ws.name}</span>
-          {g.ws && !isCommon(g.ws) && <span className="tl-pgroup-path">{g.ws.path}</span>}
+          <span className="tl-pgroup-name">{g.name}</span>
+          {g.path && <span className="tl-pgroup-path">{g.path}</span>}
           <span className="tl-pgroup-count">{g.rows.length}</span>
         </div>
         {g.rows.map(row)}
@@ -448,8 +458,7 @@ function TaskRow({
   const [unfolded, setUnfolded] = useState(false);
   const ws = workspaces.find((w) => w.id === task.workspaceId);
   const project = showProject && ws && !isCommon(ws) ? ws.name : null;
-  // A remote task's device is on its 远程 mark (2026-12-01); after the name only its project there, when that computer says it.
-  const where = task.remote ? task.remote.project ?? "" : [project, showTopic && topicName ? `专题 ${topicName}` : ""].filter(Boolean).join(" · ");
+  const where = task.remote ? "" : [project, showTopic && topicName ? `专题 ${topicName}` : ""].filter(Boolean).join(" · ");
   const own = listSessions(task, sessions, row.sessions);
   const hitCount = row.sessions.filter((s) => own.some((o) => o.id === s.id)).length;
   const shown = unfolded ? own : own.slice(0, Math.max(SHOWN_SESSIONS, hitCount));
@@ -457,7 +466,10 @@ function TaskRow({
   // Archived sessions the filter found: named under the task, as before (they have no row of their own).
   const archivedHits = row.sessions.filter((s) => s.archivedAt);
   const taskName = task.title || "未命名任务";
-  const badges = <TaskMarks task={task} copy={copy} desk={desk} />;
+  const badges = <>
+    <TaskMarks task={task} copy={copy} desk={desk} />
+    {task.remote?.project && <span className="tl-remote-project" title={`${task.remote.name} · ${task.remote.project}`} data-testid="list-remote-project">{task.remote.project}</span>}
+  </>;
   const check = <input type="checkbox" className={selecting ? "tl-check on" : "tl-check"} checked={selected} onChange={onToggle} aria-label={`选中「${taskName}」`} data-testid="list-check" />;
   const actions = (
     <span className="tl-actions">
@@ -480,7 +492,7 @@ function TaskRow({
     // The task after the session's title, unless it says the same.
     const after = [name !== taskName ? taskName : "", where].filter(Boolean).join(" · ");
     return (
-      <button type="button" className="tl-main" onClick={(e) => onClick(e, s.id)} title="打开这个会话；Ctrl 点选任务，Shift 连选" data-testid="list-session" data-session-id={s.id}>
+      <button type="button" className="tl-main" onClick={(e) => onClick(e, s.id)} title={`打开这个会话，${primaryKey} 点选任务，Shift 连选`} data-testid="list-session" data-session-id={s.id}>
         <span className={`tl-mark ${look.cls}`} title={look.word} aria-label={look.word}>
           {look.mark}
         </span>
@@ -521,7 +533,7 @@ function TaskRow({
         {only ? (
           sessionMain(only, true)
         ) : (
-          <button type="button" className="tl-main" onClick={(e) => onClick(e)} title="打开任务；Ctrl 点选，Shift 连选">
+          <button type="button" className="tl-main" onClick={(e) => onClick(e)} title={`打开任务，${primaryKey} 点选，Shift 连选`}>
             <span className={`tl-mark ${status}`} title={STATUS_WORDS[status]} aria-label={STATUS_WORDS[status]}>
               {STATUS_MARKS[status]}
             </span>
@@ -546,7 +558,7 @@ function TaskRow({
     <div className={["tl-group", selected ? "sel" : "", desk ? "desk" : "", `st-${status}`].filter(Boolean).join(" ")} data-testid="list-row" data-task-id={task.id} data-status={status}>
       <div className="tl-row tl-ghead">
         {check}
-        <button type="button" className="tl-gmain" onClick={(e) => onClick(e)} title="打开任务；Ctrl 点选，Shift 连选">
+        <button type="button" className="tl-gmain" onClick={(e) => onClick(e)} title={`打开任务，${primaryKey} 点选，Shift 连选`}>
           {badges}
           <span className="tl-gname">{taskName}</span>
           {where && <span className="tl-gwhere">{where}</span>}

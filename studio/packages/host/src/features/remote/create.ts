@@ -151,8 +151,8 @@ export class RemoteCreates {
   }
 
   /** The allowed projects that are still there (an archived one is skipped until it comes back). */
-  private liveProjects(from: DeviceRef): Id[] {
-    const ids = new Set([...this.allowedProjects().workspaceIds, ...this.projectRoot.granted(from)]);
+  private liveProjects(from: DeviceRef, grants = this.projectRoot.granted(from)): Id[] {
+    const ids = new Set([...this.allowedProjects().workspaceIds, ...grants.keys()]);
     return [...ids].filter((id) => {
       const ws = this.store.getWorkspace(id);
       return !!ws && !ws.archivedAt && !isCommon(ws);
@@ -254,9 +254,10 @@ export class RemoteCreates {
       touch(t.topicId, t.updatedAt);
     }
     const byLast = <T extends { lastUsed: string | null }>(list: T[]) => list.sort((a, b) => (b.lastUsed ?? "").localeCompare(a.lastUsed ?? ""));
-    const allowed = new Set(this.liveProjects(from));
+    const grants = this.projectRoot.granted(from);
+    const allowed = new Set(this.liveProjects(from, grants));
     const projects = byLast(
-      [...allowed].map((id) => ({ id, name: this.store.getWorkspace(id)!.name, lastUsed: last.get(id) ?? null })),
+      [...allowed].map((id) => ({ id, name: this.store.getWorkspace(id)!.name, ...(grants.get(id) === "new" ? { createdHere: true as const } : {}), lastUsed: last.get(id) ?? null })),
     );
     const topics = byLast(
       this.store

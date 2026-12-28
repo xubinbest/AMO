@@ -85,7 +85,7 @@ async function twoPaired(): Promise<{ a: Studio; b: Studio }> {
   return { a, b };
 }
 
-test("remote project root: only A selects the parent, and B gets the approved project without sharing it globally", async () => {
+test("remote project root: B selects a nested folder inside A’s root, with approval and a private grant", async () => {
   test.setTimeout(120_000);
   const { a, b } = await twoPaired();
   const parent = realpathSync.native(a.workspace("TeamProjects"));
@@ -124,22 +124,24 @@ test("remote project root: only A selects the parent, and B gets the approved pr
   await expect(bar).not.toContainText(parent);
   await expect(bar.getByTestId("remote-project-existing")).toHaveCount(0);
   await bar.getByTestId("remote-project-browse").click();
-  const directory = bar.getByTestId("remote-directory");
+  const directory = b.page.getByTestId("directory-tree");
   await expect(directory).toContainText("项目说明.md");
   await expect(directory).not.toContainText("只保留在远端");
   await expect(directory).not.toContainText(parent);
-  await directory.getByRole("button", { name: "场景 Demo" }).click();
+  await directory.getByRole("button", { name: "场景 Demo", exact: true }).click();
   await expect(directory).toContainText("美术清单.txt");
   await screenshot(b.app, "studio", "remote-project-contents", b.page);
-  await directory.getByRole("button", { name: "素材" }).click();
+  await directory.getByRole("button", { name: "素材", exact: true }).click();
   await expect(directory).toContainText("此目录没有可显示的内容");
   writeFileSync(join(assets, "山林.png"), "");
   await directory.getByRole("button", { name: "刷新" }).click();
   await expect(directory).toContainText("山林.png");
-  await directory.getByRole("button", { name: "上一级" }).click();
   await expect(directory).toContainText("美术清单.txt");
-  await directory.getByRole("button", { name: "TeamProjects" }).click();
   await expect(directory).toContainText("项目说明.md");
+  await expect(bar.getByTestId("remote-destination")).toHaveText("TeamProjects / 场景 Demo / 素材");
+  await directory.getByRole("button", { name: "折叠 素材" }).click();
+  await expect(directory).not.toContainText("山林.png");
+  await directory.getByRole("button", { name: "展开 素材" }).click();
   await bar.getByTestId("remote-project-new").click();
   await bar.getByLabel("新项目名").fill("UnityDemo");
   await screenshot(b.app, "studio", "remote-project-new", b.page);
@@ -147,11 +149,12 @@ test("remote project root: only A selects the parent, and B gets the approved pr
   await expect(bar).toContainText("等待 A 台式机");
   await expect(b.page.getByTestId("remote-draft-start")).toBeDisabled();
   expect(existsSync(join(parent, "UnityDemo"))).toBe(false);
-  await expect(remote.getByTestId("project-request")).toContainText("UnityDemo");
+  await expect(remote.getByTestId("project-request")).toContainText(join(assets, "UnityDemo"));
   await screenshot(a.app, "studio", "remote-project-request", a.page);
   await remote.getByTestId("project-approve").click();
   await expect(draft.getByRole("group", { name: "项目" }).getByRole("button", { name: /UnityDemo/ })).toHaveAttribute("aria-pressed", "true");
-  await expect(directory.getByRole("button", { name: "UnityDemo" })).toBeVisible();
+  await expect(directory.getByRole("button", { name: "UnityDemo", exact: true })).toBeVisible();
+  await expect(b.page.getByRole("group", { name: "远程项目 · A 台式机" })).toContainText("UnityDemo");
   await remote.getByTestId("remote-settings-open").click();
   await settings.getByTestId("project-browse").uncheck();
   await settings.getByTestId("project-root-save").click();
@@ -162,12 +165,79 @@ test("remote project root: only A selects the parent, and B gets the approved pr
   await a.page.getByTestId("remote-settings-close").click();
   await expect(b.page.getByTestId("remote-draft-start")).toBeEnabled();
   const project = (await a.api<{ workspaces: Workspace[] }>("GET", "/api/state")).workspaces.find((w) => w.name === "UnityDemo")!;
-  expect(project.path).toBe(join(parent, "UnityDemo"));
+  expect(project.path).toBe(join(assets, "UnityDemo"));
+  expect(existsSync(join(parent, "UnityDemo"))).toBe(false);
   expect((await a.api<RemoteState>("GET", "/api/remote")).allowedProjects.workspaceIds).toEqual([]);
   await b.page.getByTestId("remote-draft-text").fill("列出项目计划");
   await b.page.getByTestId("remote-draft-start").click();
   await expect(b.page.getByTestId("remote-draft-waiting")).toBeVisible();
   expect((await a.api<RemoteState>("GET", "/api/remote")).taskRequests[0]?.preset?.workspaceId).toBe(project.id);
+});
+
+test("remote project navigation and task directories stay scoped to projects created from this device", async () => {
+  test.setTimeout(120_000);
+  const { a, b } = await twoPaired();
+  const root = realpathSync.native(a.workspace("Projects"));
+  const toB = { account: "笔记本的我", device: (await b.api<RemoteState>("GET", "/api/remote")).device!.id };
+  const toA = { account: "台式机的我", device: (await a.api<RemoteState>("GET", "/api/remote")).device!.id };
+  const shared = await a.api<Workspace>("POST", "/api/workspaces", { path: a.workspace("共享项目") });
+  await a.api("PUT", "/api/remote/allowed-projects", { workspaceIds: [shared.id], common: true });
+  await a.api("PUT", "/api/remote/allowed", { profiles: ["codex-mock"], defaultProfile: null, permission: null });
+  await a.api("PUT", "/api/remote/project-root", { root, folders: [], peers: [{ ...toB, browse: true, auto: true }] });
+  const { projectRoot } = await b.api<{ projectRoot: { revision: string } }>("GET", "/api/remote/catalog?" + new URLSearchParams(toA));
+  const project = await b.api<{ workspaceId: string }>("POST", "/api/remote/project", { ...toA, revision: projectRoot.revision, name: "远程设计", mode: "new" });
+  const nav = b.page.getByRole("group", { name: "远程项目 · A 台式机" });
+  await expect(nav).toContainText("远程设计");
+  await expect(nav).not.toContainText("共享项目");
+  const folder = a.workspace(join("Projects", "远程设计", "文档"));
+  writeFileSync(join(folder, "界面.md"), "正文不可见");
+  writeFileSync(join(root, "其他.txt"), "");
+  for (const [title, workspaceId] of [["审阅界面", project.workspaceId], ["共享任务", shared.id]]) {
+    const firstSession = workspaceId === project.workspaceId ? { profileId: "codex-mock", text: "帮我查看项目目录" } : undefined;
+    const { task } = await a.api<{ task: Task }>("POST", "/api/tasks", { title, workspaceId, firstSession });
+    await a.api("POST", "/api/remote/grants", { ...toB, taskId: task.id });
+  }
+  await b.page.locator(".view-tabs").getByRole("button", { name: "列表", exact: true }).click();
+  await expect(b.page.getByTestId("list-row")).toHaveCount(2);
+  await nav.getByRole("button", { name: /远程设计/ }).click();
+  await expect(b.page.getByTestId("list-row")).toHaveCount(1);
+  await expect(b.page.getByTestId("list-remote-project")).toHaveText("远程设计");
+  await screenshot(b.app, "studio", "remote-project-list", b.page);
+  await b.page.getByTestId("filter-save").click();
+  await expect(b.page.getByTestId("filter-save-name")).toHaveValue("远程设计");
+  await b.page.getByTestId("filter-save-ok").click();
+  await expect(b.page.getByTestId("filter-saved")).toContainText("远程设计");
+  await b.page.getByTestId("scope-all").click();
+  await expect(b.page.getByTestId("list-row")).toHaveCount(2);
+  await b.page.getByTestId("quick-tag").getByRole("button", { name: "远程设计", exact: true }).click();
+  await expect(b.page.getByTestId("list-row")).toHaveCount(1);
+  await b.page.getByRole("button", { name: "+ 新任务" }).click();
+  await expect(b.page.getByTestId("remote-draft").getByRole("button", { name: "远程设计" })).toHaveAttribute("aria-pressed", "true");
+  await b.page.getByTestId("back").click();
+  await b.page.getByTestId("list-row").getByText("审阅界面", { exact: true }).click();
+  await expect(b.page.getByTestId("msg-agent").last()).toContainText("MOCK", { timeout: 30_000 });
+  const toggle = b.page.getByTestId("task-directory-toggle");
+  await toggle.click();
+  const tree = b.page.getByTestId("directory-tree");
+  await tree.getByRole("button", { name: "文档", exact: true }).click();
+  await expect(tree).toContainText("界面.md");
+  await expect(tree).not.toContainText("正文不可见");
+  await expect(tree).not.toContainText("其他.txt");
+  await screenshot(b.app, "studio", "remote-task-tree", b.page);
+  await toggle.click();
+  await expect(tree).toHaveCount(0);
+  await toggle.click();
+  await expect(tree).toContainText("文档");
+  await a.page.getByTestId("task-card").filter({ hasText: "审阅界面" }).click();
+  await a.page.getByTestId("task-directory-toggle").click();
+  await expect(a.page.getByTestId("directory-tree")).toContainText("文档");
+  await screenshot(a.app, "studio", "local-task-tree", a.page);
+  await a.api("PUT", "/api/remote/project-root", { root, folders: [], peers: [{ ...toB, auto: true }] });
+  await expect(tree).toHaveCount(0);
+  await expect(toggle).toBeDisabled();
+  await b.page.getByTestId("scope-all").click();
+  await b.page.getByTestId("list-row").getByText("共享任务", { exact: true }).click();
+  await expect(toggle).toBeDisabled();
 });
 
 test("A ticks a project and a model; B creates a task on A from its new-task page: made in the topic and project, running on A, the copy opened on B", async () => {

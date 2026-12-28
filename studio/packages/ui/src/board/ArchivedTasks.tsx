@@ -1,3 +1,4 @@
+import { projectScope } from "../remote/createdProjects.js";
 import { useEffect, useRef, useState } from "react";
 import { nameLine, taskProject, type ProjectGroup, type Session, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
 import { relativeTime } from "../lib/status.js";
@@ -12,7 +13,7 @@ export function inScopeArchived(task: Task, scope: Scope): boolean {
   if (!task.archivedAt) return false;
   if (scope.kind === "all") return true;
   if (scope.kind === "topic") return task.topicId === scope.id;
-  return task.workspaceId === scope.id;
+  return projectScope(task) === scope.id;
 }
 
 export function ArchivedTasks({

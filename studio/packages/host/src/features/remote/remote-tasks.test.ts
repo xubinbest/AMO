@@ -629,6 +629,73 @@ describe("remote project root", () => {
     await expect(b.remote.projectDirectory(A, { revision: next.revision, parts: [], page: 0 })).rejects.toThrow("根目录已变更");
   }, 60_000);
 
+  it("binds a pending nested project to its selected parent and rejects missing, unauthorized and linked parents", async () => {
+    const { a, b, toB } = await paired();
+    const root = realpathSync.native(tempDir("root"));
+    const outside = realpathSync.native(tempDir("other"));
+    const parent = ["开发", "Unity"];
+    const location = join(root, ...parent);
+    mkdirSync(location, { recursive: true });
+    symlinkSync(outside, join(root, "linked"), "junction");
+    const configure = (browse: boolean) => {
+      a.remote.projectRoot.configure({ root, peers: [{ ...toB, auto: false, browse }], folders: [] });
+      return a.remote.projectRoot.offer(toB)!.revision;
+    };
+    let revision = configure(false);
+    const request = (parent: unknown, mode = "new") => b.remote.requestProject(toA(a), { revision, name: "Demo", mode, parent });
+    await expect(request(parent)).rejects.toThrow("未获授权");
+    revision = configure(true);
+    for (const parts of [[], [".."], ["开发", "../Unity"], ["D:\\outside"], ["linked"], ["missing"], [false]]) {
+      await expect(request(parts)).rejects.toThrow();
+    }
+    await expect(request(parent, "existing")).rejects.toThrow("未获授权");
+    const pending = await request(parent);
+    expect(pending).toMatchObject({ parent, state: "pending" });
+    renameSync(location, join(root, "moved"));
+    mkdirSync(location);
+    expect(() => a.remote.projectRoot.answer(pending.id, "approve")).toThrow("创建位置已变更");
+    configure(false);
+    expect(() => a.remote.projectRoot.answer(pending.id, "approve")).toThrow("失效");
+    for (const base of [root, location, outside]) expect(existsSync(join(base, "Demo"))).toBe(false);
+  }, 60_000);
+
+  it("only lists the exact project created by this device for a granted task and rechecks both permissions", async () => {
+    const { a, b, toB } = await paired();
+    const root = realpathSync.native(tempDir("root"));
+    const A = toA(a);
+    const shared = join(root, "Existing");
+    for (const dir of ["First", "Second", "Existing"]) mkdirSync(join(root, dir));
+    const peers = [{ ...toB, auto: true, browse: true }];
+    a.remote.projectRoot.configure({ root, peers, folders: [shared] });
+    const revision = a.remote.projectRoot.offer(toB)!.revision;
+    const first = await b.remote.requestProject(A, { revision, parent: ["First"], name: "Demo", mode: "new" });
+    const second = await b.remote.requestProject(A, { revision, parent: ["Second"], name: "Demo", mode: "new" });
+    const existing = await b.remote.requestProject(A, { revision, name: "Existing", mode: "existing" });
+    a.remote.projectRoot.answer(existing.id, "approve");
+    const catalog = await b.remote.catalog(A);
+    expect(catalog.projects.filter((p) => p.createdHere).map((p) => p.id).sort()).toEqual([first.workspaceId, second.workspaceId].sort());
+    writeFileSync(join(root, "First", "Demo", "first.txt"), "private");
+    writeFileSync(join(root, "Second", "Demo", "second.txt"), "private");
+    const { task } = await a.service.tasks.createTask({ workspaceId: first.workspaceId, title: "在第一个" });
+    const list = (taskId: string, parts: string[] = []) => b.remote.copies.ask(A, REMOTE_KINDS.taskDirectory, { taskId, parts, page: 0, workspaceId: second.workspaceId });
+    await expect(list(task.id)).rejects.toThrow("没有授权");
+    a.remote.grant(task.id, toB);
+    const copy = (await until(() => b.store.getTask(task.id), (t) => !!t?.remote))!;
+    expect(copy.remote?.projectId).toBe(first.workspaceId);
+    expect(await b.remote.taskDirectory(copy, { parts: [], page: 0 })).toEqual({ entries: [{ name: "first.txt", folder: false }], total: 1, pages: 1, page: 0 });
+    await expect(list(task.id, [".."])).rejects.toThrow("无效");
+    const { task: other } = await a.service.tasks.createTask({ workspaceId: catalog.projects.find((p) => p.name === "Existing")!.id, title: "已有" });
+    a.remote.grant(other.id, toB);
+    await expect(list(other.id)).rejects.toThrow("只能查看");
+    a.remote.projectRoot.configure({ root, peers: [{ ...toB, auto: true }], folders: [] });
+    await expect(list(task.id)).rejects.toThrow("未获准");
+    a.remote.projectRoot.configure({ root, peers, folders: [] });
+    expect(await list(task.id)).toMatchObject({ total: 1 });
+    a.remote.projectRoot.answer(first.id, "revoke");
+    await expect(list(task.id)).rejects.toThrow("只能查看");
+    expect((await b.remote.catalog(A)).projects.filter((p) => p.createdHere).map((p) => p.id)).toEqual([second.workspaceId]);
+  }, 60_000);
+
   it("pages a large project directory in natural order", async () => {
     const { a, b, toB } = await paired();
     const root = realpathSync.native(tempDir("root"));
@@ -1512,6 +1579,7 @@ describe("what a remote copy takes of this computer's API (remoteCopy, 2026-11-0
         "forward POST /api/sessions/:id/questions/:itemId/answer",
         "forward POST /api/tasks/:id/sessions",
         "forward POST /api/tasks/:id/archive",
+        "forward POST /api/tasks/:id/directory",
         "forward PUT /api/tasks/:id/session-order",
         "forward PATCH /api/tasks/:id",
         "forward PATCH /api/sessions/:id",

@@ -1,4 +1,5 @@
 import { isCommon, nameLine, type FilterChip, type ProjectGroup, type Session, type Task, type TaskListStatus, type Topic, type TopicGroup, type Workspace } from "@amo-studio/protocol";
+import { projectScope, isRemoteScope, type CreatedProject } from "../remote/createdProjects.js";
 import { needsPerson, taskStatus } from "../lib/status.js";
 
 // 任务列表的筛选 (2026-12-01, plans/done/task-list.md「筛选框」): one box for project, topic and status, Everything-style.
@@ -11,6 +12,7 @@ export interface FilterWorld {
   tasks: readonly Task[];
   sessions: readonly Session[];
   workspaces: readonly Workspace[];
+  remoteProjects?: readonly CreatedProject[];
   topics: readonly Topic[];
   projectGroups: readonly ProjectGroup[];
   topicGroups?: readonly TopicGroup[];
@@ -121,13 +123,13 @@ export function taskFacts(task: Task, world: FilterWorld): TaskFacts {
   const topic = task.topicId ? world.topics.find((t) => t.id === task.topicId) : undefined;
   const topicGroups = topic ? (world.topicGroups ?? []).filter((g) => g.topicIds.includes(topic.id)).map((g) => g.name) : [];
   return {
-    task,
+    task: task.remote ? { workspaceId: projectScope(task), topicId: task.topicId } : task,
     status: listStatus(task, world.sessions, world.asks?.get(task.id) ?? 0),
     title: (task.title || "未命名任务").toLowerCase(),
     sessions: world.sessions.filter((s) => s.taskId === task.id).map((session) => ({ session, name: nameLine(session.title, "新会话").toLowerCase() })),
-    project: (project?.name ?? "").toLowerCase(),
+    project: (task.remote?.project ?? project?.name ?? "").toLowerCase(),
     // The common space has no project name, but its folder is found by its path.
-    path: ws ? slash(ws.path) : "",
+    path: ws && !task.remote ? slash(ws.path) : "",
     groups: [...groups.map((g) => g.name.toLowerCase()), ...topicGroups.map((n) => n.toLowerCase())],
     topic: (topic?.title ?? "").toLowerCase(),
     groupIds: groups.map((g) => g.id),
@@ -222,10 +224,10 @@ export interface Suggestion {
 }
 
 /** The chip's name as the box shows it. */
-export function chipLabel(chip: FilterChip, world: Pick<FilterWorld, "workspaces" | "topics" | "projectGroups">): string {
+export function chipLabel(chip: FilterChip, world: Pick<FilterWorld, "workspaces" | "topics" | "projectGroups" | "remoteProjects">): string {
   const name =
     chip.kind === "workspace"
-      ? (world.workspaces.find((w) => w.id === chip.value)?.name ?? "已删除的项目")
+      ? (world.workspaces.find((w) => w.id === chip.value)?.name ?? world.remoteProjects?.find((p) => p.scopeId === chip.value)?.name ?? (isRemoteScope(chip.value) ? "远程项目暂不可用" : "已删除的项目"))
       : chip.kind === "group"
         ? (world.projectGroups.find((g) => g.id === chip.value)?.name ?? "已删除的分组")
         : chip.kind === "topic"
@@ -262,7 +264,7 @@ export function sameFilter(a: { chips: readonly FilterChip[]; text: string }, b:
  * Suggestions for the last word being typed: projects (with their path), project groups, topics and statuses whose
  * name (or a project's path) holds it. A word starting with `!` suggests the chip that leaves it out.
  */
-export function suggest(word: string, world: Pick<FilterWorld, "workspaces" | "topics" | "projectGroups">, chips: readonly FilterChip[] = [], limit = 8): Suggestion[] {
+export function suggest(word: string, world: Pick<FilterWorld, "workspaces" | "topics" | "projectGroups" | "remoteProjects">, chips: readonly FilterChip[] = [], limit = 8): Suggestion[] {
   let w = word.trim();
   const neg = /^[!！]/.test(w);
   if (neg) w = w.slice(1);
@@ -283,6 +285,7 @@ export function suggest(word: string, world: Pick<FilterWorld, "workspaces" | "t
   };
   if (!only || only === "project") {
     for (const ws of world.workspaces) if (!ws.archivedAt && !isCommon(ws) && (ws.name.toLowerCase().includes(q) || slash(ws.path).includes(slash(q)))) push({ kind: "workspace", value: ws.id }, ws.name, ws.path);
+    for (const p of world.remoteProjects ?? []) if (p.name.toLowerCase().includes(q)) push({ kind: "workspace", value: p.scopeId }, p.name, `远程 · ${p.deviceName}`);
     for (const g of world.projectGroups) if (g.name.toLowerCase().includes(q)) push({ kind: "group", value: g.id }, g.name, `项目分组 · ${g.workspaceIds.length} 个项目`);
   }
   if (!only || only === "topic") {

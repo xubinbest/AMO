@@ -259,6 +259,9 @@ describe("任务列表的设置", () => {
     ]);
     expect(saved[1]!.chips).toEqual([{ kind: "status", value: "idle", neg: true }]);
     expect(saved[0]!.id).toMatch(/^qf-/);
+    const remote = { kind: "workspace", value: "remote:" + JSON.stringify(["笔记本的我", "d_" + "a".repeat(24), alpha.id]) };
+    expect(service.config.updateSettings({ quickFilters: [{ name: "笔记本", chips: [remote] }] }).quickFilters[0]!.chips).toEqual([remote]);
+    expect(() => service.config.updateSettings({ quickFilters: [{ name: "x", chips: [{ kind: "workspace", value: "a".repeat(81) }] }] })).toThrow(/chips are/);
     expect(() => service.config.updateSettings({ quickFilters: [{ name: "空的", chips: [], text: "" }] })).toThrow(/chips or text/);
     expect(() => service.config.updateSettings({ quickFilters: [{ name: "x", chips: [{ kind: "nope", value: "1" }] }] })).toThrow(/chips are/);
 

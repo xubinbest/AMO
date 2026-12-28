@@ -13,7 +13,7 @@ import { topicProject } from "./choices.js";
 import { RemoteProjectBar } from "./RemoteProjectBar.js";
 import { ChoiceRow } from "./ChoiceRow.js";
 import type { TaskDraft } from "./draft.js";
-import { catalogProblem, catalogProjectChoices, catalogTopicChoices, defaultProject, keptPicks, PRESENCE_TAG, remoteTargets, targetKey } from "./remoteTargets.js";
+import { catalogProblem, catalogProjectChoices, catalogProjectLabel, catalogTopicChoices, defaultProject, keptPicks, PRESENCE_TAG, remoteTargets, targetKey } from "./remoteTargets.js";
 import { readStored, writeStored } from "../lib/stored.js";
 import { RemoteModelPicker, useRemoteModelPick } from "../sessionpick/RemoteModelPicker.js";
 import { McpPick, mcpToSend, useMcpOffer } from "../mcp/McpPick.js";
@@ -39,6 +39,7 @@ type Loaded = { key: string; catalog: RemoteCatalog | null; error: string | null
 export function RemoteDraft({
   link,
   remote,
+  directoryPanel,
   initialDevice,
   tasks,
   draft,
@@ -48,8 +49,9 @@ export function RemoteDraft({
 }: {
   link: HostLink;
   remote: RemoteState;
+  directoryPanel: HTMLDivElement | null;
   /** The device card's 「在它上面新建任务」: that device picked. */
-  initialDevice?: { account: string; device: string };
+  initialDevice?: { account: string; device: string; projectId?: string };
   /** To see the copy arrive. */
   tasks: readonly Task[];
   /** The task's name and first sentence are the shared draft's (switching back and forth keeps them). */
@@ -102,11 +104,13 @@ export function RemoteDraft({
         if (cancelled) return;
         setLoaded({ key, catalog: c, error: null });
         setTopicId(null);
-        setProjectId(defaultProject(c));
+        const preset = initialDevice && targetKey(initialDevice) === key ? initialDevice.projectId : undefined;
+        const chosen = c.projects.find((p) => p.id === preset && p.createdHere);
+        setProjectId(chosen?.id ?? defaultProject(c));
         const latest = c.projectRoot?.latest;
         setProjectRequest(latest?.state === "pending" ? { key, id: latest.id } : null);
         setProfileId(c.models[0]?.id ?? null);
-        pickedByHand.current = false;
+        pickedByHand.current = !!chosen;
       })
       .catch((err: unknown) => !cancelled && setLoaded({ key, catalog: null, error: message(err) }));
     return () => {
@@ -249,7 +253,8 @@ export function RemoteDraft({
     }
   }
 
-  const projectName = catalog?.projects.find((p) => p.id === projectId)?.name;
+  const pickedProject = catalog?.projects.find((p) => p.id === projectId);
+  const projectName = catalog && pickedProject && catalogProjectLabel(catalog, pickedProject);
   const topicTitle = catalog?.topics.find((t) => t.id === topicId)?.title;
   const where = target && catalog ? `在 ${catalog.name} 上${projectName ? `的 ${projectName} 里` : catalog.allowCommon ? "的公共目录里" : "选定项目后"}运行${topicTitle ? ` · 放进那边的「${topicTitle}」` : ""}` : target ? `在 ${target.name} 上运行` : "";
 
@@ -275,7 +280,7 @@ export function RemoteDraft({
           ))}
         </div>
         {target && online && catalog?.projectRoot && (
-          <RemoteProjectBar key={target.key + catalog.projectRoot.revision} link={link} target={target} offer={catalog.projectRoot} busy={busy} onRequest={(id) => setProjectRequest(id ? { key: target.key, id } : null)} />
+          <RemoteProjectBar directoryPanel={directoryPanel} key={target.key + catalog.projectRoot.revision} link={link} target={target} offer={catalog.projectRoot} busy={busy} onRequest={(id) => setProjectRequest(id ? { key: target.key, id } : null)} />
         )}
         <label className="pick-row">
           <span className="pick-lab">{catalog?.projectRoot ? "任务名" : "名称"}</span>

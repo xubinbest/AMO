@@ -1,3 +1,4 @@
+import { projectScope } from "../remote/createdProjects.js";
 import { useState } from "react";
 import { TASK_COLUMNS, taskProject, type RemoteState, type Session, type Task, type TaskColumn, type Topic, type Workspace } from "@amo-studio/protocol";
 import type { HostLink } from "../host/client.js";
@@ -17,7 +18,7 @@ export function inScope(task: Task, scope: Scope): boolean {
   if (task.archivedAt) return false;
   if (scope.kind === "all") return true;
   if (scope.kind === "topic") return task.topicId === scope.id;
-  return task.workspaceId === scope.id;
+  return projectScope(task) === scope.id;
 }
 
 /** A column's cards under their topics (2026-10-19, 按专题分组): topics in the order their newest card comes, none last. */

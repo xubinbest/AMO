@@ -1,3 +1,4 @@
+import { projectScope } from "../remote/createdProjects.js";
 import { describe, expect, it } from "vitest";
 import type { Session, Task } from "@amo-studio/protocol";
 import { addChip, chipLabel, filterTasks, lastActivity, listStatus, parseQuery, sameFilter, scopeOfChips, suggest, tierOf, toggleChip, type FilterWorld } from "./filter.js";
@@ -33,6 +34,16 @@ world.tasks = tasks;
 const ids = (chips: Parameters<typeof filterTasks>[2], text: string) => filterTasks(tasks, world, chips, text).map((h) => h.task.id);
 
 describe("任务列表的筛选", () => {
+  it("keeps equal project names separate by remote account, device and project id", () => {
+    const remote = (account: string, device: string, projectId: string) => task(device, "task", {
+      workspaceId: "wc", remote: { account, device, projectId, project: "Block", name: "PC", state: "active", profiles: [], allowed: [], grantedAt: "" },
+    });
+    const selected = remote("same", "A", "one");
+    const all = [selected, remote("same", "A", "two"), remote("same", "B", "one"), remote("other", "A", "one"), tasks[1]!];
+    expect(filterTasks(all, world, [{ kind: "workspace", value: projectScope(selected) }], "").map((h) => h.task)).toEqual([selected]);
+    expect(filterTasks(all, world, [], "p:Block")).toHaveLength(5);
+    expect(filterTasks(all, world, [], "amo/common")).toEqual([]);
+  });
   it("gives each task a mark: waiting, running, never started, stopped", () => {
     expect(tasks.map((t) => listStatus(t, world.sessions))).toEqual(["running", "todo", "waiting", "idle"]);
     expect(listStatus(tasks[0]!, world.sessions, 1)).toBe("waiting");

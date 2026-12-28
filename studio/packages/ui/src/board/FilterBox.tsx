@@ -8,7 +8,7 @@ import type { ListFilter } from "./listPrefs.js";
 // 筛选框 and 快捷标签 (2026-12-01, plans/done/task-list.md): the list's one box (and the 归档助手's 再筛一下). Typing filters at
 // once; a suggestion picked turns the word into a chip; 存为标签 keeps the filter under a name in the Host's settings.
 
-type World = Pick<FilterWorld, "workspaces" | "topics" | "projectGroups">;
+type World = Pick<FilterWorld, "workspaces" | "topics" | "projectGroups" | "remoteProjects">;
 
 /** The words of the filter as one line (the default name of a tag). */
 export function filterName(f: ListFilter, world: World): string {

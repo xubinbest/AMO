@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { DirectoryTree } from "../folders/DirectoryTree.js";
+import { projectScope, useCreatedProjects } from "../remote/createdProjects.js";
 import { REMOTE_KINDS, REMOTE_ORDER_SINCE, REMOTE_TRACKS_SINCE, remoteHeldTasks, taskRefText, type ChecklistItem, type ModelProfile, type NewSessionInput, type Session, type SessionOptions, type SquadView, type Task, type TaskColumn, type TodoView, type Topic, type Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink, type Passage } from "../host/client.js";
 import { rememberSession } from "../shell/lastPlace.js";
@@ -193,6 +195,12 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
   // While one shows the building's own session, the composer is there: here a line says so (and brings it forward).
   const composerAway = !!towerId && composerInWindow(rounds, towerId);
   const [sidebar, setSidebar] = useSideShown(SIDEBAR_KEY);
+  const [directory, setDirectory] = useSideShown("amo.taskDirectory");
+  const directoryScope = projectScope(task);
+  const created = useCreatedProjects().find((p) => p.scopeId === directoryScope);
+  const directoryOff = copy ? copy.blocked ?? (!created ? "只能查看从这台设备新建且仍获授权的远程项目" : !created.browse ? "请在远端为这台设备开启「允许查看目录」" : "") : "";
+  const showDirectory = directory && !directoryOff && !preview;
+  const loadDirectory = useCallback((parts: string[], page: number) => call(link, "POST /api/tasks/:id/directory", { id: task.id }, { parts, page }), [link, task.id]);
   // A task just made opens with its list hidden (it has one session: nothing to choose between); otherwise the list is
   // as the person last left it. The page is keyed by task, so this is read once per task opened.
   const [sessionsHidden, setSessionsHiddenState] = useState(() => justCreated || readFlag(SESSIONS_KEY));
@@ -449,7 +457,13 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
             会话
             {sessionsHidden && liveCount > 1 && <span className="sidebar-count">{liveCount}</span>}
           </button>
-          <SideToggle on={sidebar} count={sideCount} what="进度、批注、留言、清单" onToggle={setSidebar} />
+          <button type="button" className="btn-ghost small sidebar-toggle" aria-pressed={showDirectory} disabled={!!directoryOff}
+            title={directoryOff || (showDirectory ? "隐藏目录" : copy ? "显示远程项目目录" : "显示本地项目目录")}
+            onClick={() => { setPreview(null); setDirectory(!showDirectory); }} data-testid="task-directory-toggle">
+            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h5l1.5 2h6.5v7h-13z" /></svg>
+            目录
+          </button>
+          <SideToggle on={sidebar && !showDirectory} count={sideCount} what="进度、批注、留言、清单" onToggle={(on) => { setDirectory(false); setSidebar(on); }} />
         </div>
       </div>
       {statusAt && <StatusMenu at={statusAt} value={task.column} onPick={(c) => void setColumn(c)} onClose={() => setStatusAt(null)} />}
@@ -747,7 +761,11 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
             extraActions={<MarkButton link={link} file={preview.file} line={preview.line} sessionId={session?.id ?? null} className="btn-ghost small" />}
           />
         )}
-        {sidebar && (
+        {showDirectory && (
+          <DirectoryTree key={directoryScope + (created?.revision ?? "")} label={created?.name ?? taskWorkspace?.name ?? "项目目录"}
+            title={copy ? "远程目录" : "本地目录"} note={copy?.name} load={loadDirectory} close={() => setDirectory(false)} />
+        )}
+        {sidebar && !showDirectory && (
         <SessionSide
           header={
             <>

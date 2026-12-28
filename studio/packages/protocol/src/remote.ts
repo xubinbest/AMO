@@ -223,6 +223,8 @@ export interface TaskRemote {
   kinds?: string[];
   /** A's name of the task's project; null: A's common folder; absent: an older A, which does not say (RemoteTaskView.project). */
   project?: string | null;
+  /** Opaque id on the task owner, never a local workspace. */
+  projectId?: Id | null;
   /** Each session's project as A names it (by session id), where A said: a session can work in another project than its task's. */
   sessionProjects?: Record<Id, string | null>;
   /** A gives the files sent along in the conversation and says when a file is gone there (RemoteTaskSnapshot.attachedFiles, 2026-11-17); absent: an older A. */
@@ -367,6 +369,8 @@ export const REMOTE_KINDS = {
   catalog: "rt.catalog",
   project: "rt.project",
   projectDirectory: "rt.project-directory",
+  projectUnder: "rt.project-under",
+  taskDirectory: "rt.task-directory",
   /**
    * B → A: create a task there now (no one on A says yes: 远端允许的项目 and 远端允许的模型 limit it), granted to B,
    * its session started with `text`. RemoteCreateAsk → RemoteCreateAnswer
@@ -424,7 +428,7 @@ export const REMOTE_KINDS = {
   push: "rt.push",
 } as const;
 
-/** A's task as B sees it: only what the grant shows (no topic or settings of A's; its project by name only). */
+/** A's task as B sees it: only what the grant shows (no topic or settings of A's; its project by name and id). */
 export interface RemoteTaskView {
   id: Id;
   title: string;
@@ -437,6 +441,8 @@ export interface RemoteTaskView {
    * Only the name: A's folder path has its user's name in it. An older A leaves it out.
    */
   project?: string | null;
+  /** Opaque id on the task owner, never a local workspace. */
+  projectId?: Id | null;
 }
 
 export interface RemoteTaskSnapshot {
@@ -559,6 +565,8 @@ export interface RemoteCommandBodies {
   "rt.catalog": Record<string, never>;
   "rt.project": RemoteProjectAsk;
   "rt.project-directory": RemoteProjectDirectoryAsk;
+  "rt.project-under": RemoteProjectAsk & { parent: string[] };
+  "rt.task-directory": DirectoryAsk & { taskId: Id };
   "rt.create": RemoteCreateAsk;
   "rt.create-picked": RemoteCreateAsk;
   "rt.model-choices": { profileId: Id; taskId?: Id };
@@ -837,11 +845,15 @@ export interface RemoteProjectAsk {
   revision: string;
   mode: "new" | "existing";
   name: string;
+  parent?: string[];
 }
 
 /** One level under the owner's root. Each part is a single folder name. */
-export interface RemoteProjectDirectoryAsk {
+export interface RemoteProjectDirectoryAsk extends DirectoryAsk {
   revision: string;
+}
+
+export interface DirectoryAsk {
   parts: string[];
   page: number;
 }
@@ -854,6 +866,7 @@ export interface RemoteProjectDirectory {
 }
 
 export interface RemoteProjectResult {
+  parent?: string[];
   id: Id;
   name: string;
   state: "pending" | "approved" | "refused" | "revoked";
@@ -879,6 +892,8 @@ export interface RemoteProjectOffer {
   auto: boolean;
   /** Absent on older owners. Does not grant permission to add a folder as a project. */
   browse?: boolean;
+  /** Explicit support prevents older devices silently creating at the root. */
+  subfolders?: true;
   folders: string[];
   latest?: RemoteProjectResult;
 }
@@ -913,7 +928,7 @@ export interface RemoteCatalog {
   /** A's live topics, most recently worked in first; `workspaceIds`: its projects (编辑专题's 常用项目 and its tasks'), only allowed ones. */
   topics: Array<{ id: Id; title: string; workspaceIds: Id[]; lastUsed: Timestamp | null }>;
   /** Only the allowed projects, most recently worked in first. */
-  projects: Array<{ id: Id; name: string; lastUsed: Timestamp | null }>;
+  projects: Array<{ id: Id; name: string; lastUsed: Timestamp | null; createdHere?: true }>;
   /** 「不选项目（公共文件夹）」 allowed. */
   allowCommon: boolean;
   /** 远端允许的模型 (A's ids, with A's names for them), the default first; usable ones only. */
@@ -1075,6 +1090,7 @@ export interface RemoteRoutes {
   "PUT /api/remote/project-root": { req: RemoteProjectConfig; res: RemoteState };
   "POST /api/remote/project-requests/:id": { req: { action: "approve" | "refuse" | "revoke" }; res: RemoteState };
   "POST /api/remote/project": { req: RemoteProjectAsk & { account: string; device: string }; res: RemoteProjectResult };
+  "POST /api/tasks/:id/directory": { req: DirectoryAsk; res: RemoteProjectDirectory };
   "POST /api/remote/project-directory": { req: RemoteProjectDirectoryAsk & { account: string; device: string }; res: RemoteProjectDirectory };
   /** 安全 (2026-10-29): which paired devices' tasks start without a yes here. */
   "PUT /api/remote/security": { req: RemoteSecurity; res: RemoteState };

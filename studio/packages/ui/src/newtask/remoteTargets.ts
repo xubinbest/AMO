@@ -53,9 +53,14 @@ export function catalogTopicChoices(c: RemoteCatalog): Choice[] {
   return rankChoices(c.topics, (t) => ({ id: t.id, name: t.title, hint: "" }), { recent: recent(c.topics) });
 }
 
+// Two different subfolders can each hold a project named Demo. No absolute path is sent by the owner.
+export function catalogProjectLabel(c: RemoteCatalog, p: RemoteCatalog["projects"][number]): string {
+  return c.projects.some((other) => other.id !== p.id && other.name === p.name) ? p.name + " #" + p.id.replace(/^ws-/, "").slice(0, 8) : p.name;
+}
+
 /** The projects there, the topic's own first (专题常用). */
 export function catalogProjectChoices(c: RemoteCatalog, topicId: string | null): Choice[] {
-  return rankChoices(c.projects, (p) => ({ id: p.id, name: p.name, hint: "" }), { topic: c.topics.find((t) => t.id === topicId)?.workspaceIds ?? [], recent: recent(c.projects) });
+  return rankChoices(c.projects, (p) => ({ id: p.id, name: catalogProjectLabel(c, p), hint: "" }), { topic: c.topics.find((t) => t.id === topicId)?.workspaceIds ?? [], recent: recent(c.projects) });
 }
 
 /** The project picked at first: the only one when the common folder is not allowed, else none. */

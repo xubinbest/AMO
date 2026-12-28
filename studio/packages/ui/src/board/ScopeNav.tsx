@@ -1,3 +1,5 @@
+import { targetKey } from "../newtask/remoteTargets.js";
+import { projectScope, useCreatedProjects } from "../remote/createdProjects.js";
 import { isMac } from "../lib/platform.js";
 import { Fragment, useEffect, useState, type DragEvent, type HTMLAttributes, type MouseEvent, type ReactNode } from "react";
 import { navSectionOrder, projectWorkspaces, type NavSection, type Session, type Task, type Topic, type Workspace } from "@amo-studio/protocol";
@@ -89,6 +91,7 @@ function readFolded(): Record<PinKind, boolean> {
  * lists scroll between the fixed top and the Host / usage footer.
  */
 export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope, live, onScope, onSettings, panorama, desk, squads }: ScopeNavProps) {
+  const remoteProjects = useCreatedProjects();
   const [adding, setAdding] = useState(false);
   const [newTopic, setNewTopic] = useState<string | null>(null);
   const [path, setPath] = useState("");
@@ -204,7 +207,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
       >
         <button type="button" className="nav-row" aria-current={!panorama?.current && !desk?.current && !squads?.current && isCurrent(scope, target)} onClick={() => onScope(target)} onContextMenu={onMenu} data-testid={testId}
           draggable={!!kind && !!id}
-          title={kind ? [title, "拖动排序；Alt ↑ / ↓ 调整顺序（置顶项在前）"].filter(Boolean).join("\n") : title}
+          title={kind && id ? [title, "拖动排序；Alt ↑ / ↓ 调整顺序（置顶项在前）"].filter(Boolean).join("\n") : title}
           onDragStart={(e) => { if (kind && id) startDrag(e, { type: "item", kind, id }); }}
           onDragEnd={endDrag}
           onKeyDown={(e) => {
@@ -252,6 +255,9 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
   };
   const liveTopics = topics.filter((t) => !t.archivedAt);
   const projects = projectWorkspaces(workspaces);
+  const visibleRemote = remoteProjects.filter((p) => !folded.project || (scope.kind === "workspace" && scope.id === p.scopeId));
+  const remoteDevices = [...new Set(visibleRemote.map(targetKey))];
+  const projectCount = projects.length + remoteProjects.length;
   const topicRows = shown("topic", liveTopics, (t) => t.id);
   const projectRows = shown("project", projects, (w) => w.id);
   const groupedProjects = groupEntries(projectRows, groupsOf.project);
@@ -527,7 +533,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
         </section>
         ) : (
         <section key="project" className="nav-section-box" aria-label="项目" {...sectionDrop("project")}>
-          {head("project", "项目", projects.length, () => setAdding(true), "添加项目")}
+          {head("project", "项目", projectCount, () => setAdding(true), "添加项目")}
           {folded.project || groupsOf.project.length === 0 ? (
             projectRows.map(projectRow)
           ) : (
@@ -545,15 +551,28 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
               {groupedProjects.loose.map(projectRow)}
             </>
           )}
-          {folded.project && projectRows.length < projects.length && (
+          {remoteDevices.map((device) => {
+            const items = visibleRemote.filter((p) => targetKey(p) === device);
+            const first = items[0]!;
+            return (
+              <div className="nav-group" key={device} role="group" aria-label={`远程项目 · ${first.deviceName}`}>
+                <div className="nav-remote-head" title={`${first.account} · ${first.deviceName}`}>远程 · {first.deviceName}</div>
+                <div className="nav-group-body">
+                  {items.map((p) => row("project", null, { kind: "workspace", id: p.scopeId }, p.name,
+                    liveTasks.filter((t) => projectScope(t) === p.scopeId).length, `scope-remote-${p.scopeId}`, `${p.name} · ${p.deviceName}（${p.account}）`))}
+                </div>
+              </div>
+            );
+          })}
+          {folded.project && projectRows.length + visibleRemote.length < projectCount && (
             <button type="button" className="nav-more" onClick={() => fold("project")}>
-              还有 {projects.length - projectRows.length} 个项目
+              还有 {projectCount - projectRows.length - visibleRemote.length} 个项目
             </button>
           )}
           <div className="add-ws">
             {!adding ? (
               !folded.project &&
-              projects.length === 0 && (
+              projectCount === 0 && (
                 <button type="button" className="add-ws-toggle" onClick={() => setAdding(true)}>
                   + 添加项目
                 </button>

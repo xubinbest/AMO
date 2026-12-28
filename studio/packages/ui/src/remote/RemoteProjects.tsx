@@ -19,7 +19,7 @@ export function IncomingProjects({ link, setup, peers, busy, run }: Props) {
   return setup.records.filter((r) => r.state === "pending").map((r) => (
     <div key={r.id} className="remote-card attention" data-testid="project-request">
       <span className="remote-card-title">{r.account}（{device(peers, r)}）申请{r.mode === "new" ? "新建项目" : "添加已有文件夹"}「{r.name}」</span>
-      <span className="settings-hint project-root-path">{setup.config.root}{setup.config.root.startsWith("/") ? "/" : "\\"}{r.name}</span>
+      <span className="settings-hint project-root-path">{[setup.config.root, ...(r.parent ?? []), r.name].join(setup.config.root.startsWith("/") ? "/" : "\\")}</span>
       <span className="settings-hint">{relativeTime(r.createdAt)}发来 · 同意后，这台设备可在该项目里建任务。任务仍遵循「安全」设置。</span>
       <div className="settings-row end">
         <button type="button" className="btn-ghost small" disabled={busy} onClick={() => void run(() => call(link, "POST /api/remote/project-requests/:id", { id: r.id }, { action: "refuse" }), "已拒绝项目申请")}>拒绝</button>
@@ -47,7 +47,7 @@ export function ProjectSettings({ link, setup, peers, busy, run }: Props) {
   return (
     <div className="remote-subsection" aria-label="远程创建项目" data-testid="project-settings">
       <span className="remote-subheading">远程创建项目</span>
-      <span className="settings-hint">所有远程新建项目都放在这个根目录下。对方只能填写项目名，不能更改路径。</span>
+      <span className="settings-hint">远程项目建在这个根目录下。允许查看目录的设备也可以选择其中的子目录作为新建位置。</span>
       <div className="settings-row">
         <span className="settings-label">根目录</span>
         <span className="project-root-path" data-testid="project-root">{config.root || "尚未设置，远程创建已关闭"}</span>
@@ -107,7 +107,7 @@ export function ProjectSettings({ link, setup, peers, busy, run }: Props) {
           <div className="remote-list">
             {history.map((r) => (
               <div className="remote-row" key={r.id}>
-                <span className="remote-row-main">{r.name} · {r.account}（{device(peers, r)}） · {r.mode === "new" ? "新建" : "添加"} · {new Date(r.createdAt).toLocaleString("zh-CN")}</span>
+                <span className="remote-row-main">{[...(r.parent ?? []), r.name].join(" / ")} · {r.account}（{device(peers, r)}） · {r.mode === "new" ? "新建" : "添加"} · {new Date(r.createdAt).toLocaleString("zh-CN")}</span>
                 {r.state === "approved" ? (
                   <button type="button" className="btn-ghost small" disabled={busy} onClick={() => void run(() => call(link, "POST /api/remote/project-requests/:id", { id: r.id }, { action: "revoke" }), "已收回单独授权，所有设备共用的设置和已有任务保持不变")}>收回单独授权</button>
                 ) : <span className="settings-hint">{r.state === "refused" ? "已拒绝" : "已撤销"}</span>}

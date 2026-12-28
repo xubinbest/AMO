@@ -25,6 +25,7 @@ import { useAttachments } from "../attach/useAttachments.js";
 import { AttachTray } from "../attach/AttachTray.js";
 import { IconPaperclip } from "../attach/icons.js";
 import { withFileRefs } from "../attach/refs.js";
+import { useCreatedProjects, isRemoteScope } from "../remote/createdProjects.js";
 import { useRemote } from "../remote/remote.js";
 import { RemoteDraft } from "./RemoteDraft.js";
 import { remoteModeShown } from "./remoteTargets.js";
@@ -83,7 +84,10 @@ export function NewTaskPage({ link, workspaces, topics, tasks, sessions = [], pr
   const { draft, update, reset } = useTaskDraft(profiles);
   // 「在这台电脑上 | 在别的设备上」 (4.1): shown with remote on, logged in, and a device that allowed this computer.
   const remote = useRemote(link);
-  const [side, setSide] = useState<"here" | "remote" | "desk">(remoteDevice ? "remote" : deskTab ? "desk" : "here");
+  const [directoryPanel, setDirectoryPanel] = useState<HTMLDivElement | null>(null);
+  const scoped = useCreatedProjects().find((p) => scope.kind === "workspace" && scope.id === p.scopeId);
+  const initialDevice = remoteDevice ?? (deskTab || squadFirst ? undefined : scoped);
+  const [side, setSide] = useState<"here" | "remote" | "desk">(initialDevice ? "remote" : deskTab ? "desk" : "here");
   const remoteShown = remoteModeShown(remote);
   const remoteMode = remoteShown && side === "remote" && !!remote;
   // 「工作台」 (测试功能, 2026-12-02, plans/desk.md): the 工作台主控 is made here, in the 工作台's own project.
@@ -128,7 +132,7 @@ export function NewTaskPage({ link, workspaces, topics, tasks, sessions = [], pr
   // keeps its own choices.
   useEffect(() => {
     if (!draft.text.trim()) {
-      const projectId = scope.kind === "workspace" ? scope.id : null;
+      const projectId = scope.kind === "workspace" && !isRemoteScope(scope.id) ? scope.id : null;
       update({ projectId, ...rows.topicPatch(scope.kind === "topic" ? scope.id : null, projectId) });
     }
     input.current?.focus();
@@ -264,6 +268,7 @@ export function NewTaskPage({ link, workspaces, topics, tasks, sessions = [], pr
         <span className="spacer" />
         <span className="page-crumb">草稿自动保存，离开也不会丢</span>
       </div>
+      <div className="draft-body">
       <div className="draft-wrap">
         <div className="draft">
           <div className="draft-ask-row">
@@ -303,7 +308,8 @@ export function NewTaskPage({ link, workspaces, topics, tasks, sessions = [], pr
             <RemoteDraft
               link={link}
               remote={remote}
-              {...(remoteDevice ? { initialDevice: remoteDevice } : {})}
+              directoryPanel={directoryPanel}
+              initialDevice={initialDevice}
               tasks={tasks}
               draft={draft}
               update={update}
@@ -509,6 +515,8 @@ export function NewTaskPage({ link, workspaces, topics, tasks, sessions = [], pr
           </>
           )}
         </div>
+      </div>
+      <div className="draft-directory" ref={setDirectoryPanel} />
       </div>
       {finding && draft.projectId && (
         <FileSelector
