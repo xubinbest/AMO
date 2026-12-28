@@ -366,6 +366,7 @@ export const REMOTE_KINDS = {
   /** B → A (新任务页的远程模式, 2026-10-29): where B may create a task on A and on which models. {} → RemoteCatalog */
   catalog: "rt.catalog",
   project: "rt.project",
+  projectDirectory: "rt.project-directory",
   /**
    * B → A: create a task there now (no one on A says yes: 远端允许的项目 and 远端允许的模型 limit it), granted to B,
    * its session started with `text`. RemoteCreateAsk → RemoteCreateAnswer
@@ -557,6 +558,7 @@ export interface RemoteCommandBodies {
   "rt.drop": { taskId: Id };
   "rt.catalog": Record<string, never>;
   "rt.project": RemoteProjectAsk;
+  "rt.project-directory": RemoteProjectDirectoryAsk;
   "rt.create": RemoteCreateAsk;
   "rt.create-picked": RemoteCreateAsk;
   "rt.model-choices": { profileId: Id; taskId?: Id };
@@ -827,7 +829,7 @@ export interface RemoteAcceptInput {
 /** One owner-selected root. Only the local settings route accepts paths. */
 export interface RemoteProjectConfig {
   root: string;
-  peers: Array<{ account: string; device: string; auto: boolean }>;
+  peers: Array<{ account: string; device: string; auto: boolean; browse?: boolean }>;
   folders: string[];
 }
 
@@ -835,6 +837,20 @@ export interface RemoteProjectAsk {
   revision: string;
   mode: "new" | "existing";
   name: string;
+}
+
+/** One level under the owner's root. Each part is a single folder name. */
+export interface RemoteProjectDirectoryAsk {
+  revision: string;
+  parts: string[];
+  page: number;
+}
+
+export interface RemoteProjectDirectory {
+  entries: Array<{ name: string; folder: boolean }>;
+  total: number;
+  page: number;
+  pages: number;
 }
 
 export interface RemoteProjectResult {
@@ -856,11 +872,13 @@ export interface RemoteProjectSetup {
   records: RemoteProjectRecord[];
 }
 
-/** Per-device offer. Only the root's last component and explicitly offered folder names leave the owner. */
+/** Per-device offer. The catalog never includes a listing, even when browsing is allowed. */
 export interface RemoteProjectOffer {
   label: string;
   revision: string;
   auto: boolean;
+  /** Absent on older owners. Does not grant permission to add a folder as a project. */
+  browse?: boolean;
   folders: string[];
   latest?: RemoteProjectResult;
 }
@@ -1057,6 +1075,7 @@ export interface RemoteRoutes {
   "PUT /api/remote/project-root": { req: RemoteProjectConfig; res: RemoteState };
   "POST /api/remote/project-requests/:id": { req: { action: "approve" | "refuse" | "revoke" }; res: RemoteState };
   "POST /api/remote/project": { req: RemoteProjectAsk & { account: string; device: string }; res: RemoteProjectResult };
+  "POST /api/remote/project-directory": { req: RemoteProjectDirectoryAsk & { account: string; device: string }; res: RemoteProjectDirectory };
   /** 安全 (2026-10-29): which paired devices' tasks start without a yes here. */
   "PUT /api/remote/security": { req: RemoteSecurity; res: RemoteState };
   /** 远程额度 (2026-11-06), on A: whether a paired device of another account sees this computer's quota (off: it is cleared there at once). */

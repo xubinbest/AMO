@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { RemoteProjectAsk, RemoteProjectOffer } from "@amo-studio/protocol";
 import { call, type HostLink } from "../host/client.js";
 import type { RemoteTarget } from "./remoteTargets.js";
+import { RemoteDirectory } from "./RemoteDirectory.js";
 
 /** The caller chooses one name. No folder picker or path from this machine goes to the other computer. */
 export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
@@ -12,6 +13,7 @@ export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
   onRequest(id: string | null): void;
 }) {
   const [mode, setMode] = useState<RemoteProjectAsk["mode"] | null>(null);
+  const [browsing, setBrowsing] = useState(false);
   const [name, setName] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -48,10 +50,18 @@ export function RemoteProjectBar({ link, target, offer, busy, onRequest }: {
         <span className="pick-lab">根目录</span>
         <strong>{offer.label}</strong>
         <span className="drawer-note">由 {target.name} 指定</span>
+        {offer.browse !== undefined && (
+          <button type="button" className="link-btn primary" aria-expanded={browsing} onClick={() => setBrowsing(!browsing)} data-testid="remote-project-browse">{browsing ? "收起目录" : "查看目录"}</button>
+        )}
         <span className="spacer" />
         <button type="button" className="chip" disabled={waiting || busy || sending} aria-pressed={mode === "new"} onClick={() => change(mode === "new" ? null : "new")} data-testid="remote-project-new">+ 新建项目</button>
         {!!offer.folders.length && <button type="button" className="chip" disabled={waiting || busy || sending} aria-pressed={mode === "existing"} onClick={() => change(mode === "existing" ? null : "existing")} data-testid="remote-project-existing">添加已有项目</button>}
       </div>
+      {browsing && (offer.browse ? (
+        <RemoteDirectory link={link} target={target} offer={offer} />
+      ) : (
+        <span className="drawer-note" role="status">请在 {target.name} 的「远程 → 远程设置 → 远程创建项目」里为这台设备勾选「允许查看目录」并保存。</span>
+      ))}
       {mode && !waiting && (
         <div className="pick-row">
           <span className="pick-lab">{mode === "new" ? "项目名" : "文件夹"}</span>

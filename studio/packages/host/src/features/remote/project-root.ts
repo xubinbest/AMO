@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, rmdirSync } from "node:fs";
+import { opendir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import type { RemoteProjectConfig, RemoteProjectOffer, RemoteProjectRecord, RemoteProjectResult, RemoteProjectSetup } from "@amo-studio/protocol";
+import type { RemoteProjectConfig, RemoteProjectDirectory, RemoteProjectOffer, RemoteProjectRecord, RemoteProjectResult, RemoteProjectSetup } from "@amo-studio/protocol";
 import type { DeviceRef } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
 import type { RemoteContext } from "./grants.js";
 
 const KEY = "remote.projectRoot";
+// Keep even a page of long names well within one relay frame.
+const PAGE_SIZE = 200;
+const order = new Intl.Collator("zh-CN", { numeric: true });
 const same = (a: DeviceRef, b: DeviceRef) => a.account === b.account && a.device === b.device;
 const empty = (): RemoteProjectSetup => ({ config: { root: "", peers: [], folders: [] }, records: [] });
 interface Saved extends RemoteProjectSetup {
@@ -17,10 +21,14 @@ interface Saved extends RemoteProjectSetup {
   identities: Record<string, string>;
 }
 
+function safeName(value: unknown): value is string {
+  return typeof value === "string" && !!value && value.length <= 255 && value === value.trim() &&
+    !/^[.]|[.]$|[\\/:*?"<>|\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value) &&
+    !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(value) && !/[\ud800-\udfff]/u.test(value);
+}
+
 function leaf(value: unknown): string {
-  if (typeof value !== "string" || !value || value !== value.trim() || value.length > 80 ||
-      /^[.]|[.]$|[\\/:*?"<>|\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(value) ||
-      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(value) || /[\ud800-\udfff]/u.test(value)) {
+  if (!safeName(value) || value.length > 80) {
     throw new HostError("bad_request", "请填写单个文件夹名（最多 80 个字符），不能填路径、隐藏目录或特殊名称");
   }
   return value;
@@ -98,7 +106,7 @@ export class RemoteProjectRoot {
     const peers: RemoteProjectConfig["peers"] = [];
     for (const p of input.peers) {
       if (!p || typeof p.auto !== "boolean" || !this.ctx.peer(p, "owner") || peers.some((x) => same(x, p))) throw new HostError("bad_request", "请重新选择已允许配对的设备");
-      peers.push({ account: p.account, device: p.device, auto: p.auto });
+      peers.push({ account: p.account, device: p.device, auto: p.auto, ...(p.browse === true ? { browse: true } : {}) });
     }
     const folders: string[] = [];
     const identities: Record<string, string> = {};
@@ -137,7 +145,52 @@ export class RemoteProjectRoot {
     const p = s.config.peers.find((x) => same(x, from));
     if (!s.config.root || !p) return undefined;
     const latest = s.records.find((r) => same(r, from));
-    return { revision: s.revision, label: basename(s.config.root), auto: p.auto, folders: s.config.folders.map((f) => basename(f)), ...(latest ? { latest: result(latest) } : {}) };
+    return { revision: s.revision, label: basename(s.config.root), auto: p.auto, browse: p.browse === true, folders: s.config.folders.map((f) => basename(f)), ...(latest ? { latest: result(latest) } : {}) };
+  }
+
+  private browseRoot(from: DeviceRef, revision: unknown) {
+    const s = this.read();
+    if (!this.ctx.peer(from, "owner") || !s.config.peers.some((p) => same(p, from) && p.browse === true)) throw new HostError("read_only", "此设备未获准查看项目目录");
+    if (revision !== s.revision) throw new HostError("conflict", "项目根目录设置已更改，请刷新后重试");
+    if (!s.rootId || identity(s.config.root) !== s.rootId) throw new HostError("conflict", "根目录已变更或不可用，请联系设备主人重新设置");
+    return { path: s.config.root, id: s.rootId };
+  }
+
+  async directory(from: DeviceRef, body: Record<string, unknown>): Promise<RemoteProjectDirectory> {
+    const { revision, parts, page } = body;
+    let { path, id } = this.browseRoot(from, revision);
+    if (!Array.isArray(parts) || parts.length > 64 || !parts.every(safeName) || typeof page !== "number" || !Number.isSafeInteger(page) || page < 0) {
+      throw new HostError("bad_request", "目录或页码无效");
+    }
+    const unavailable = new HostError("conflict", "文件夹已变更或无法读取，请返回上一级或刷新");
+    for (const part of parts) {
+      path = join(path, part);
+      const childId = identity(path);
+      if (!childId) throw unavailable;
+      id = childId;
+    }
+    const entries: RemoteProjectDirectory["entries"] = [];
+    try {
+      const dir = await opendir(path);
+      // Check again with the directory open, before reading names through the handle.
+      if (identity(path) !== id) {
+        await dir.close();
+        throw unavailable;
+      }
+      for await (const item of dir) {
+        if ((item.isDirectory() || item.isFile()) && safeName(item.name)) entries.push({ name: item.name, folder: item.isDirectory() });
+      }
+    } catch {
+      // Filesystem errors may contain the owner's full path.
+      throw unavailable;
+    }
+    // Permission may have been withdrawn while the filesystem was busy.
+    this.browseRoot(from, revision);
+    if (identity(path) !== id) throw unavailable;
+    entries.sort((a, b) => Number(b.folder) - Number(a.folder) || order.compare(a.name, b.name));
+    const pages = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
+    const current = Math.min(page, pages - 1);
+    return { entries: entries.slice(current * PAGE_SIZE, (current + 1) * PAGE_SIZE), total: entries.length, page: current, pages };
   }
 
   /** Extra grants never enter the allowlist shared by all devices. */

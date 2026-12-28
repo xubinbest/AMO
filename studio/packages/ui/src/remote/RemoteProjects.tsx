@@ -60,23 +60,34 @@ export function ProjectSettings({ link, setup, peers, busy, run }: Props) {
           {owners.map(({ account, device, name }) => {
             const other = config.peers.filter((p) => p.account !== account || p.device !== device);
             const grant = config.peers.find((p) => p.account === account && p.device === device);
+            const setGrant = (auto: boolean | null, browse = false) => setConfig({
+              ...config,
+              peers: auto === null ? other : [...other, { account, device, auto, ...(browse ? { browse: true } : {}) }],
+            });
             return (
-              <label className="settings-row remote-security-row" key={device + account}>
+              <div className="settings-row remote-security-row project-grant" key={device + account}>
                 <span className="remote-security-who">{account} · {name}</span>
+                {grant && (
+                  <label className="remote-allowed-item">
+                    <input type="checkbox" aria-label={`允许 ${account} 在 ${name} 上查看目录`} disabled={busy} checked={!!grant.browse} onChange={(e) => setGrant(grant.auto, e.target.checked)} data-testid="project-browse" />
+                    允许查看目录
+                  </label>
+                )}
                 <select disabled={busy} aria-label={`${account} 在 ${name} 上的项目权限`} value={grant ? grant.auto ? "auto" : "confirm" : "off"} data-testid="project-permission" onChange={(e) => {
                   const mode = e.target.value;
-                  setConfig({ ...config, peers: mode === "off" ? other : [...other, { account, device, auto: mode === "auto" }] });
+                  setGrant(mode === "off" ? null : mode === "auto", grant?.browse);
                 }}>
                   <option value="off">不允许</option>
                   <option value="confirm">每次由我确认</option>
                   <option value="auto">允许直接新建空项目</option>
                 </select>
-              </label>
+              </div>
             );
           })}
+          {!!config.peers.length && <span className="settings-hint">勾选「允许查看目录」后，该设备能看到整个根目录及子目录中的文件和文件夹名称，不能通过此功能读取文件内容。</span>}
           <div className="settings-row">
             <button type="button" className="btn-ghost small" disabled={busy} onClick={() => void run(chooseFolder)} data-testid="project-folder-choose">选择已有文件夹</button>
-            <span className="settings-hint">可选。获准设备只看得到你选出的一级子目录名，添加时每次都要你确认。</span>
+            <span className="settings-hint">可选。对方只能申请添加你选出的一级子目录，每次都要你确认。</span>
           </div>
           {config.folders.map((path) => (
             <div key={path} className="settings-row">

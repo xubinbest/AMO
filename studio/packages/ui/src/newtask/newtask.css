@@ -46,6 +46,15 @@
 .remote-project-bar { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-m); background: var(--panel); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .remote-project-bar strong { color: var(--primary); }
 .remote-project-bar .field, .remote-project-bar select { flex: 1; min-width: min(220px, 100%); max-width: 100%; }
+.remote-dir { display: grid; gap: 6px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--border); }
+.remote-dir-path { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--text-dim); }
+.remote-dir-path [aria-current] { color: var(--text); font-weight: 600; }
+.remote-dir-path .link-btn { height: auto; padding: 2px; }
+.remote-dir-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(215px, 100%), 1fr)); max-height: 200px; overflow-y: auto; overscroll-behavior: contain; }
+.remote-dir-list > * { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px 8px; color: var(--text-dim); user-select: text; }
+.remote-dir-list svg { flex: none; width: 14px; }
+.remote-dir-list button { border: none; border-radius: var(--r-s); background: none; text-align: left; color: var(--primary); font: inherit; cursor: pointer; user-select: none; }
+.remote-dir-list button:hover { background: var(--tint); }
 .remote-draft-note { padding-left: 50px; }
 .remote-draft-problem { color: var(--attention); font-size: var(--fs-sm); }
 .remote-draft-notice { color: var(--running-text); }

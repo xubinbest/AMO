@@ -1,5 +1,5 @@
 import { extname, isAbsolute } from "node:path";
-import { PREVIEW_IMAGE_TYPES, REMOTE_KINDS, REMOTE_TASK_FOLDER, type ForkRequest, type ForkTurn, type HostEvent, type Id, type ModelProfile, type NewSessionInput, type PromptTemplate, type RemoteConnection, type RemoteIncomingRequest, type RemoteOutgoingRequest, type RemotePeer, type RemoteAcceptInput, type RemoteCatalog, type RemoteProjectResult, type RemoteModelChoices, type RemoteCreateAnswer, type RemoteCreateResult, type RemoteFetchedFile, type RemoteListAnswer, type RemoteMcpList, type RemoteOnlineDevices, type RemotePingResult, type RemotePush, type RemoteState, type Session, type Task, type MessageSender } from "@amo-studio/protocol";
+import { PREVIEW_IMAGE_TYPES, REMOTE_KINDS, REMOTE_TASK_FOLDER, type ForkRequest, type ForkTurn, type HostEvent, type Id, type ModelProfile, type NewSessionInput, type PromptTemplate, type RemoteConnection, type RemoteIncomingRequest, type RemoteOutgoingRequest, type RemotePeer, type RemoteAcceptInput, type RemoteCatalog, type RemoteProjectResult, type RemoteProjectDirectory, type RemoteModelChoices, type RemoteCreateAnswer, type RemoteCreateResult, type RemoteFetchedFile, type RemoteListAnswer, type RemoteMcpList, type RemoteOnlineDevices, type RemotePingResult, type RemotePush, type RemoteState, type Session, type Task, type MessageSender } from "@amo-studio/protocol";
 import { serverLabel, type Account, type Device } from "@amo-studio/account";
 import type { DeviceEvent, DeviceRef, OnlineDevice, PairRequest, PeerView } from "@amo-studio/relay";
 import { HostError } from "../../core/shared.js";
@@ -324,7 +324,8 @@ export class RemoteFeature extends Feature<RemoteUses> {
     const running = this.inflight.get(key);
     if (running) return void running.then(reply);
     const work = this.answerFrame(f).then((answer) => {
-      this.answered.remember(f.from, f.id, answer);
+      // Never replay a listing after the owner withdrew permission.
+      if (f.kind !== REMOTE_KINDS.projectDirectory) this.answered.remember(f.from, f.id, answer);
       this.inflight.delete(key);
       return answer;
     });
@@ -350,6 +351,7 @@ export class RemoteFeature extends Feature<RemoteUses> {
     };
     // 远程创建 (2026-10-29): what the device may pick, and the task made here now.
     if (f.kind === REMOTE_KINDS.project) return said(() => this.projectRoot.receive(f.from, body));
+    if (f.kind === REMOTE_KINDS.projectDirectory) return this.projectRoot.directory(f.from, body).then((listing): Answer => ({ kind: REMOTE_KINDS.ok, body: listing }), failed);
     if (f.kind === REMOTE_KINDS.catalog) return said(() => this.creates.serveCatalog(f.from));
     if (f.kind === REMOTE_KINDS.createTemplates) return said(() => ({ templates: this.creates.templates(f.from, body.workspaceId) }));
     if (f.kind === REMOTE_KINDS.createMcp) return said(() => this.creates.mcp(f.from, body));
@@ -755,6 +757,12 @@ export class RemoteFeature extends Feature<RemoteUses> {
     const p = this.creatable(peer);
     const { revision, mode, name } = input;
     return this.copies.ask<RemoteProjectResult>(peer, REMOTE_KINDS.project, { revision, mode, name }, 30_000, `${p.name} 不在线`);
+  }
+
+  async projectDirectory(peer: DeviceRef, input: Record<string, unknown>): Promise<RemoteProjectDirectory> {
+    const p = this.creatable(peer);
+    const { revision, parts, page } = input;
+    return this.copies.ask<RemoteProjectDirectory>(peer, REMOTE_KINDS.projectDirectory, { revision, parts, page }, 30_000, `${p.name} 不在线`);
   }
 
   async catalogChoices(peer: DeviceRef, profileId: Id): Promise<RemoteModelChoices> {

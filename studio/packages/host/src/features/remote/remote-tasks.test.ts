@@ -545,7 +545,7 @@ describe("remote project root", () => {
     const ask = { name: "游戏 Demo", mode: "new", revision: "" };
     expect((await b.remote.catalog(A)).projectRoot).toBeUndefined();
     await expect(b.remote.requestProject(A, ask)).rejects.toThrow("未获准");
-    a.remote.projectRoot.configure({ root, peers: [{ ...toB, auto: false }], folders: [] });
+    a.remote.projectRoot.configure({ root, peers: [{ ...toB, auto: false, browse: true }], folders: [] });
     a.remote.setAllowed({ profiles: ["p"], defaultProfile: "p", permission: null });
     const offer = (await b.remote.catalog(A)).projectRoot!;
     expect(offer).toMatchObject({ label: basename(root), auto: false, folders: [] });
@@ -570,6 +570,7 @@ describe("remote project root", () => {
     await a.remote.answer(pair.id, true);
     await until(c.state, (s) => !!s.peers[0]?.online);
     expect((await c.remote.catalog(A)).projectRoot).toBeUndefined();
+    await expect(c.remote.projectDirectory(A, { revision: offer.revision, parts: [], page: 0 })).rejects.toThrow("未获准");
     expect((await c.remote.catalog(A)).projects).toEqual([]);
     await expect(c.remote.catalogTemplates(A, id)).rejects.toThrow("远端允许的项目");
     await expect(c.remote.catalogMcp(A, id, "p")).rejects.toThrow("远端允许的项目");
@@ -580,6 +581,67 @@ describe("remote project root", () => {
     await expect(a.remote.acceptRequest(task.waiting!.id, { workspaceId: id, profileId: "p" })).rejects.toThrow("远端允许的项目");
     expect((await b.remote.catalog(A)).projects).toEqual([]);
     expect(existsSync(join(root, ask.name))).toBe(true);
+  }, 60_000);
+
+  it("lists names one level at a time only with separate permission, without offering new projects", async () => {
+    const { a, b, toB } = await paired();
+    const root = realpathSync.native(tempDir("root"));
+    const other = realpathSync.native(tempDir("outside"));
+    const folder = "游戏 Demo";
+    mkdirSync(join(root, folder, "素材"), { recursive: true });
+    writeFileSync(join(root, "说明.txt"), "only on A");
+    writeFileSync(join(root, folder, "素材", "背景.png"), "only on A");
+    mkdirSync(join(root, ".private"));
+    symlinkSync(other, join(root, folder, "link"), "junction");
+    writeFileSync(join(other, "secret"), "");
+    const A = toA(a);
+    const conf = { root, peers: [{ ...toB, auto: true }], folders: [] };
+    a.remote.projectRoot.configure(conf);
+    const off = (await b.remote.catalog(A)).projectRoot!;
+    expect(off.browse).toBe(false);
+    await expect(b.remote.projectDirectory(A, { revision: off.revision, parts: [], page: 0, browse: true })).rejects.toThrow("未获准");
+    a.remote.projectRoot.configure({ ...conf, peers: [{ ...toB, auto: true, browse: true }] });
+    const offer = (await b.remote.catalog(A)).projectRoot!;
+    expect(offer).toMatchObject({ browse: true, folders: [] });
+    expect(JSON.stringify(offer)).not.toContain(folder);
+    const revision = offer.revision;
+    const list = (parts: unknown, page = 0) => b.remote.projectDirectory(A, { revision, parts, page });
+    await expect(b.remote.projectDirectory(A, { revision: off.revision, parts: [], page: 0 })).rejects.toThrow("已更改");
+    expect(await list([])).toEqual({ entries: [{ name: folder, folder: true }, { name: "说明.txt", folder: false }], total: 2, page: 0, pages: 1 });
+    expect((await list([folder])).entries).toEqual([{ name: "素材", folder: true }]);
+    expect((await list([folder, "素材"])).entries).toEqual([{ name: "背景.png", folder: false }]);
+    await expect(b.remote.requestProject(A, { revision, mode: "existing", name: folder })).rejects.toThrow("未获授权");
+    for (const parts of [null, folder, [1], [""], [".."], [folder, ".."], [".private"], ["a/b"], ["a\\b"], ["/etc"], ["C:"], ["C:\\Temp"], ["\\\\server\\share"], ["nul"], ["file:stream"]]) {
+      await expect(list(parts)).rejects.toThrow("目录或页码无效");
+    }
+    await expect(list([], -1)).rejects.toThrow("页码");
+    await expect(list([folder, "link"])).rejects.toThrow("无法读取");
+    await expect(list(["说明.txt"])).rejects.toThrow("无法读取");
+    await expect(list(["missing"])).rejects.not.toThrow(root);
+    const pending = a.remote.projectRoot.directory(toB, { revision, parts: [], page: 0 });
+    a.remote.projectRoot.configure(conf);
+    await expect(pending).rejects.toThrow("未获准");
+    await expect(list([folder])).rejects.toThrow("未获准");
+    a.remote.projectRoot.configure({ ...conf, peers: [{ ...toB, auto: false, browse: true }] });
+    const next = (await b.remote.catalog(A)).projectRoot!;
+    renameSync(root, join(tempDir("move"), "moved"));
+    mkdirSync(root);
+    await expect(b.remote.projectDirectory(A, { revision: next.revision, parts: [], page: 0 })).rejects.toThrow("根目录已变更");
+  }, 60_000);
+
+  it("pages a large project directory in natural order", async () => {
+    const { a, b, toB } = await paired();
+    const root = realpathSync.native(tempDir("root"));
+    for (let i = 201; i > 0; i--) writeFileSync(join(root, "item" + i), "");
+    a.remote.projectRoot.configure({ root, peers: [{ ...toB, auto: false, browse: true }], folders: [] });
+    const A = toA(a);
+    const revision = (await b.remote.catalog(A)).projectRoot!.revision;
+    const list = (page: number) => b.remote.projectDirectory(A, { revision, parts: [], page });
+    const first = await list(0);
+    expect(first).toMatchObject({ total: 201, page: 0, pages: 2 });
+    expect(first.entries).toHaveLength(200);
+    expect(first.entries[1]?.name).toBe("item2");
+    expect((await list(1)).entries).toEqual([{ name: "item201", folder: false }]);
   }, 60_000);
 
   it("rejects paths, links, collisions, stale settings and replacement directories", async () => {

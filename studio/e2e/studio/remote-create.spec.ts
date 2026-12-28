@@ -89,6 +89,10 @@ test("remote project root: only A selects the parent, and B gets the approved pr
   test.setTimeout(120_000);
   const { a, b } = await twoPaired();
   const parent = realpathSync.native(a.workspace("TeamProjects"));
+  const assets = a.workspace(join("TeamProjects", "场景 Demo", "素材"));
+  a.workspace(join("TeamProjects", "工具"));
+  writeFileSync(join(parent, "项目说明.md"), "只保留在远端");
+  writeFileSync(join(parent, "场景 Demo", "美术清单.txt"), "");
   // Even with a valid fallback, a pending project must not accidentally send the task to the common folder.
   await a.api("PUT", "/api/remote/allowed-projects", { workspaceIds: [], common: true });
   await a.api("PUT", "/api/remote/allowed", { profiles: ["codex-mock"], defaultProfile: null, permission: null });
@@ -105,6 +109,8 @@ test("remote project root: only A selects the parent, and B gets the approved pr
   }
   await expect(settings.getByTestId("project-root")).toHaveText(parent);
   await settings.getByTestId("project-permission").selectOption("confirm");
+  await expect(settings.getByTestId("project-browse")).not.toBeChecked();
+  await settings.getByTestId("project-browse").check();
   await settings.getByTestId("project-root-save").click();
   await expect(a.page.getByTestId("remote-settings-message")).toHaveText("已保存远程创建项目设置");
   await screenshot(a.app, "studio", "remote-project-settings", a.page);
@@ -116,6 +122,24 @@ test("remote project root: only A selects the parent, and B gets the approved pr
   const bar = draft.getByTestId("remote-project-bar");
   await expect(bar).toContainText("TeamProjects");
   await expect(bar).not.toContainText(parent);
+  await expect(bar.getByTestId("remote-project-existing")).toHaveCount(0);
+  await bar.getByTestId("remote-project-browse").click();
+  const directory = bar.getByTestId("remote-directory");
+  await expect(directory).toContainText("项目说明.md");
+  await expect(directory).not.toContainText("只保留在远端");
+  await expect(directory).not.toContainText(parent);
+  await directory.getByRole("button", { name: "场景 Demo" }).click();
+  await expect(directory).toContainText("美术清单.txt");
+  await screenshot(b.app, "studio", "remote-project-contents", b.page);
+  await directory.getByRole("button", { name: "素材" }).click();
+  await expect(directory).toContainText("此目录没有可显示的内容");
+  writeFileSync(join(assets, "山林.png"), "");
+  await directory.getByRole("button", { name: "刷新" }).click();
+  await expect(directory).toContainText("山林.png");
+  await directory.getByRole("button", { name: "上一级" }).click();
+  await expect(directory).toContainText("美术清单.txt");
+  await directory.getByRole("button", { name: "TeamProjects" }).click();
+  await expect(directory).toContainText("项目说明.md");
   await bar.getByTestId("remote-project-new").click();
   await bar.getByLabel("新项目名").fill("UnityDemo");
   await screenshot(b.app, "studio", "remote-project-new", b.page);
@@ -127,6 +151,15 @@ test("remote project root: only A selects the parent, and B gets the approved pr
   await screenshot(a.app, "studio", "remote-project-request", a.page);
   await remote.getByTestId("project-approve").click();
   await expect(draft.getByRole("group", { name: "项目" }).getByRole("button", { name: /UnityDemo/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(directory.getByRole("button", { name: "UnityDemo" })).toBeVisible();
+  await remote.getByTestId("remote-settings-open").click();
+  await settings.getByTestId("project-browse").uncheck();
+  await settings.getByTestId("project-root-save").click();
+  await expect(directory).toHaveCount(0);
+  await bar.getByTestId("remote-project-browse").click();
+  await expect(bar).toContainText("勾选「允许查看目录」");
+  await expect(bar).not.toContainText("项目说明.md");
+  await a.page.getByTestId("remote-settings-close").click();
   await expect(b.page.getByTestId("remote-draft-start")).toBeEnabled();
   const project = (await a.api<{ workspaces: Workspace[] }>("GET", "/api/state")).workspaces.find((w) => w.name === "UnityDemo")!;
   expect(project.path).toBe(join(parent, "UnityDemo"));

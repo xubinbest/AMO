@@ -87,6 +87,8 @@
 .remote-allowed-closed { color: var(--attention); }
 /* 安全: who, and how their tasks start. */
 .remote-security-row { justify-content: space-between; flex-wrap: nowrap; padding: 4px 0; border-top: 1px solid var(--border); }
+.remote-security-row.project-grant { flex-wrap: wrap; }
+.project-grant .remote-security-who { overflow-wrap: anywhere; }
 .remote-security-row + .remote-security-row { border-top: 1px dashed var(--border); }
 .remote-security-who { display: flex; flex-direction: column; gap: 1px; font-size: var(--fs-sm); font-weight: 600; min-width: 0; }
 .remote-security-who .settings-hint { font-weight: 400; }
