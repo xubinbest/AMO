@@ -245,8 +245,14 @@ function ExternalLink({ href, children }: { href: string; children: ReactNode })
 export type PreviewReference = (kind: "code" | "link" | "image", target: string, alt: string, fallback: ReactNode) => ReactNode;
 
 export function renderInline(text: string, preview?: PreviewReference): ReactNode[] {
-  const out: ReactNode[] = [];
   const pictures: ReactNode[] = [];
+  const out = inlineNodes(text, pictures, preview);
+  return pictures.length ? out.concat(pictures) : out;
+}
+
+// Emphasis can wrap a link or be part of its label. Keep previews after the whole line and never nest links.
+function inlineNodes(text: string, pictures: ReactNode[], preview?: PreviewReference, inLink = false): ReactNode[] {
+  const out: ReactNode[] = [];
   let last = 0;
   let key = 0;
   for (const m of text.matchAll(INLINE)) {
@@ -254,10 +260,13 @@ export function renderInline(text: string, preview?: PreviewReference): ReactNod
     const token = m[0];
     if (m[1]) {
       const code = token.slice(1, -1);
-      out.push(<InlineCode key={key++} text={code} />);
-      if (preview) pictures.push(preview("code", code, "", null));
-    } else if (m[2]) out.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
-    else if (m[3]) out.push(<em key={key++}>{token.slice(1, -1)}</em>);
+      out.push(inLink ? <code key={key++} className="md-code">{code}</code> : <InlineCode key={key++} text={code} />);
+      if (preview && !inLink) pictures.push(preview("code", code, "", null));
+    } else if (m[2] || m[3]) {
+      const Tag = m[2] ? "strong" : "em";
+      const n = m[2] ? 2 : 1;
+      out.push(<Tag key={key++}>{inlineNodes(token.slice(n, -n), pictures, preview, inLink)}</Tag>);
+    } else if (inLink) out.push(token);
     else if (m[4]) {
       const image = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(token)!;
       const alt = image[1]!, src = image[2]!;
@@ -270,7 +279,7 @@ export function renderInline(text: string, preview?: PreviewReference): ReactNod
       if (preview) pictures.push(preview("link", link[2]!, link[1]!, null));
       out.push(
         <ExternalLink key={key++} href={link[2]!}>
-          {link[1]}
+          {inlineNodes(link[1]!, pictures, undefined, true)}
         </ExternalLink>,
       );
     } else {
@@ -283,7 +292,7 @@ export function renderInline(text: string, preview?: PreviewReference): ReactNod
     last = m.index + token.length;
   }
   if (last < text.length) out.push(text.slice(last));
-  return pictures.length ? out.concat(pictures) : out;
+  return out;
 }
 
 function renderList(list: ListNode, inline: (text: string) => ReactNode[]) {

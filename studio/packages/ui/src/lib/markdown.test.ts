@@ -1,9 +1,30 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { parseBlocks, type Block } from "./markdown.js";
+import { parseBlocks, renderInline, type Block } from "./markdown.js";
 
 const kinds = (blocks: Block[]) => blocks.map((b) => b.kind);
 /** The source slice a block covers must be exactly its markdown, so annotations can anchor to it. */
 const slice = (src: string, b: Block) => src.slice(b.start, b.end);
+
+describe("renderInline", () => {
+  it("keeps the link inside emphasis, and leaves Markdown examples in code alone", () => {
+    const html = renderToStaticMarkup(renderInline("**请看 [目标](./docs/目标.html)** 和 *[说明](https://example.com)*，`[原文](./a.md)`"));
+    expect(html).toMatch(/<strong>请看 <a [^>]*>目标<\/a><\/strong>/);
+    expect(html).toMatch(/<em><a [^>]*href="https:\/\/example.com"[^>]*>说明<\/a><\/em>/);
+    expect(html).toContain('<code class="md-code">[原文](./a.md)</code>');
+  });
+
+  it("formats the link label without adding another link or file preview inside it", () => {
+    const targets: string[] = [];
+    const html = renderToStaticMarkup(renderInline("[**说明** `file.png` https://example.com](./guide.md)", (_, target) => {
+      targets.push(target);
+      return null;
+    }));
+    expect(html).toContain('<strong>说明</strong> <code class="md-code">file.png</code> https://example.com</a>');
+    expect(html.match(/<a /g)).toHaveLength(1);
+    expect(targets).toEqual(["./guide.md"]);
+  });
+});
 
 describe("parseBlocks", () => {
   it("splits fenced code, headings, lists, quotes and paragraphs with source ranges", () => {
