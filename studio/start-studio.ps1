@@ -75,10 +75,6 @@ if (-not (Get-Command codex -ErrorAction SilentlyContinue)) {
 }
 Note "Keys are entered in Studio: Settings > Models (Claude subscription token from 'claude setup-token'; API keys on the channels)."
 
-if (Test-Path -LiteralPath (Join-Path $PSScriptRoot ".data\host.json")) {
-  Note "A Host from an earlier start may still be running; the window will reuse it (start-studio.cmd -Stop ends it)."
-}
-
 Note "Building and opening Studio (data in $PSScriptRoot\.data)..."
 npm start
 exit $LASTEXITCODE

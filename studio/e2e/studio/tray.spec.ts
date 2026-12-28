@@ -46,7 +46,9 @@ test("× hides the workbench while Studio and the Host keep running; 打开 Stud
   expect(await tray(s)).toEqual(["打开 Studio", "—", "完全退出"]);
 
   // ---- ×: the window is hidden, not closed; the app and the Host go on.
-  await page.getByRole("group", { name: "窗口" }).getByRole("button", { name: "关闭" }).click();
+  // The Mac title bar uses the native close button, outside the page.
+  if (process.platform === "darwin") await (await app.browserWindow(page)).evaluate((win) => win.close());
+  else await page.getByRole("group", { name: "窗口" }).getByRole("button", { name: "关闭" }).click();
   await expect.poll(async () => (await windowState(app)).visible).toBe(false);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.webContents.getURL().includes("#")).length)).toBe(1);
   expect(alive(shellPid)).toBe(true);
@@ -54,7 +56,9 @@ test("× hides the workbench while Studio and the Host keep running; 打开 Stud
   expect((await health(s)).ok).toBe(true);
   // ---- 打开 Studio: back (shown without taking focus, as test windows are).
   await trayClick(s, "打开 Studio");
-  await expect.poll(async () => (await windowState(app)).visible).toBe(true);
+  // On macOS the test shell records the request but keeps the window hidden so AppKit cannot put it on the desktop.
+  if (process.platform === "darwin") await expect.poll(() => app.evaluate(() => (globalThis as { __amoMainShown?: number }).__amoMainShown)).toBe(1);
+  else await expect.poll(async () => (await windowState(app)).visible).toBe(true);
   expect(await windowState(app)).toMatchObject({ focused: false, onScreen: false });
   await expect(page.getByTestId("host-status")).toHaveText("Host 运行中");
   await screenshot(app, "studio", "tray-window-back", page);

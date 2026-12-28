@@ -30,9 +30,11 @@ Studio 的首次启动：
    - **环境检查**：本机的 `codex`（`npm i -g @openai/codex`）和 Claude Code，以及 Windows 凭据管理器里 DeepSeek / GLM 的凭据（只检查有没有，不显示密钥）。缺的不影响打开，对应的模型暂时不能用。
 4. 点"开始使用"，Studio 会重启一次，之后直接进入工作台。
 
-开发时在 `studio` 下 `npm start`（数据在 `studio/.data`）；`npm run host:stop` 停止后台的 Host。
+开发时在 `studio` 下运行 `npm start`。Windows 默认把数据放在 `studio/.data`，macOS 见 [开发版数据目录](README-macOS.md)。
 
-换一台机器用开发版：装好 Node（24 LTS）和 Git，`git clone`（`master`）后双击 `studio/start-studio.cmd`。它会在依赖缺失或 `package-lock.json` 变了时 `npm ci`，再构建并打开 Studio；`start-studio.cmd -Install` 强制重装依赖，`start-studio.cmd -Stop` 停掉 Host。Codex 模型还要 `npm i -g @openai/codex`；Claude 订阅默认用本机 Claude Code 的登录（先在终端运行 `claude` 登录一次）；各通道的 Key 在 设置 → 模型 里填。
+换一台 Windows 电脑用开发版，装好 Node（24 LTS）和 Git，`git clone`（`master`）后双击 `studio/start-studio.cmd`。它会在依赖缺失或 `package-lock.json` 变了时安装依赖，再构建并打开 Studio。`start-studio.cmd -Install` 强制重装依赖。Codex 模型还要 `npm i -g @openai/codex`。Claude 订阅默认用本机 Claude Code 的登录（先在终端运行 `claude` 登录一次）。各通道的 Key 在 设置 → 模型 里填。
+
+**更新源码后**，等会话结束，从托盘（macOS 用应用菜单）完全退出 Studio 再启动。只关窗口会保留后台。重新启动时，如果后台启动后又编译过后台代码，Studio 会提醒你，空闲时可选「重启后台」让新代码生效。`npm run host:stop` 和 Windows 的 `start-studio.cmd -Stop` 会中断正在运行的会话。
 
 ## Windows 上的模型和扩展
 

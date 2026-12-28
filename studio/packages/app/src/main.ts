@@ -4,6 +4,7 @@ import { app, BrowserWindow, clipboard, crashReporter, dialog, ipcMain, Menu, na
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connectHost, HostStartError, keepHostAlive, startErrorText, startPhaseLabel, putHostJson, readHostJson, requestShutdown, stopHost, waitForExit, type HostConnection, type HostLinkOptions, type HostStartPhase } from "./host-link.js";
+import { offerSourceHostRestart } from "./source-host.js";
 import { remoteInUse, remoteQuitNote, type RemoteState } from "@amo-studio/protocol";
 import { createFocusWindow, displays, focusResizer, letTitleDragsMove, mainBounds, pagePressed, recoverLostClicks, refitFocusWindow, rescaleFocusWindow, setFocusActivatable, ShellPrefs, UI_SCALES, uiScaleOk } from "./focus-window.js";
 import { centreIn, displayFor } from "./placement.js";
@@ -192,7 +193,8 @@ function bringForward(win: BrowserWindow): void {
 function showMain(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (testMode) {
-    mainWindow.showInactive();
+    // As on ready-to-show, AppKit can bring a test window onto the person's desktop.
+    if (!mac) mainWindow.showInactive();
     const g = globalThis as { __amoMainShown?: number };
     g.__amoMainShown = (g.__amoMainShown ?? 0) + 1;
     return;
@@ -209,6 +211,20 @@ async function ask(options: { message: string; detail: string; yes: string }): P
   }
   const r = await dialog.showMessageBox({ type: "warning", title: "完全退出 AMO Studio", message: options.message, detail: options.detail, buttons: [options.yes, "取消"], defaultId: 1, cancelId: 1, noLink: true });
   return r.response === 0;
+}
+
+async function askSourceHostRestart(conn: HostConnection, running: number): Promise<boolean> {
+  const title = "AMO Studio 源码版";
+  const message = `后台代码已重新编译，当前进程（${conn.pid}）尚未加载新版本。`;
+  const keep = "继续使用当前后台";
+  if (running > 0) {
+    await dialog.showMessageBox({ type: "info", title, message, detail: `有 ${running} 个会话正在进行，暂时不能重启后台。等会话结束后，请从托盘完全退出 Studio 再启动，让新代码生效。`, buttons: [keep], noLink: true });
+    return false;
+  }
+  const note = remoteQuitNote(remoteInUse(await readHostJson<RemoteState>(conn, "/api/remote")));
+  const detail = [note, "要重启后台，让新代码生效吗？继续使用当前后台时，部分新功能可能无法使用。"].filter(Boolean).join("\n");
+  const answer = await dialog.showMessageBox({ type: "question", title, message, detail, buttons: ["重启后台", keep], defaultId: 1, cancelId: 1, noLink: true });
+  return answer.response === 0;
 }
 
 /**
@@ -685,7 +701,15 @@ if (!app.requestSingleInstanceLock() || quitAsked(process.argv)) {
       if (testMode) (globalThis as { __amoStartWindow?: StartWindow }).__amoStartWindow = startWindow;
       for (;;) {
         try {
-          host = await connectHost({ ...link, stallMs: null, signal: startWindow.signal, onProgress: (p) => startWindow?.progress(p) });
+          const connected = await connectHost({ ...link, stallMs: null, signal: startWindow.signal, onProgress: (p) => startWindow?.progress(p) });
+          if (!app.isPackaged && !testMode && await offerSourceHostRestart(link, connected, (running) => {
+            startWindow?.ready();
+            return askSourceHostRestart(connected, running);
+          })) {
+            startWindow.restart();
+            continue;
+          }
+          host = connected;
           break;
         } catch (err) {
           if (!(err instanceof HostStartError)) throw err;

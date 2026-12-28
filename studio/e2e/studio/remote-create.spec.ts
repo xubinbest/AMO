@@ -6,6 +6,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { ModelProfile, RemoteState, Session, SessionItem, Task, Topic, Workspace } from "@amo-studio/protocol";
 import { removeTempDir } from "@amo-studio/testkit";
 import { packedApp } from "../support/packed.js";
+import { routeOnce } from "../support/routes.js";
 import { launchStudio, screenshot, studioRoot, type Studio } from "../support/studio.js";
 
 // 远程创建 (plans/done/remote-page-and-new-task.md 4.1, 2026-10-29): two Studios on this machine (each its own AMO_HOME and
@@ -294,6 +295,17 @@ test("a newly created remote task still opens its directory with no project id o
   await toggle.click();
   await expect(b.page.getByTestId("directory-tree")).toContainText("目录验证.txt");
   await screenshot(b.app, "studio", "remote-directory-restored", b.page);
+
+  // A freshly built window can still be served by the controller's older resident Host.
+  const tree = b.page.getByTestId("directory-tree");
+  const health = await b.api<{ pid: number; version: string }>("GET", "/api/health");
+  await routeOnce(b.page, (url) => /^\/api\/tasks\/[^/]+\/directory$/.test(url.pathname), (route) =>
+    route.fulfill({ status: 404, json: { error: { code: "not_found", message: `no route for POST ${new URL(route.request().url()).pathname}` } } }));
+  await tree.getByRole("button", { name: "刷新" }).click();
+  await expect(tree.getByRole("alert")).toContainText(health.version === "dev" ? `本机后台（进程 ${health.pid}）缺少目录接口` : "请更新本机的 Studio");
+  await screenshot(b.app, "studio", "remote-directory-old-host", b.page);
+  await tree.getByRole("button", { name: "重试" }).click();
+  await expect(tree).toContainText("目录验证.txt");
 
   const incoming = a.page.getByTestId("scope-ws-subRemoteTest");
   const visibility = a.page.getByTestId("nav-other-projects");

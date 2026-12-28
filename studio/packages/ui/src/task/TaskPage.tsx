@@ -208,7 +208,11 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
     try {
       return await call(link, "POST /api/tasks/:id/directory", { id: task.id }, { parts, page });
     } catch (err) {
-      if (err instanceof HostApiError && err.status === 404 && err.message.startsWith("no route for ")) throw new Error("本机后台版本还不支持查看目录，请更新本机的 Studio。");
+      if (err instanceof HostApiError && err.status === 404 && err.message.startsWith("no route for ")) {
+        const health = await call(link, "GET /api/health").catch(() => null);
+        if (health?.version === "dev") throw new Error(`本机后台（进程 ${health.pid}）缺少目录接口。请等会话结束后，从托盘完全退出 Studio，确认后台已退出，再用最新源码启动。`);
+        throw new Error("本机后台缺少目录接口。请更新本机的 Studio，等会话结束后完全退出再启动。");
+      }
       throw err;
     }
   }, [link, task.id]);
