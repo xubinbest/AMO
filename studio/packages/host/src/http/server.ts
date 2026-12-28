@@ -155,7 +155,7 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     }
     // pipeline, not pipe: a request given up halfway (a picture replaced before it loaded) closes the file too, so a
     // folder of fetched files can be removed (远程 step 3, 2026-10-29).
-    pipeline(createReadStream(reply.file), res, () => undefined);
+    pipeline(createReadStream(reply.file, reply.range), res, () => undefined);
   };
 
   const take = async (req: IncomingMessage, res: ServerResponse): Promise<unknown> => {
@@ -185,12 +185,12 @@ export async function startHostServer(options: HostServerOptions): Promise<HostS
     // The UI's files: for anyone.
     if (!isApi(path)) return write(res, await dispatch({ method, path, query }, null));
     const route = find(method, path)?.route;
-    // An <img> cannot send a header: routes that allow it take the token from the query (GET only).
+    // Media elements cannot set Authorization. Only designated GET routes accept the token in the query.
     const caller = tellCaller({ authorization, query: route?.queryToken && method === "GET" ? query.get("token") : null });
     // Refused before any of the body is read.
     if (!mayCall(caller, route)) return write(res, unauthorized());
     const body = method === "GET" || method === "DELETE" ? undefined : route?.rawBody ? await readRaw(req, route.rawBody) : await readBody(req);
-    return write(res, await dispatch({ method, path, query, body }, caller));
+    return write(res, await dispatch({ method, path, query, body, range: req.headers.range }, caller));
   };
   // Whatever goes wrong is answered (a body that is not JSON, an address with a broken % escape, a header that cannot be
   // sent): a request nobody answers would hang.

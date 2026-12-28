@@ -41,6 +41,7 @@ a.file-link.file-chip:hover .file-chip-name { text-decoration: underline; text-u
 .fp-notice { margin: 8px 12px 0; padding: 6px 10px; border-radius: var(--r-l); background: var(--error-bg); border: 1px solid var(--error-border); color: var(--error-text); font-size: 12px; }
 .fp-body { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--chat-code-bg, var(--code-bg)); }
 .fp-empty { padding: 24px 16px; color: var(--text-dim); font-size: 13px; line-height: var(--lh); }
+.fp-video { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #000; }
 
 .fp-code { flex: 1; min-height: 0; overflow: auto; font-family: var(--font-code); font-size: 12.5px; }
 .fp-code-inner { position: relative; min-width: max-content; }

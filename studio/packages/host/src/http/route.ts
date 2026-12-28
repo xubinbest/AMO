@@ -15,7 +15,7 @@ export interface RouteContext {
 export interface RouteOptions {
   /** Read the body as raw bytes (ctx.body is a Buffer) up to this many bytes, instead of JSON. */
   rawBody?: number;
-  /** Also accept the host token as `?token=` (for <img src>); GET only. */
+  /** Also accept the host token as `?token=` (for <img> and <video>); GET only. */
   queryToken?: boolean;
   /** Answers without the host token (GET only): for what may ask without it, e.g. the AMO platform. Only counts, no content. */
   open?: boolean;
@@ -76,10 +76,10 @@ export class FileReply {
     readonly mime: string,
     /**
      * `fresh`: not to be kept by the browser (the same address may stand for a newer file: 远程 step 3). `whole`: read
-     * into memory and sent, no file left open (a remote task's copy, deleted when archived).
+     * into memory and sent, no file left open (a remote task's copy, deleted when archived). `rangeSize`: file size
+     * in bytes for a seekable stream. `cors`: any origin may read it (a sandboxed page's fonts).
      */
-    /** `cors`: any origin may read it (a page's fonts, which its sandboxed frame loads in CORS mode: 2026-11-06). */
-    readonly options: { fresh?: boolean; whole?: boolean; cors?: boolean } = {},
+    readonly options: { fresh?: boolean; whole?: boolean; cors?: boolean; rangeSize?: number } = {},
   ) {}
 }
 

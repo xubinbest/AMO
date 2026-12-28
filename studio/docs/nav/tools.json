@@ -4,7 +4,7 @@
     {
       "id": "tool.reviewer",
       "label": "AMO Reviewer（Git Review 和查看器）",
-      "aliases": ["Reviewer", "Git Review", "查看器", "viewer", "HTML 批注", "位置批注", "amo-review", "ReviewApp", "ViewerApp", "图片", "看大图", "缩放", "另存为", "复制图片", "链接", "每个会话一个查看器", "锁定", "关掉其他查看器", "抢焦点", "任务栏闪"],
+      "aliases": ["Reviewer", "Git Review", "查看器", "viewer", "HTML 批注", "位置批注", "amo-review", "ReviewApp", "ViewerApp", "图片", "看大图", "缩放", "另存为", "复制图片", "视频预览", "MP4", "播放", "链接", "每个会话一个查看器", "锁定", "关掉其他查看器", "抢焦点", "任务栏闪"],
       "category": "tool",
       "purpose": "Git Review 和文件查看器（含 HTML 的位置批注），可以单独用，Studio 里也带着同一份（AGENTS.md 架构约束第 4 条：只有一份）。独立程序是 reviewer 包的 Electron 入口，界面在 ui 包，后台用 Host。图片（本机的、远程任务取来的、查看包里的、网页和 Markdown 里点开的大图）都由 ImageView 显示：适应窗口、滚轮缩放、拖动、右键另存为（主进程的 amo:save-file 弹系统保存对话框，Studio 和独立 Reviewer 都装）、Ctrl+C 复制图片（amo:copy-image 写剪贴板，非 PNG/JPEG 先在页面里转成 PNG；有文字选区或焦点在输入框时让给文字，lib/saveFile.ts 的 textWantsCopy）。渲染的 HTML / Markdown 里的链接由 RenderedReview 的 follow 处理：网址用浏览器开，#标题页内跳，图片看大图，别的文件在查看器里开（远程任务的经 viewRemoteFile 从那台电脑取）。Studio 里每个会话一个没锁定的查看器、每个会话每个项目一个 Git Review（bySession，2026-12-08；独立 Reviewer 没有会话，照旧）：新加一个打开查看器或 Review 的地方要带上 sessionId，AI 打开的带 background: true（不到最前面，只在任务栏闪）。没写完的批注留在 gitreview/drafts.ts，有人在写时 AI 打开的东西先等着（viewer/offer.ts）。",
       "anchors": [
@@ -20,6 +20,11 @@
         { "label": "批注组件", "path": "studio/packages/ui/src/review/AnnotationPanel.tsx" },
         { "label": "图片：缩放、拖拽、右键菜单", "path": "studio/packages/ui/src/viewer/ImageView.tsx", "anchor": "export function ImageView" },
         { "label": "图片：适应窗口和长图的规则", "path": "studio/packages/ui/src/viewer/imageFit.ts", "anchor": "export const LONG_RATIO" },
+        { "label": "查看器、侧栏和查看包共用的预览类型判断", "path": "studio/packages/ui/src/files/FilePreview.tsx", "anchor": "export function useFilePreview" },
+        { "label": "本机视频预览和播放失败提示", "path": "studio/packages/ui/src/viewer/VideoView.tsx", "anchor": "export function VideoView" },
+        { "label": "视频扩展名和 MIME 类型", "path": "studio/packages/protocol/src/openin.ts", "anchor": "export const PREVIEW_VIDEO_TYPES" },
+        { "label": "图片、视频原文件接口", "path": "studio/packages/host/src/features/openin/routes.ts", "anchor": "GET /api/fs/raw" },
+        { "label": "视频按字节范围读取", "path": "studio/packages/host/src/http/dispatch.ts", "anchor": "function seekableFile" },
         { "label": "另存为（主进程）", "path": "studio/packages/reviewer/src/save-file.ts", "anchor": "export function installSaveFile" },
         { "label": "渲染页面里的链接", "path": "studio/packages/ui/src/viewer/RenderedReview.tsx", "anchor": "const follow = (href: string)" },
         { "label": "命令行入口", "path": "studio/scripts/amo-review.mjs" },

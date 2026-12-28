@@ -15,12 +15,14 @@ export interface HostRequest {
   /** The address's path as sent (still escaped), without the query. */
   path: string;
   query: URLSearchParams;
+  /** HTTP Range, only used for files that support seeking. */
+  range?: string;
   /** Already read: the JSON value, or a Buffer for a `rawBody` route; none for GET and DELETE. */
   body?: unknown;
 }
 
 /** The answer: its text, or a file on disk (`whole`: to be read into memory and sent, no file left open; see FileReply). */
-export type HostReply = { status: number; headers: Record<string, string> } & ({ text: string } | { file: string; whole: boolean });
+export type HostReply = { status: number; headers: Record<string, string> } & ({ text: string } | { file: string; whole: boolean; range?: { start: number; end: number } });
 
 export type RouteHandler = (ctx: RouteContext) => Promise<unknown | typeof NOT_MATCHED> | unknown | typeof NOT_MATCHED;
 export const NOT_MATCHED = Symbol("not matched");
@@ -89,6 +91,26 @@ export const isApi = (path: string): boolean => path.startsWith("/api/");
 /** Whether this caller may call this /api route (undefined: there is none, which only a caller who may call them learns). */
 export const mayCall = (caller: Caller | null, route: Route | undefined): boolean => caller?.kind === "local" || (!!route?.open && route.method === "GET");
 
+/** Video players request one inclusive byte range at a time. Ignore unsupported units and multipart requests. */
+function seekableFile(file: string, size: number, headers: Record<string, string>, range?: string): HostReply {
+  headers["accept-ranges"] = "bytes";
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(range?.trim() ?? "");
+  if (!match || (!match[1] && !match[2])) {
+    headers["content-length"] = String(size);
+    return { status: 200, headers, file, whole: false };
+  }
+  // bytes=-N is the last N bytes. An omitted end or an end past EOF goes through the last byte.
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (start > end) {
+    headers["content-range"] = `bytes */${size}`;
+    return { status: 416, headers, text: "" };
+  }
+  headers["content-range"] = `bytes ${start}-${end}/${size}`;
+  headers["content-length"] = String(end - start + 1);
+  return { status: 206, headers, file, whole: false, range: { start, end } };
+}
+
 export function createDispatcher({ service, routes, uiDir, extraRoutes = [] }: DispatchOptions): Dispatcher {
   const find = (method: string, path: string): FoundRoute | undefined => {
     for (const r of routes) {
@@ -100,14 +122,11 @@ export function createDispatcher({ service, routes, uiDir, extraRoutes = [] }: D
     return undefined;
   };
 
-  const fileReply = ({ path, mime, options }: FileReply): HostReply => {
+  const fileReply = ({ path, mime, options }: FileReply, range?: string): HostReply => {
     if (!existsSync(path)) return refusal(404, "not_found", "file not found");
-    return {
-      status: 200,
-      headers: { "content-type": mime, "cache-control": options.fresh ? "no-store" : "private, max-age=31536000, immutable", ...(options.cors ? { "access-control-allow-origin": "*" } : {}) },
-      file: path,
-      whole: !!options.whole,
-    };
+    const headers = { "content-type": mime, "cache-control": options.fresh ? "no-store" : "private, max-age=31536000, immutable", ...(options.cors ? { "access-control-allow-origin": "*" } : {}) };
+    if (options.rangeSize !== undefined) return seekableFile(path, options.rangeSize, headers, range);
+    return { status: 200, headers, file: path, whole: !!options.whole };
   };
 
   const uiFile = (method: string, path: string): HostReply | undefined => {
@@ -131,7 +150,7 @@ export function createDispatcher({ service, routes, uiDir, extraRoutes = [] }: D
     return { status: 200, headers: { "content-type": MIME[extname(file)] ?? "application/octet-stream" }, file, whole: false };
   };
 
-  const answer = async ({ method, path, query, body }: HostRequest, caller: Caller | null): Promise<HostReply> => {
+  const answer = async ({ method, path, query, body, range }: HostRequest, caller: Caller | null): Promise<HostReply> => {
     if (!isApi(path)) return (path === "/mcp" ? undefined : uiFile(method, path)) ?? refusal(404, "not_found", "not found");
     const found = find(method, path);
     // Also asked by server.ts, before it reads the body; here for whoever else calls this.
@@ -152,7 +171,7 @@ export function createDispatcher({ service, routes, uiDir, extraRoutes = [] }: D
       }
       if (out === NOT_MATCHED) return refusal(404, "not_found", `no route for ${method} ${path}`);
     }
-    if (found && out instanceof FileReply) return fileReply(out);
+    if (found && out instanceof FileReply) return fileReply(out, range);
     if (found && out instanceof JsonReply) return json(out.status, out.body, label);
     return json(200, out, label);
   };

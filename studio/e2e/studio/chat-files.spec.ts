@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { copyFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
 import type { OpenInApps, OpenInResult, Session, Task, Workspace } from "@amo-studio/protocol";
@@ -39,6 +39,40 @@ async function nextWindow(app: ElectronApplication, act: () => Promise<void>): P
 }
 
 const viewers = (app: ElectronApplication) => app.windows().filter((w) => w.url().includes("#viewer"));
+
+test("a video from the conversation plays in the viewer, pauses under 改动 and previews in the sidebar", async () => {
+  studio = await launchStudio();
+  const { app, page } = studio;
+  const dir = studio.workspace("clips");
+  git(dir, "init", "-q", "-b", "main");
+  const clip = join(dir, "弹道.mp4");
+  copyFileSync(new URL("../fixtures/viewer-video.mp4", import.meta.url), clip);
+  const ws = await studio.api<Workspace>("POST", "/api/workspaces", { path: dir });
+  const { session } = await studio.api<{ session: Session }>("POST", "/api/tasks", {
+    title: "看视频",
+    workspaceId: ws.id,
+    firstSession: { profileId: "codex-mock", text: `看一下这段视频\n\n引用文件：\n- ${clip}` },
+  });
+  await page.getByTestId("task-card").first().click();
+  const chip = page.getByTestId("msg-user").getByTestId("msg-file");
+  await expect(chip).toHaveAttribute("data-file-link", "", { timeout: 30_000 });
+  const viewer = await nextWindow(app, () => chip.click());
+  const video = viewer.getByTestId("file-preview-video");
+  await video.evaluate((v: HTMLVideoElement) => {
+    v.loop = true; // The clip is two seconds long. It must not pause by reaching the end.
+    return v.play();
+  });
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+  await viewer.getByTestId("viewer-mode-changes").click();
+  await expect(video).toHaveJSProperty("paused", true);
+  await viewer.getByTestId("viewer-mode-file").click();
+  await expect(video).toBeVisible();
+  await chip.click({ button: "right" });
+  await page.getByTestId("file-menu").getByRole("menuitem", { name: "在侧栏预览" }).click();
+  await expect(page.getByTestId("file-preview").getByTestId("file-preview-video")).toHaveJSProperty("videoWidth", 64);
+  await studio.api("POST", "/api/viewpacks", { sessionId: session.id, items: [{ kind: "file", path: "弹道.mp4" }] });
+  await expect(viewer.getByTestId("viewpack-file").getByTestId("file-preview-video")).toHaveJSProperty("videoWidth", 64);
+});
 
 test("a web page named in the conversation opens in the viewer on a click, rendered; the browser is on the menu (2026-10-28)", async () => {
   studio = await launchStudio();
@@ -177,7 +211,8 @@ test("names of existing files in a reply open the viewer, the quick look, VS Cod
   // line 2; then rendered.
   await links.last().click({ button: "right" });
   const menu = page.getByTestId("file-menu");
-  const items: Array<[string, string]> = [["在查看器中打开", "O"], ["在侧栏预览", "P"], ["查看未提交的改动", "D"], ...(vscode ? [["用 VS Code 打开", "V"] as [string, string]] : []), ["在资源管理器中显示", "E"], ["复制路径", "C"], ["加书签", "B"]];
+  const revealLabel = process.platform === "darwin" ? "在 Finder 中显示" : "在资源管理器中显示";
+  const items: Array<[string, string]> = [["在查看器中打开", "O"], ["在侧栏预览", "P"], ["查看未提交的改动", "D"], ...(vscode ? [["用 VS Code 打开", "V"] as [string, string]] : []), [revealLabel, "E"], ["复制路径", "C"], ["加书签", "B"]];
   await expect(menu.getByRole("menuitem")).toHaveText(items.map(([label, key]) => label + key));
   await expect(menu.getByRole("group")).toHaveCount(3);
   await screenshot(app, "stage-13", "S13-A-file-menu", page);

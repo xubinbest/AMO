@@ -95,7 +95,7 @@ export function remoteLinkPath(rel: string, href: string, resolve: (from: string
 }
 
 const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-const isAbsolute = (p: string) => /^[a-z]:[\\/]/i.test(p) || p.startsWith("/") || p.startsWith("\\");
+export const isAbsolute = (p: string) => /^[a-z]:[\\/]/i.test(p) || p.startsWith("/") || p.startsWith("\\");
 
 /** `path` under `folder` (either slash, case aside), as a project-relative path with forward slashes; null if outside. */
 export function relativeIn(path: string, folder: string): string | null {

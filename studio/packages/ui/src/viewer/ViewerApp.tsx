@@ -1,13 +1,13 @@
 import { fileManager, revealLabel } from "../lib/platform.js";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { REMOTE_ATTACHMENTS_FOLDER, REMOTE_TASK_FOLDER, type StateSnapshot, type Workspace } from "@amo-studio/protocol";
+import { absolutePath, REMOTE_ATTACHMENTS_FOLDER, REMOTE_TASK_FOLDER, type StateSnapshot, type Workspace } from "@amo-studio/protocol";
 import { copyText, HostApiError, type HostLink } from "../host/client.js";
 import { useHostState } from "../host/useHostState.js";
 import { openInEditor, revealInExplorer, type FileRef } from "../lib/openin.js";
 import { showToast } from "../lib/toast.js";
 import { MarkTag } from "../lib/MarkTag.js";
 import { useFitWidth } from "../lib/fitWidth.js";
-import { FileContent, isHtmlText, isImage, isMarkdownText, RenderedToggle, useTextFile } from "../files/FilePreview.js";
+import { FileContent, isHtmlText, isMarkdownText, RenderedToggle, useFilePreview } from "../files/FilePreview.js";
 import { useVsCode } from "../files/FileLinks.js";
 import { fileName, folderOf } from "../files/paths.js";
 import { ReviewPage } from "../gitreview/ReviewApp.js";
@@ -19,7 +19,7 @@ import { MarkButton } from "../marks/MarkButton.js";
 import { sessionChoices } from "../gitreview/logic.js";
 import { FileReview } from "./FileReview.js";
 import { RenderedReview } from "./RenderedReview.js";
-import { linesLabel, parseViewerHash, projectOf, type ViewerMode, type ViewerTarget } from "./logic.js";
+import { isAbsolute, linesLabel, parseViewerHash, projectOf, type ViewerMode, type ViewerTarget } from "./logic.js";
 import { fromAi, offer } from "./offer.js";
 import { sessionLabel, windowTitle } from "./owner.js";
 import { OfferBar, PinButtons, SessionTag } from "./ViewerParts.js";
@@ -132,8 +132,9 @@ function ViewerPage({ link, state, target, remote }: { link: HostLink; state: St
   }, [mode, remote]);
   // Every open is a fresh read, including the same path after the agent saved another edit.
   const readVersion = `${reload}:${target.nonce ?? ""}`;
-  const loaded = useTextFile(link, file, !isImage(file.path), readVersion);
-  const absolute = loaded.state === "ok" ? loaded.file.path : file.path;
+  const loaded = useFilePreview(link, file, readVersion);
+  // Media skips the text response that normally supplies the full path for 复制路径.
+  const absolute = loaded.state === "ok" ? loaded.file.path : workspace && !isAbsolute(file.path) ? absolutePath(workspace.path, file.path) : file.path;
   /** A remote file as its computer has it, without that computer's own folder (任务文件夹/…). */
   const remotePath = remote ? (remote.rel.startsWith(`${REMOTE_ATTACHMENTS_FOLDER}/`) ? remote.rel : `${REMOTE_TASK_FOLDER}/${remote.rel}`) : "";
   // 远程 Reviewer 的批注 (2026-11-02): a file of the task's folder takes comments, kept on this computer (as in its 查看包):
@@ -168,8 +169,8 @@ function ViewerPage({ link, state, target, remote }: { link: HostLink; state: St
     if (m === "changes") setChangesShown(true);
   };
   const where = linesLabel(target.line, target.endLine);
-  // Code (not an image, not Markdown or HTML shown rendered) is drawn by FileReview: comments, Ctrl+G, Ctrl+F.
-  const code = loaded.state === "ok" && !isImage(file.path) && !loaded.file.binary && !loaded.file.tooLarge && loaded.file.text !== undefined && !(renderable && rendered);
+  // FileReview draws source text with comments, Ctrl+G and Ctrl+F.
+  const code = loaded.state === "ok" && !loaded.file.binary && !loaded.file.tooLarge && loaded.file.text !== undefined && !(renderable && rendered);
   // Comments go to the conversation that opened the file, else the project's most recently active session; fixed
   // per open, so sessions updating does not move the choice.
   const defaultSession = useMemo(
@@ -317,7 +318,7 @@ function ViewerPage({ link, state, target, remote }: { link: HostLink; state: St
             />
           ) : (
             <div className="vw-content" ref={plain}>
-              <FileContent link={link} file={file} loaded={loaded} line={target.line} endLine={target.endLine} rendered={rendered} reload={readVersion} />
+              <FileContent link={link} file={file} loaded={loaded} line={target.line} endLine={target.endLine} rendered={rendered} reload={readVersion} active={mode === "file"} />
             </div>
           )}
           </RemoteReviewProvider>

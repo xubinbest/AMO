@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -70,4 +70,37 @@ test("a picture in the Reviewer's viewer opens fitted whole, zooms, drags, and s
   await viewer.getByTestId("file-preview-image").click({ button: "right" });
   await expect(viewer.getByTestId("image-view-menu")).toBeVisible();
   await screenshot(app, "reviewer", "viewer-image-menu", viewer, "viewer");
+});
+
+test("a local MP4 opens paused, seeks and reads the file again on 重新载入", async () => {
+  root = mkdtempSync(join(tmpdir(), "amo-reviewer-video-"));
+  const folder = join(root, "clips");
+  mkdirSync(folder);
+  // Two seconds of solid colours, H.264, 64 × 48. No encoder needed on the machine running the test.
+  const clip = new URL("../fixtures/viewer-video.mp4", import.meta.url);
+  const name = "弹道 对比.MP4";
+  copyFileSync(clip, join(folder, name));
+  const launched = programLaunch("reviewer", MAIN);
+  app = await _electron.launch({ executablePath: launched.executablePath, args: [...launched.args, folder, "--mode", "file", "--file", name], env: cleanEnv(join(root, "home")) });
+  const viewer = await windowAt(app, "reviewer.html#viewer");
+  const video = viewer.getByTestId("file-preview-video");
+  await expect(video).toBeVisible();
+  await expect(viewer.getByTestId("viewer-name")).toHaveAttribute("title", join(folder, name));
+  await expect(video).toHaveJSProperty("controls", true);
+  await expect(video).toHaveJSProperty("videoWidth", 64);
+  await expect(video).toHaveJSProperty("videoHeight", 48);
+  await expect(video).toHaveJSProperty("paused", true);
+  await video.evaluate((v: HTMLVideoElement) => { v.currentTime = 1.25; });
+  await expect(video).toHaveJSProperty("seeking", false);
+  await expect(video).toHaveJSProperty("currentTime", 1.25);
+  await screenshot(app, "reviewer", "viewer-video", viewer, "viewer");
+
+  // The same path can be overwritten while the viewer is open. Reload must drop both the old video and any error.
+  writeFileSync(join(folder, name), "broken");
+  await viewer.getByTestId("viewer-reload").click();
+  await expect(viewer.getByTestId("viewer-file").getByRole("alert")).toContainText("视频");
+  copyFileSync(clip, join(folder, name));
+  await viewer.getByTestId("viewer-reload").click();
+  await expect(video).toHaveJSProperty("videoWidth", 64);
+  await expect(video).toHaveJSProperty("currentTime", 0);
 });

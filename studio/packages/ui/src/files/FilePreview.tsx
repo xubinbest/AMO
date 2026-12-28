@@ -1,6 +1,6 @@
 import { revealLabel } from "../lib/platform.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { PREVIEW_IMAGE_TYPES, type FileDiff, type TextFile } from "@amo-studio/protocol";
+import { PREVIEW_IMAGE_TYPES, PREVIEW_VIDEO_TYPES, type FileDiff, type TextFile } from "@amo-studio/protocol";
 import { copyText, HostApiError, type HostLink } from "../host/client.js";
 import { CodeTokens } from "../lib/CodeTokens.js";
 import { languageForPath, type CodeToken } from "../lib/highlight.js";
@@ -14,11 +14,12 @@ import { fileName, folderOf } from "./paths.js";
 import { openViewer } from "../viewer/open.js";
 import { readStored, writeStored } from "../lib/stored.js";
 import { ImageView } from "../viewer/ImageView.js";
+import { VideoView } from "../viewer/VideoView.js";
 
 // The quick look (stage 12, S12-C, after DSH's document preview): a file beside the conversation without leaving it.
 // Code with line numbers and colours, scrolled to and marking a line; Markdown rendered or as source; images; a
 // change first when given (本轮改动). Reusable: the page decides where it sits and adds its own actions. Stage 13: the
-// file itself (FileContent, useTextFile) is shared with the viewer window.
+// file itself (FileContent, useFilePreview) is shared with the viewer window.
 
 export interface FilePreviewProps {
   link: HostLink;
@@ -50,18 +51,15 @@ function savedWidth(): number {
   return v >= MIN_WIDTH ? Math.min(v, maxWidth()) : DEFAULT_WIDTH;
 }
 
-export const isImage = (path: string) => {
-  const dot = path.lastIndexOf(".");
-  return dot >= 0 && !!PREVIEW_IMAGE_TYPES[path.slice(dot).toLowerCase()];
-};
+export type Loaded = { state: "image" } | { state: "video" } | { state: "loading" } | { state: "ok"; file: TextFile } | { state: "error"; message: string };
 
-export type Loaded = { state: "loading" } | { state: "ok"; file: TextFile } | { state: "error"; message: string };
-
-/** The file's text from the Host; `enabled` false asks nothing (an image, or a change shown instead). */
-export function useTextFile(link: HostLink, file: FileRef, enabled: boolean, reload: number | string): Loaded {
+/** Images and videos load their own bytes. Switching to one in a reused viewer must hide the previous text at once. */
+export function useFilePreview(link: HostLink, file: FileRef, reload: number | string, enabled = true): Loaded {
+  const ext = /\.[^./\\]+$/.exec(file.path)?.[0].toLowerCase() ?? "";
+  const media = PREVIEW_IMAGE_TYPES[ext] ? "image" : PREVIEW_VIDEO_TYPES[ext] ? "video" : null;
   const [loaded, setLoaded] = useState<Loaded>({ state: "loading" });
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || media) return;
     let live = true;
     setLoaded({ state: "loading" });
     readTextFile(link, file)
@@ -74,8 +72,8 @@ export function useTextFile(link: HostLink, file: FileRef, enabled: boolean, rel
     return () => {
       live = false;
     };
-  }, [link, file.path, file.workspaceId, enabled, reload]); // eslint-disable-line react-hooks/exhaustive-deps
-  return loaded;
+  }, [link, file.path, file.workspaceId, enabled, media, reload]); // eslint-disable-line react-hooks/exhaustive-deps
+  return media ? { state: media } : loaded;
 }
 
 /** Whether the loaded file is Markdown text, which can show rendered or as source. */
@@ -84,7 +82,7 @@ export const isMarkdownText = (path: string, loaded: Loaded) => languageForPath(
 export const isHtmlText = (path: string, loaded: Loaded) => languageForPath(path) === "html" && loaded.state === "ok" && loaded.file.text !== undefined && !loaded.file.tooLarge;
 
 /**
- * A file as it is now: an image, Markdown rendered (or its source), or code with line numbers and colours, scrolled to
+ * A file as it is now: a picture or video, Markdown rendered (or its source), or code with line numbers and colours, scrolled to
  * and marking `line` (through `endLine`).
  */
 export function FileContent({
@@ -95,6 +93,7 @@ export function FileContent({
   endLine,
   rendered,
   reload,
+  active = true,
 }: {
   link: HostLink;
   file: FileRef;
@@ -103,8 +102,13 @@ export function FileContent({
   endLine?: number | undefined;
   rendered: boolean;
   reload: number | string;
+  active?: boolean;
 }) {
-  if (isImage(file.path))
+  if (loaded.state === "video") {
+    const url = `${rawFileUrl(link, file)}&v=${encodeURIComponent(reload)}`;
+    return <VideoView key={url} link={link} file={file} url={url} active={active} />;
+  }
+  if (loaded.state === "image")
     return (
       // 图片缩放、拖拽、右键另存为 (2026-11-11): fitted when it opens, zoomed and dragged as in an image viewer.
       <ImageView url={`${rawFileUrl(link, file)}&v=${reload}`} name={fileName(file.path)} imgTestId="file-preview-image" />
@@ -137,8 +141,7 @@ export function FilePreview({ link, file, line, endLine, column, diff, sessionId
   const [reload, setReload] = useState(0);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const image = isImage(file.path);
-  const loaded = useTextFile(link, file, mode === "file" && !image, reload);
+  const loaded = useFilePreview(link, file, reload, mode === "file");
   const [rendered, setRendered] = useState(!line);
 
   useEffect(() => {
@@ -150,7 +153,7 @@ export function FilePreview({ link, file, line, endLine, column, diff, sessionId
   // Esc closes the preview, unless a menu, a dialog or a list is open (they take Esc first) or the person is typing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (e.key !== "Escape" || e.defaultPrevented || document.fullscreenElement) return;
       if (document.querySelector('.ctx-menu, .model-menu, .usage-panel, [role="dialog"], [role="listbox"]')) return;
       const el = document.activeElement;
       if (el instanceof HTMLElement && el.matches("input, textarea, select, [contenteditable]") && !el.closest(".file-preview")) return;

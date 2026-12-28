@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -122,13 +122,48 @@ describe("quick look", () => {
     expect(await read("huge.html")).toMatchObject({ tooLarge: true, size: MAX_TEXT_FILE_BYTES + 1 });
   });
 
-  it("serves images with the token in the query, nothing else", async () => {
+  it("serves images with the token in the query and refuses source files", async () => {
     const ws = (await api<Workspace>("POST", "/api/workspaces", { path: makeProject() })).data;
     const img = await fetch(`${http.url}/api/fs/raw?path=${encodeURIComponent(join(ws.path, "logo.png"))}&token=${TOKEN}`);
     expect(img.status).toBe(200);
     expect(img.headers.get("content-type")).toContain("image/png");
     const cs = await fetch(`${http.url}/api/fs/raw?path=${encodeURIComponent(join(ws.path, "Assets", "Player.cs"))}&token=${TOKEN}`);
     expect(cs.status).toBe(400);
+  });
+
+  it("streams local video with the host token and supports seeking, including the tail of the file", async () => {
+    const ws = (await api<Workspace>("POST", "/api/workspaces", { path: makeProject() })).data;
+    const name = "弹道 对比.MP4";
+    const path = join(ws.path, name);
+    writeFileSync(path, "0123456789");
+    const url = `${http.url}/api/fs/raw?workspaceId=${ws.id}&path=${encodeURIComponent(name)}`;
+    const get = (range?: string) => fetch(`${url}&token=${TOKEN}`, { headers: range ? { range } : {} });
+    expect((await fetch(url, { headers: { range: "bytes=0-" } })).status).toBe(401);
+    const all = await get();
+    expect(all.status).toBe(200);
+    expect(all.headers.get("content-type")).toBe("video/mp4");
+    expect(all.headers.get("cache-control")).toBe("no-store");
+    expect(all.headers.get("accept-ranges")).toBe("bytes");
+    expect(all.headers.get("content-length")).toBe("10");
+    expect(await all.text()).toBe("0123456789");
+    for (const [range, span, body] of [["2-5", "2-5", "2345"], ["7-", "7-9", "789"], ["-2", "8-9", "89"], ["9-99", "9-9", "9"]] as const) {
+      const part = await get(`bytes=${range}`);
+      expect(part.status).toBe(206);
+      expect(part.headers.get("content-range")).toBe(`bytes ${span}/10`);
+      expect(part.headers.get("content-length")).toBe(String(body.length));
+      expect(await part.text()).toBe(body);
+    }
+    for (const range of ["10-", "4-2", "-0"]) {
+      const invalid = await get(`bytes=${range}`);
+      expect(invalid.status).toBe(416);
+      expect(invalid.headers.get("content-range")).toBe("bytes */10");
+      expect(await invalid.text()).toBe("");
+    }
+    // A large video is seekable past the text preview limit, without a large test fixture.
+    truncateSync(path, MAX_TEXT_FILE_BYTES + 1);
+    const tail = await get(`bytes=${MAX_TEXT_FILE_BYTES}-`);
+    expect(tail.status).toBe(206);
+    expect(await tail.text()).toBe("\0");
   });
 
   it("serves a page's stylesheets, scripts, pictures and fonts under a key for its project, nothing outside or else (2026-11-06)", async () => {
