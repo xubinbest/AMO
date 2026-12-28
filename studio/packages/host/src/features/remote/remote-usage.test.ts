@@ -114,8 +114,9 @@ describe("远程额度", () => {
     expect(b.state().usage).toEqual([]);
 
     // A read it (its own refresh, a turn's rate limits…): B hears it, under its copy's model id.
-    cached = read("2026-11-06T08:00:00.000Z");
+    cached = { ...read("2026-11-06T08:00:00.000Z"), resetCreditCount: 2 };
     const got = await until(() => b.state().usage ?? [], (u) => u.length === 1, "B has A's quota");
+    expect(got[0]!.usage[0]).not.toHaveProperty("resetCreditCount");
     expect(got[0]).toMatchObject({ account: "台式机的我", device: aDevice, usage: [{ profileId: remoteProfileId(aDevice, "p"), label: "P", windows: [{ label: "5 小时", usedPercent: 62 }], updatedAt: "2026-11-06T08:00:00.000Z" }], balances: [] });
     // Changed numbers follow.
     cached = read("2026-11-06T08:05:00.000Z", 71);

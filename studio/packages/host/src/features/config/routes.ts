@@ -10,6 +10,8 @@ export function configRoutes(service: HostService): Route[] {
       service.accounts.tell();
       return usage;
     }),
+    route("GET /api/usage/:id/reset-credits", ({ params }) => service.config.resetCredits(params.id!)),
+    route("POST /api/usage/:id/reset-credits/consume", ({ params, body }) => service.config.consumeResetCredit(params.id!, obj(body).creditId)),
     route("PUT /api/settings", ({ body }) => service.config.updateSettings(obj(body))),
     route("GET /api/profiles/:id/choices", ({ params }) => service.config.choices(params.id!)),
     route("GET /api/credentials", () => service.config.credentials()),

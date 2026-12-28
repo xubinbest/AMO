@@ -10,6 +10,7 @@ import { balanceText, money, useBalance, useProfiles } from "../lib/balance.js";
 import { quotaOf, shownWindows } from "../lib/quota.js";
 import { stayingLines, useAccounts, withAccounts } from "../lib/accounts.js";
 import { readStored, writeStored, readStoredJson, writeStoredJson } from "../lib/stored.js";
+import { ResetCreditsDialog } from "./ResetCreditsDialog.js";
 
 // Bottom of the left column: whether the Host runs, how much of the GPT and Claude subscriptions is used, and the
 // balance of channels whose site tells it — the accounts 设置 → 额度 shows here. One line folded (the highest use of
@@ -116,12 +117,14 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
   });
   const [usage, setUsage] = useState<AccountUsage[]>(readSavedUsage);
+  const [resetProfile, setResetProfile] = useState<string | null>(null);
   // 刷新 still on its way (the button, the timer and opening the list can overlap).
   const [reading, setReading] = useState(0);
   const loading = reading > 0;
   // The last answer used: an older one coming back after it is dropped.
   const asked = useRef(0);
   const used = useRef(0);
+  const latestRefresh = useRef(0);
   // Windows whose reset went by that the list already read again for (once each).
   const rereadFor = useRef(new Set<string>());
   // The folded line leaves out windows reset since; it ticks while folded too.
@@ -136,22 +139,29 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
   const agyProfiles = new Set(profiles.filter((p) => p.runtime === "agy").map((p) => p.id));
   const isAgy = (u: AccountUsage) => agyProfiles.has(u.profileId);
   const shown = withAccounts(usage, subs).filter((u) => quotaOf(settings, u.profileId).footer).map((u) => ({ ...u, windows: shownWindows(settings, u) }));
+  const resets = shown.find((u) => u.resetCreditCount);
   const [switching, setSwitching] = useState<string | null>(null);
   const [switchError, setSwitchError] = useState<{ profileId: string; text: string } | null>(null);
 
   const load = useCallback(
-    (refresh: boolean) => {
+    function readUsage(refresh: boolean) {
       if (!link.url) return;
       const mine = ++asked.current;
-      if (refresh) setReading((n) => n + 1);
+      if (refresh) {
+        latestRefresh.current = mine;
+        setReading((n) => n + 1);
+      }
       call(link, "GET /api/usage", {}, undefined, refresh ? { refresh: "1" } : {})
         .then((list) => {
+          // On startup, profiles and sign-ins can trigger a newer cache read before the first
+          // refresh has filled it. Pick up the completed refresh without polling the providers again.
+          if (refresh && mine === latestRefresh.current && mine < asked.current) readUsage(false);
           if (mine < used.current) return;
           used.current = mine;
           // A plain read without numbers keeps the numbers known from before.
           setUsage((cur) => {
-            const next = list.map((u) => (u.windows.length || refresh ? u : { ...(cur.find((c) => keyOf(c) === keyOf(u)) ?? u), ...(u.account ? { account: u.account } : {}) }));
-            if (refresh || list.some((u) => u.windows.length > 0)) writeStoredJson(STORED_KEY, next);
+            const next = list.map((u) => (u.windows.length || u.resetCreditCount !== undefined || refresh ? u : { ...(cur.find((c) => keyOf(c) === keyOf(u)) ?? u), ...(u.account ? { account: u.account } : {}) }));
+            if (refresh || list.some((u) => u.windows.length > 0 || u.resetCreditCount !== undefined)) writeStoredJson(STORED_KEY, next);
             return next;
           });
         })
@@ -230,7 +240,12 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
                 onSwitch={(x) => void switchTo(x)}
               />
             ) : (
-              <UsageAccount key={u.profileId} usage={u} now={now} showAge />
+              <UsageAccount key={u.profileId} usage={u} now={now} showAge head={u.resetCreditCount !== undefined && (
+                <button type="button" className={u.resetCreditCount ? "usage-cards available" : "usage-cards"} aria-haspopup="dialog"
+                  title="查看重置卡和有效期" onClick={() => setResetProfile(u.profileId)}>
+                  重置卡 × {u.resetCreditCount} <span aria-hidden="true">›</span>
+                </button>
+              )} />
             ),
           )}
           {balances.map((p) => (
@@ -246,6 +261,7 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
       <button type="button" className="usage-toggle" aria-expanded={open} onClick={toggle} title={open ? "收起额度" : "展开额度：订阅用量和渠道余额"}>
         <span className={live ? "dot live" : "dot"} aria-hidden="true" />
         <span data-testid="host-status">{live ? "Host 运行中" : "Host 重新连接中…"}</span>
+        {!open && resets && <span className="usage-cards-hint">{resets.label} 重置卡 × {resets.resetCreditCount}</span>}
         <span className="usage-peaks">
           {shown.filter((u) => !u.account || u.account.current).map((u) => {
             // What is left of the tightest window (2026-11-13, the user: 折叠后显示当前账号余量); every window in the tip.
@@ -262,6 +278,7 @@ export function UsageFooter({ link, live }: { link: HostLink; live: boolean }) {
           ))}
         </span>
       </button>
+      {resetProfile && <ResetCreditsDialog link={link} profileId={resetProfile} now={now} reloadUsage={load} onClose={() => setResetProfile(null)} />}
     </div>
   );
 }

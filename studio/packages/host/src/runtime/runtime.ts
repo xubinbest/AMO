@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ApprovalDecision, Attachment, ChatSettings, HostEvent, Id, ModelProfile, ProfileChoices, QuestionReply, Session, SessionItem, SessionOptions, SessionRuntime, SessionStatus, SlashCommandList, SlashCommandResult, Workspace, AccountUsage, McpApply, OutsideSessionList, OutsideSessionPreview, MessageSender } from "@amo-studio/protocol";
-import { notCommand, parseRemoteProfileId } from "@amo-studio/protocol";
+import { notCommand, parseRemoteProfileId, type ResetCreditOutcome, type UsageResetCredits } from "@amo-studio/protocol";
 import { newId, type HostEventInput, type SessionItemInput, type Store } from "../store/store.js";
 import type { CliRecord } from "../core/purging.js";
 import { withDelivery } from "./items.js";
@@ -133,6 +133,9 @@ export interface SessionRuntimeApi {
   answerQuestion(sessionId: Id, itemId: Id, reply: QuestionReply): Promise<void>;
   /** A subscription's quota use, for profiles that have one; null otherwise. `refresh`: ask the account now. */
   usage?(profileId: Id, refresh: boolean): Promise<AccountUsage | AccountUsage[] | null>;
+  /** The local ChatGPT login only. Card details are read on demand, separately from quota polling. */
+  resetCredits?(profileId: Id): Promise<UsageResetCredits>;
+  consumeResetCredit?(profileId: Id, creditId: string): Promise<ResetCreditOutcome>;
   /**
    * 远程额度 (2026-11-06): what usage() last read, from memory only — never asks the account (usage(false) still does
    * for a Claude account read never before). Null when nothing was read.
@@ -181,7 +184,7 @@ export interface AskOnceRequest {
   timeoutMs: number;
 }
 
-const OPTIONAL = ["usage", "cachedUsage", "handoff", "reclaim", "lostMemory", "forget", "listCommands", "runCommand", "stopBackground", "setWakeChoice", "applyChatSettings", "refreshMcp", "syncAmoTools", "mcpStatus", "outsideSessions", "outsidePreview", "checkResume", "askOnce"] as const;
+const OPTIONAL = ["usage", "cachedUsage", "resetCredits", "consumeResetCredit", "handoff", "reclaim", "lostMemory", "forget", "listCommands", "runCommand", "stopBackground", "setWakeChoice", "applyChatSettings", "refreshMcp", "syncAmoTools", "mcpStatus", "outsideSessions", "outsidePreview", "checkResume", "askOnce"] as const;
 
 /** A record its CLI still needs: a Codex thread another one was forked from. Tried again later. */
 export class RecordInUse extends Error {}
@@ -366,6 +369,16 @@ export class RuntimeRouter extends EventEmitter<RuntimeEvents> implements Sessio
   async usage(profileId: Id, refresh: boolean): Promise<AccountUsage | AccountUsage[] | null> {
     const r = this.forProfile(profileId);
     return r?.usage ? r.usage(profileId, refresh) : null;
+  }
+  async resetCredits(profileId: Id) {
+    const r = this.requireProfileRuntime(profileId);
+    if (!r.resetCredits) throw new Error("这个渠道不支持重置卡");
+    return r.resetCredits(profileId);
+  }
+  async consumeResetCredit(profileId: Id, creditId: string) {
+    const r = this.requireProfileRuntime(profileId);
+    if (!r.consumeResetCredit) throw new Error("这个渠道不支持重置卡");
+    return r.consumeResetCredit(profileId, creditId);
   }
   cachedUsage(profileId: Id): AccountUsage | AccountUsage[] | null {
     const r = this.forProfile(profileId);

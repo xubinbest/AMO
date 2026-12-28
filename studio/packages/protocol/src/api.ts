@@ -1,5 +1,5 @@
 // Host API: REST requests/responses and the WS event stream. Host listens on 127.0.0.1 only.
-import type { AccountUsage, Annotation, FolderAccessStatus, CanvasDoc, ChecklistItem, ScheduleProposal, DecisionRequest, Id, MailMessage, MailRecipient, ModelProfile, TaskNote, TodoItem, Session, SessionItem, SessionOptions, Task, TaskColumn, TaskPlan, PlannedTask, Relay, Timestamp, Topic, TurnState, TopicDoc, Workspace } from "./entities.js";
+import type { AccountUsage, Annotation, FolderAccessStatus, CanvasDoc, ChecklistItem, ScheduleProposal, DecisionRequest, Id, MailMessage, MailRecipient, ModelProfile, TaskNote, TodoItem, Session, SessionItem, SessionOptions, Task, TaskColumn, TaskPlan, PlannedTask, Relay, ResetCreditOutcome, Timestamp, Topic, TurnState, TopicDoc, UsageResetCredits, Workspace } from "./entities.js";
 import type { SessionLatest } from "./latest.js";
 import type { CanvasRoutes } from "./canvas.js";
 import type { ChannelRoutes } from "./channels.js";
@@ -1077,6 +1077,9 @@ export interface HostRoutes
    * accounts now (GPT: may start its app-server); otherwise the last numbers read.
    */
   "GET /api/usage": { req: void; res: AccountUsage[] };
+  "GET /api/usage/:id/reset-credits": { req: void; res: UsageResetCredits };
+  /** Only the card the person confirmed. Never allow Codex to choose a different card. */
+  "POST /api/usage/:id/reset-credits/consume": { req: { creditId: string }; res: { outcome: ResetCreditOutcome } };
   /** 多账号 (R4-9): the accounts of the Claude and Gemini subscriptions; `accounts.updated` follows every change. */
   "GET /api/accounts": { req: void; res: SubscriptionAccounts[] };
   /**

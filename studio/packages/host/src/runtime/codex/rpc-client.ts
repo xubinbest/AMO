@@ -14,6 +14,8 @@ export type ServerRequest = codex.ServerRequest;
 export interface ResponseMap {
   initialize: codex.InitializeResponse;
   "account/read": codex.v2.GetAccountResponse;
+  "account/rateLimits/read": codex.v2.GetAccountRateLimitsResponse;
+  "account/rateLimitResetCredit/consume": codex.v2.ConsumeAccountRateLimitResetCreditResponse;
   "account/login/start": codex.v2.LoginAccountResponse;
   "thread/start": codex.v2.ThreadStartResponse;
   "thread/resume": codex.v2.ThreadResumeResponse;

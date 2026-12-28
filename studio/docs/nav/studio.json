@@ -940,7 +940,7 @@
     {
       "id": "studio.channels",
       "label": "模型渠道、账号和额度",
-      "aliases": ["渠道", "channel", "额度", "quota", "余额", "balance", "凭据管理器", "CredWrite", "Claude 多账号", "ClaudeAccounts", "profile", "UsageFooter", "CC Switch", "cc-switch", "导入渠道", "从上游获取模型", "选择型号", "第三方 GPT 思考强度", "DeepSeek 第三方 API"],
+      "aliases": ["渠道", "channel", "额度", "quota", "GPT 重置卡", "resetCredits", "余额", "balance", "凭据管理器", "CredWrite", "Claude 多账号", "ClaudeAccounts", "profile", "UsageFooter", "CC Switch", "cc-switch", "导入渠道", "从上游获取模型", "选择型号", "第三方 GPT 思考强度", "DeepSeek 第三方 API"],
       "category": "host",
       "purpose": "会话能选的模型（profile）：内置的、用户加的第三方渠道（设置 → 模型）、Claude 和 Gemini 多账号；订阅额度和渠道余额的读取与缓存，左下角额度、额度页显示。GPT 和 Claude 官方账号可与终端分开（Mac 默认独立，Windows 在设置里选择，下次启动生效）。两端可从 CC Switch 导入第三方渠道，Key 存系统凭据库。DeepSeek 第三方渠道手动添加，用独立 Key 和兼容 Anthropic Messages 的根地址，三种渠道共用上游型号选择器。",
       "anchors": [
@@ -964,7 +964,9 @@
         { "label": "多账号：当前账号和账号行推给窗口", "path": "studio/packages/host/src/features/accounts/service.ts", "anchor": "export class AccountsFeature" },
         { "label": "多账号：会话在跑时切换（留在旧账号上的进程）", "path": "studio/packages/host/src/runtime/account-moves.ts", "anchor": "export class AccountMoves" },
         { "label": "内置 profile", "path": "studio/packages/host/src/runtime/profiles.ts", "anchor": "BUILTIN" },
-        { "label": "额度栏", "path": "studio/packages/ui/src/board/UsageFooter.tsx" }
+        { "label": "额度栏", "path": "studio/packages/ui/src/board/UsageFooter.tsx" },
+        { "label": "GPT 重置卡：查询详情、确认使用", "path": "studio/packages/ui/src/board/ResetCreditsDialog.tsx", "anchor": "export function ResetCreditsDialog" },
+        { "label": "GPT 重置卡：额度轮询只读数量，使用前核对所选卡", "path": "studio/packages/host/src/runtime/codex/codex-runtime.ts", "anchor": "async consumeResetCredit(" }
       ],
       "related": ["runtime.claude", "runtime.codex", "runtime.dsh", "flow.remoteUsage", "studio.config"],
       "next": ["studio/plans/multi-account.md", "studio/plans/done/stage-14.md"]

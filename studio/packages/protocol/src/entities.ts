@@ -1165,6 +1165,8 @@ export interface AccountUsage {
   /** The account's name as the profiles show it ("GPT", "Claude"). */
   label: string;
   windows: UsageWindow[];
+  /** Local GPT login only. Absent when Codex did not report a count. Never cache the individual cards here. */
+  resetCreditCount?: number;
   /** Why there is nothing to show (not logged in, no conversation yet…). */
   note: string | null;
   /** When these numbers were read; null when never. */
@@ -1183,3 +1185,20 @@ export interface AccountUsage {
     plan?: string | null;
   };
 }
+
+/** A particular available Codex reset, returned only when the person opens the list. */
+export interface UsageResetCredit {
+  id: string;
+  title: string | null;
+  description: string | null;
+  grantedAt: Timestamp;
+  expiresAt: Timestamp | null;
+}
+
+export interface UsageResetCredits {
+  usage: AccountUsage;
+  /** The backend may return only a subset, or just the count (null). */
+  credits: UsageResetCredit[] | null;
+}
+
+export type ResetCreditOutcome = "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed";

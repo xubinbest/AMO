@@ -1,4 +1,4 @@
-import type { AccountUsage, codex, ModelOption, ModelProfile, TurnRetry } from "@amo-studio/protocol";
+import type { AccountUsage, codex, ModelOption, ModelProfile, TurnRetry, UsageResetCredit } from "@amo-studio/protocol";
 
 // What a Codex app-server says about the account and its models (stage 16 split out of codex-runtime.ts): models and
 // their fast tier, the quota, skills, /code-review targets and why a turn retries.
@@ -113,17 +113,34 @@ export function codexRetry(error: CodexTurnError): TurnRetry {
 export const firstLineOf = (text: string) => text.split(/\r?\n/)[0]!.trim().slice(0, 200);
 
 export type CodexRateWindow = { usedPercent: number; windowDurationMins: number | null; resetsAt: number | null } | null;
-export type GetAccountRateLimitsResponse = { rateLimits: { primary: CodexRateWindow; secondary: CodexRateWindow } };
+
+/** The count is independent of the (possibly capped) detail list. The generated bigint arrives as a JSON number. */
+export function resetCreditCount(summary: codex.v2.RateLimitResetCreditsSummary | null): number | undefined {
+  if (summary?.availableCount == null) return undefined;
+  const count = Number(summary.availableCount);
+  return Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+}
+
+export function availableResets(summary: codex.v2.RateLimitResetCreditsSummary | null): UsageResetCredit[] | null {
+  if (!summary?.credits) return null;
+  const now = Date.now();
+  return summary.credits
+    .filter((c) => c.id && c.status === "available" && c.resetType === "codexRateLimits" && (c.expiresAt === null || c.expiresAt * 1000 > now))
+    .sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity))
+    .map(({ id, title, description, grantedAt, expiresAt }) => ({
+      id, title, description, grantedAt: new Date(grantedAt * 1000).toISOString(), expiresAt: expiresAt === null ? null : new Date(expiresAt * 1000).toISOString(),
+    }));
+}
 
 const windowLabel = (mins: number | null) =>
   mins === null ? "额度" : mins === 300 ? "5 小时" : mins === 10080 ? "每周" : mins === 1440 ? "每天" : mins % 60 === 0 ? `${mins / 60} 小时` : `${mins} 分钟`;
 
 /** A Codex rate-limit snapshot as the windows Studio shows (resetsAt comes in epoch seconds). */
-export function codexUsage(profile: ModelProfile, limits: { primary: CodexRateWindow; secondary: CodexRateWindow }): AccountUsage {
+export function codexUsage(profile: ModelProfile, limits: { primary: CodexRateWindow; secondary: CodexRateWindow }, count?: number): AccountUsage {
   const windows = [limits.primary, limits.secondary]
     .filter((w): w is NonNullable<CodexRateWindow> => !!w)
     .map((w) => ({ label: windowLabel(w.windowDurationMins), usedPercent: w.usedPercent, resetsAt: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null }));
-  return { profileId: profile.id, label: profile.label, windows, note: windows.length ? null : "这个账号没有用量限制", updatedAt: new Date().toISOString() };
+  return { profileId: profile.id, label: profile.label, windows, ...(count !== undefined ? { resetCreditCount: count } : {}), note: windows.length ? null : "这个账号没有用量限制", updatedAt: new Date().toISOString() };
 }
 
 /** The quota read failed because the ChatGPT login's access token ran out (问题 #18: `401 Unauthorized … token_expired`). */

@@ -33,8 +33,8 @@ function shown(cached: AccountUsage | AccountUsage[] | null | undefined): Accoun
   const list = Array.isArray(cached) ? cached : cached ? [cached] : [];
   const u = list.find((x) => !x.account || x.account.current);
   if (!u || !u.updatedAt || !u.windows.length) return null;
-  // Which of A's Claude accounts it is stays on A.
-  const { account: _account, ...rest } = u;
+  // The account identity and its saved resets stay on A.
+  const { account: _account, resetCreditCount: _resets, ...rest } = u;
   return rest;
 }
 

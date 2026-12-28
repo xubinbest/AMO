@@ -180,6 +180,132 @@ test("the Claude subscription on the local Claude Code login: found in 设置, t
   await page.getByTestId("host-status").click();
 });
 
+test("GPT 重置卡：启动时较晚发出的缓存查询先返回，仍能显示首次刷新的卡数", async () => {
+  studio = await launchStudio();
+  const { page } = studio;
+  const previous: AccountUsage = { profileId: "codex-default", label: "GPT", note: null, updatedAt: new Date(Date.now() - 60_000).toISOString(), windows: [{ label: "每周", usedPercent: 1, resetsAt: null }] };
+  await page.evaluate((old) => {
+    localStorage.setItem("amo.usageOpen", "1");
+    localStorage.setItem("amo.usage", JSON.stringify([old]));
+  }, previous);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let cached = previous;
+  let refreshes = 0;
+  await page.route(/\/api\/usage(\?.*)?$/, async (route) => {
+    if (route.request().url().includes("refresh=1")) {
+      refreshes++;
+      // A rolling quota update before the first full read knows the window but not the saved cards.
+      cached = { ...previous, windows: [{ label: "每周", usedPercent: 20, resetsAt: null }] };
+      await gate;
+      cached = { ...previous, updatedAt: new Date().toISOString(), resetCreditCount: 0 };
+    }
+    await route.fulfill({ json: [cached] });
+  });
+  await page.reload();
+  const list = page.getByTestId("usage-list");
+  try {
+    await expect(list).toContainText("剩 80%");
+  } finally {
+    release();
+  }
+  await expect(list).toContainText("重置卡 × 0");
+  await expect(list).toContainText("剩 99%");
+  expect(refreshes).toBe(1);
+});
+
+test("GPT 重置卡：按需查看、取消、确认指定的卡，更新额度和剩余张数", async () => {
+  studio = await launchStudio();
+  const { page, app } = studio;
+  let count = 2;
+  const usage = (): AccountUsage => ({
+    profileId: "codex-default", label: "GPT", note: null, updatedAt: new Date().toISOString(), resetCreditCount: count,
+    windows: [
+      { label: "5 小时", usedPercent: count === 2 ? 92 : 0, resetsAt: new Date(Date.now() + 4_200_000).toISOString() },
+      { label: "每周", usedPercent: count === 2 ? 72 : 0, resetsAt: new Date(Date.now() + 180_000_000).toISOString() },
+    ],
+  });
+  const first = { id: "card-A", title: "邀请奖励", description: "恢复本次活动覆盖的用量额度。", grantedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 604_800_000).toISOString() };
+  const second = { ...first, id: "card-B", title: "额度重置卡", description: null, expiresAt: null };
+  const sent: unknown[] = [];
+  let details = 0;
+  let countOnly = false;
+  await page.route(/\/api\/usage(\?.*)?$/, (route) => route.fulfill({ json: [usage()] }));
+  await page.route("**/api/usage/codex-default/reset-credits", (route) => {
+    details++;
+    return route.fulfill({ json: { usage: usage(), credits: countOnly ? null : [first, second].slice(0, count) } });
+  });
+  await page.route("**/api/usage/codex-default/reset-credits/consume", (route) => {
+    sent.push(route.request().postDataJSON());
+    count--;
+    return route.fulfill({ json: { outcome: "reset" } });
+  });
+  const toggle = page.getByTestId("host-status");
+  await toggle.click();
+  const cards = page.getByTestId("usage-list").getByRole("button", { name: /重置卡 ×/ });
+  await expect(cards).toContainText("重置卡 × 2");
+  expect(details).toBe(0);
+  await screenshot(app, "studio", "gpt-reset-footer", page);
+  await cards.click();
+  const dialog = page.getByRole("dialog", { name: "GPT 重置卡" });
+  await expect(dialog).toContainText("可用 2 张");
+  await expect(dialog).toContainText("到期");
+  await expect(dialog).toContainText("长期有效");
+  await screenshot(app, "studio", "gpt-reset-cards", page);
+  const useSecond = dialog.getByRole("button", { name: "使用", exact: true }).nth(1);
+  await useSecond.click();
+  const confirm = page.getByRole("alertdialog", { name: "使用这张重置卡？" });
+  await expect(confirm).toContainText("长期有效");
+  await expect(confirm.getByText("取消")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  expect(sent).toEqual([]);
+  await useSecond.click();
+  await screenshot(app, "studio", "gpt-reset-confirm", page);
+  await confirm.getByText("确认使用 1 张").click();
+  await expect(dialog).toContainText("已使用 1 张");
+  await expect(dialog).toContainText("可用 1 张");
+  await expect(cards).toContainText("重置卡 × 1");
+  await expect(page.getByTestId("usage-peak")).toContainText("剩 100%");
+  expect(sent).toEqual([{ creditId: second.id }]);
+  expect(await page.evaluate(() => localStorage.getItem("amo.usage"))).not.toContain(first.id);
+  countOnly = true;
+  await dialog.getByRole("button", { name: "刷新", exact: true }).click();
+  await expect(dialog).toContainText("只提供了数量");
+  await expect(dialog.getByRole("button", { name: "使用" })).toHaveCount(0);
+  await dialog.getByText("关闭").click();
+  await toggle.click();
+  await expect(page.getByText("GPT 重置卡 × 1")).toBeVisible();
+});
+
+test("GPT 重置卡：使用结果不明时不重复提交，刷新可核对 0 张", async () => {
+  studio = await launchStudio();
+  const { page } = studio;
+  const usage: AccountUsage = { profileId: "codex-default", label: "GPT", note: null, updatedAt: new Date().toISOString(), resetCreditCount: 1, windows: [] };
+  const card = { id: "only-card", title: null, description: null, grantedAt: new Date().toISOString(), expiresAt: null };
+  let attempts = 0;
+  await page.route(/\/api\/usage(\?.*)?$/, (route) => route.fulfill({ json: [usage] }));
+  await page.route("**/api/usage/codex-default/reset-credits", (route) => route.fulfill({ json: { usage, credits: usage.resetCreditCount ? [card] : [] } }));
+  await page.route("**/api/usage/codex-default/reset-credits/consume", (route) => {
+    attempts++;
+    return route.abort("connectionreset");
+  });
+  await page.getByTestId("host-status").click();
+  await page.getByText("重置卡 × 1").click();
+  const dialog = page.getByRole("dialog", { name: "GPT 重置卡" });
+  const use = dialog.getByRole("button", { name: "使用", exact: true });
+  await use.click();
+  await page.getByTestId("confirm-action").click();
+  await expect(dialog.getByRole("status")).toContainText("没能确认使用结果");
+  await expect(use).toBeDisabled();
+  usage.resetCreditCount = 0;
+  await dialog.getByRole("button", { name: "刷新", exact: true }).click();
+  await expect(dialog).toContainText("当前账号没有可用的重置卡");
+  await expect(use).toHaveCount(0);
+  await expect(page.getByTestId("usage-list")).toContainText("重置卡 × 0");
+  expect(attempts).toBe(1);
+});
+
 test("Claude 多账号: a second account in 设置, the accounts at the bottom left (额度栏 A), and switching while a session runs (R4-9)", async ({}, info) => {
   const mine = join(info.outputDir, "my-claude");
   mkdirSync(mine, { recursive: true });

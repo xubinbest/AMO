@@ -61,6 +61,7 @@ export function QuotaPage({ link, settings }: { link: HostLink; settings: Studio
 
 function usageText(u: AccountUsage, display: QuotaDisplay): string {
   const parts = u.windows.filter((w) => display.modelWeekly || !w.model).flatMap((w) => (w.usedPercent === null ? [] : [`${w.label} 剩 ${Math.max(0, 100 - w.usedPercent)}%`]));
+  if (u.resetCreditCount !== undefined) parts.push(`重置卡 × ${u.resetCreditCount}`);
   return parts.length ? parts.join(" · ") : (u.note ?? "还没有读到用量");
 }
 

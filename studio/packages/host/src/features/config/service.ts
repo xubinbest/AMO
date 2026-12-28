@@ -522,6 +522,25 @@ export class ConfigFeature extends Feature<"claudeAccounts" | "scratchpad"> {
     return all.flatMap((u) => (Array.isArray(u) ? u : u ? [u] : []));
   }
 
+  private requireChatGpt(profileId: Id) {
+    const p = this.requireProfile(profileId);
+    if (p.runtime !== "codex" || p.provider !== null || !this.runtime.resetCredits || !this.runtime.consumeResetCredit) {
+      throw new HostError("bad_request", "只有本机登录的 GPT 订阅支持重置卡");
+    }
+  }
+
+  resetCredits(profileId: Id) {
+    this.requireChatGpt(profileId);
+    return this.wrap(() => this.runtime.resetCredits!(profileId));
+  }
+
+  async consumeResetCredit(profileId: Id, creditId: unknown) {
+    this.requireChatGpt(profileId);
+    // Omitting the id lets Codex pick a card. Never do that, even for a malformed request.
+    if (typeof creditId !== "string" || !creditId.trim()) throw new HostError("bad_request", "请先选择一张重置卡");
+    return { outcome: await this.wrap(() => this.runtime.consumeResetCredit!(profileId, creditId)) };
+  }
+
   /** Which credentials the profiles need, and whether each is stored (the values never leave the Host). */
   credentials(): CredentialStatus[] {
     const reader = this.options.credentials;

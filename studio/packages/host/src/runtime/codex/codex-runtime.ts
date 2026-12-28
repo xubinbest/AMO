@@ -16,7 +16,7 @@ import { withDelivery } from "../items.js";
 import type { CodexServerHandle } from "./server-manager.js";
 import type { CodexCommand } from "./command.js";
 import { codexAskOnce } from "./ask-once.js";
-import { codexPickerModels, codexUsage, isTokenExpired, reviewTarget, STANDARD_TIER, toModelOption, type CodexModel, type CodexSkill, type GetAccountRateLimitsResponse } from "./account.js";
+import { availableResets, codexPickerModels, codexUsage, isTokenExpired, resetCreditCount, reviewTarget, STANDARD_TIER, toModelOption, type CodexModel, type CodexSkill } from "./account.js";
 import { CodexAsks } from "./asks.js";
 import { CodexEvents } from "./events.js";
 import { newSessionState, type CodexCore, type SessionState } from "./state.js";
@@ -101,6 +101,8 @@ export class CodexRuntime extends RuntimeBase {
   /** Empty threads have no rollout. Recreate a lost one only on the person's next send, after checking the login. */
   private readonly missingEmpty = new Map<Id, string>();
   private readonly usageCache = new Map<Id, AccountUsage>();
+  private readonly readingUsage = new Map<Id, symbol>();
+  private readonly resetting = new Set<Id>();
   private readonly modelCache = new Map<Id, { at: number; models: ModelOption[] }>();
   private readonly listingModels = new Map<string, Promise<ModelOption[]>>();
   /** skills/list per profile and folder. */
@@ -129,7 +131,8 @@ export class CodexRuntime extends RuntimeBase {
       this.asks,
       (profileId, limits) => {
         const profile = this.options.profiles.find((p) => p.id === profileId);
-        if (profile && profile.provider === null) this.usageCache.set(profile.id, codexUsage(profile, limits));
+        // A rolling update has no reset-credit summary.
+        if (profile && profile.provider === null) this.usageCache.set(profile.id, codexUsage(profile, limits, this.usageCache.get(profileId)?.resetCreditCount));
       },
       (sessionId) => void this.afterTurn(sessionId),
     );
@@ -414,27 +417,62 @@ export class CodexRuntime extends RuntimeBase {
   async usage(profileId: Id, refresh: boolean): Promise<AccountUsage | null> {
     const profile = this.profile(profileId);
     if (profile.provider !== null) return null;
-    if (refresh) {
+    if (refresh) await this.readQuota(profile, false).catch(() => undefined);
+    return this.usageCache.get(profileId) ?? { profileId, label: profile.label, windows: [], note: "展开刷新后显示", updatedAt: null };
+  }
+
+  private async readQuota(profile: ModelProfile, details: boolean) {
+    const profileId = profile.id;
+    if (profile.provider !== null) throw new Error("这个渠道不支持重置卡");
+    // A slow background poll must not put a spent card back after a newer read.
+    const mine = Symbol();
+    this.readingUsage.set(profileId, mine);
+    try {
+      const { client } = await this.handleFor(profileId, true);
+      const read = () => client.request("account/rateLimits/read", { excludeResetCreditDetails: !details });
+      let r: codex.v2.GetAccountRateLimitsResponse;
       try {
-        const handle = await this.handleFor(profileId, true);
-        const read = async () => (await handle.client.request("account/rateLimits/read", { excludeResetCreditDetails: true })) as unknown as GetAccountRateLimitsResponse;
-        let r: GetAccountRateLimitsResponse;
-        try {
-          r = await read();
-        } catch (err) {
-          // 问题 #18 (2026-11-09): a long-running app-server answers the quota read with 401 token_expired instead of
-          // renewing the ChatGPT token first. `account/read` with refreshToken renews it (Codex's own login, as its
-          // protocol says), then the quota is read once more; another failure shows as before.
-          if (!isTokenExpired(err)) throw err;
-          await handle.client.request("account/read", { refreshToken: true });
-          r = await read();
-        }
-        this.usageCache.set(profileId, codexUsage(profile, r.rateLimits));
+        r = await read();
       } catch (err) {
+        // 问题 #18: renew the login once on a 401. Only repeat reads, never redemption.
+        if (!isTokenExpired(err)) throw err;
+        await client.request("account/read", { refreshToken: true });
+        r = await read();
+      }
+      const usage = codexUsage(profile, r.rateLimits, resetCreditCount(r.rateLimitResetCredits));
+      if (this.readingUsage.get(profileId) === mine) this.usageCache.set(profileId, usage);
+      return { client, usage, summary: r.rateLimitResetCredits };
+    } catch (err) {
+      if (!details && this.readingUsage.get(profileId) === mine) {
         this.usageCache.set(profileId, { profileId, label: profile.label, windows: [], note: `读不到用量：${String((err as Error).message ?? err)}`, updatedAt: new Date().toISOString() });
       }
+      throw err;
     }
-    return this.usageCache.get(profileId) ?? { profileId, label: profile.label, windows: [], note: "展开刷新后显示", updatedAt: null };
+  }
+
+  async resetCredits(profileId: Id) {
+    const { usage, summary } = await this.readQuota(this.profile(profileId), true);
+    return { usage, credits: availableResets(summary) };
+  }
+
+  async consumeResetCredit(profileId: Id, creditId: string): Promise<codex.v2.ConsumeAccountRateLimitResetCreditOutcome> {
+    if (this.resetting.has(profileId)) throw new Error("正在使用重置卡，请稍后刷新");
+    this.resetting.add(profileId);
+    try {
+      // The login or the available cards may have changed while the confirmation was open.
+      const { client, usage, summary } = await this.readQuota(this.profile(profileId), true);
+      if (!usage.resetCreditCount || !availableResets(summary)?.some((c) => c.id === creditId)) return "noCredit";
+      try {
+        const { outcome } = await client.request("account/rateLimitResetCredit/consume", { creditId, idempotencyKey: randomUUID() });
+        return outcome;
+      } finally {
+        // Even a dropped reply may mean the reset happened. The dialog asks for fresh details next.
+        this.readingUsage.delete(profileId);
+        this.usageCache.delete(profileId);
+      }
+    } finally {
+      this.resetting.delete(profileId);
+    }
   }
 
   /** 远程额度 (2026-11-06): only what was read before (account/rateLimits/updated, or a refresh). */
@@ -765,6 +803,8 @@ export class CodexRuntime extends RuntimeBase {
     // One message Studio cannot handle stays a line in its session (and the log); the server and other sessions go on.
     handle.client.on("notification", (n) => {
       try {
+        // Token renewal can also emit this during a read. Keep the following retry eligible to update the cache.
+        if (n.method === "account/updated") this.usageCache.delete(handle.profileId);
         this.events.onNotification(handle, n);
       } catch (err) {
         this.events.handlerFailed(n.method, (n.params as { threadId?: string } | undefined)?.threadId, err);

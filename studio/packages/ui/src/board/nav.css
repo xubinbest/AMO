@@ -71,6 +71,18 @@
 .usage-query { margin-left: auto; }
 .usage-acct-head { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
 .usage-acct-head .usage-acct-name { max-width: 100%; }
+.usage-cards { border: none; background: transparent; color: var(--text-dim); font-size: 11px; line-height: 18px; padding: 0; cursor: pointer; }
+.usage-cards.available, .usage-cards:hover, .usage-cards-hint { color: var(--primary); }
+.usage-cards:hover { text-decoration: underline; }
+.usage-cards-hint { margin-left: auto; white-space: nowrap; }
+.reset-credits { width: 510px; gap: 12px; }
+.reset-credits-count { margin-left: auto; font-size: var(--fs-sm); color: var(--primary); }
+.reset-credit { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-l); background: var(--panel-raised); }
+.reset-credit-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm); }
+.reset-credit-info, .reset-credit-name { overflow-wrap: anywhere; }
+.reset-credit-dates { color: var(--text-dim); font-size: var(--fs-cap); }
+.reset-credits-result { color: var(--text); font-size: var(--fs-sm); }
+.reset-credits-actions { display: flex; align-items: center; justify-content: space-between; }
 /* A narrow column has no room for the name beside a window's line: the name goes above it. */
 @container (max-width: 235px) {
   .usage-acct { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
