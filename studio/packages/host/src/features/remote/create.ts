@@ -245,6 +245,9 @@ export class RemoteCreates {
     this.requireOwner(from);
     const tasks = this.store.listTasks().filter((t) => !t.archivedAt && !t.remote);
     const workspaces = this.store.listWorkspaces();
+    const grants = this.projectRoot.granted(from);
+    const grantedTasks = new Set(this.grants.list().filter((g) => g.account === from.account && g.device === from.device).map((g) => g.taskId));
+    const byProject = new Map<Id, Id[]>();
     const last = new Map<Id, string>();
     const touch = (id: Id | null, at: string) => {
       if (id && (last.get(id) ?? "") < at) last.set(id, at);
@@ -252,12 +255,16 @@ export class RemoteCreates {
     for (const t of tasks) {
       touch(t.workspaceId, t.updatedAt);
       touch(t.topicId, t.updatedAt);
+      if (grants.get(t.workspaceId) === "new" && grantedTasks.has(t.id)) {
+        const ids = byProject.get(t.workspaceId) ?? [];
+        ids.push(t.id);
+        byProject.set(t.workspaceId, ids);
+      }
     }
     const byLast = <T extends { lastUsed: string | null }>(list: T[]) => list.sort((a, b) => (b.lastUsed ?? "").localeCompare(a.lastUsed ?? ""));
-    const grants = this.projectRoot.granted(from);
     const allowed = new Set(this.liveProjects(from, grants));
     const projects = byLast(
-      [...allowed].map((id) => ({ id, name: this.store.getWorkspace(id)!.name, ...(grants.get(id) === "new" ? { createdHere: true as const } : {}), lastUsed: last.get(id) ?? null })),
+      [...allowed].map((id) => ({ id, name: this.store.getWorkspace(id)!.name, ...(grants.get(id) === "new" ? { createdHere: true as const, grantedTaskIds: (byProject.get(id) ?? []).sort() } : {}), lastUsed: last.get(id) ?? null })),
     );
     const topics = byLast(
       this.store

@@ -1,3 +1,4 @@
+import type { OtherProjects } from "./projectVisibility.js";
 import { targetKey } from "../newtask/remoteTargets.js";
 import { projectScope, useCreatedProjects } from "../remote/createdProjects.js";
 import { isMac } from "../lib/platform.js";
@@ -44,6 +45,7 @@ const GROUP_FOLD_KEY = "amo.navGroupsFolded";
 
 interface ScopeNavProps {
   link: HostLink;
+  otherProjects: OtherProjects;
   workspaces: readonly Workspace[];
   topics: readonly Topic[];
   tasks: readonly Task[];
@@ -90,7 +92,7 @@ function readFolded(): Record<PinKind, boolean> {
  * pinned (they come first, here and wherever they are picked) and each section folds down to its pinned entries. The
  * lists scroll between the fixed top and the Host / usage footer.
  */
-export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope, live, onScope, onSettings, panorama, desk, squads }: ScopeNavProps) {
+export function ScopeNav({ link, otherProjects, workspaces, topics, tasks, sessions = [], scope, live, onScope, onSettings, panorama, desk, squads }: ScopeNavProps) {
   const remoteProjects = useCreatedProjects();
   const [adding, setAdding] = useState(false);
   const [newTopic, setNewTopic] = useState<string | null>(null);
@@ -132,7 +134,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
     e.dataTransfer.setData("application/x-amo-nav", JSON.stringify(item));
     setDragging(item);
   };
-  const liveTasks = tasks.filter((t) => !t.archivedAt);
+  const liveTasks = tasks.filter((t) => !t.archivedAt && !(otherProjects.hidden && otherProjects.ids.has(t.workspaceId)));
 
   // 项目分组 (2026-10-22, design B 树形) and 专题分组 (2026-10-27, the same): kept by the Host with the settings;
   // folding is per machine.
@@ -254,7 +256,10 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
     return ordered.filter((x) => pins.has(kind, id(x)) || (scope.kind === (kind === "topic" ? "topic" : "workspace") && scope.id === id(x)));
   };
   const liveTopics = topics.filter((t) => !t.archivedAt);
-  const projects = projectWorkspaces(workspaces);
+  const allProjects = projectWorkspaces(workspaces);
+  const otherCount = allProjects.filter((w) => otherProjects.ids.has(w.id)).length;
+  const projects = otherProjects.hidden ? allProjects.filter((w) => !otherProjects.ids.has(w.id)) : allProjects;
+  const otherTitle = (otherProjects.hidden ? "显示" : "隐藏") + "他人远程创建的项目和任务（仅本机）";
   const visibleRemote = remoteProjects.filter((p) => !folded.project || (scope.kind === "workspace" && scope.id === p.scopeId));
   const remoteDevices = [...new Set(visibleRemote.map(targetKey))];
   const projectCount = projects.length + remoteProjects.length;
@@ -264,7 +269,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
   const groupedTopics = groupEntries(topicRows, groupsOf.topic);
   const lists = {
     topic: navOrder(liveTopics, topicOrder.ids, pins.topic, (t) => t.id),
-    project: navOrder(projects, projectOrder.ids, pins.project, (w) => w.id),
+    project: navOrder(allProjects, projectOrder.ids, pins.project, (w) => w.id),
   };
   function moveItem(kind: PinKind, from: string, to: string, after: boolean) {
     orders[kind].save(moveNav(lists[kind].map((item) => item.id), from, to, after));
@@ -391,6 +396,17 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
         <span className="nav-total">{total}</span>
       </button>
       <span className="nav-rule" aria-hidden="true" />
+      {kind === "project" && (otherCount > 0 || otherProjects.hidden) && (
+        <button type="button" className="nav-other-projects" aria-pressed={!otherProjects.hidden} onClick={otherProjects.toggle}
+          title={otherTitle} aria-label="显示他人远程创建的项目和任务" data-testid="nav-other-projects">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+            <path d="M1.5 10Q10-2 18.5 10Q10 22 1.5 10Z" />
+            <circle cx="10" cy="10" r="2.5" />
+            {otherProjects.hidden && <path d="M2 2L18 18" />}
+          </svg>
+          <span>{navW.width < 208 ? "他人" : "他人创建"}</span> {otherCount}
+        </button>
+      )}
       <button type="button" className="nav-add" onClick={add} aria-label={addLabel} title={addLabel}>
         +
       </button>
@@ -705,7 +721,7 @@ export function ScopeNav({ link, workspaces, topics, tasks, sessions = [], scope
             {archiving.kind === "workspace" ? (
               <li>项目从左栏和所有选择列表里消失；它的 {liveTasks.filter((t) => t.workspaceId === archiving.id).length} 个任务和它们的会话一起归档，只能查看。</li>
             ) : (
-              <li>专题和它的画布、{liveTasks.filter((t) => t.topicId === archiving.id).length} 个任务以及这些任务和专题自己的会话一起归档，只能查看。</li>
+              <li>专题和它的画布、{tasks.filter((t) => !t.archivedAt && t.topicId === archiving.id).length} 个任务以及这些任务和专题自己的会话一起归档，只能查看。</li>
             )}
             {archiving.kind === "workspace" && <li>项目文件夹里的文件不受影响。</li>}
             <li>可以在 设置 → 数据管理 里恢复，或者彻底删除。</li>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DirectoryTree } from "../folders/DirectoryTree.js";
-import { projectScope, useCreatedProjects } from "../remote/createdProjects.js";
+import { canCheckDirectory, projectScope, useCreatedProjects } from "../remote/createdProjects.js";
 import { REMOTE_KINDS, REMOTE_ORDER_SINCE, REMOTE_TRACKS_SINCE, remoteHeldTasks, taskRefText, type ChecklistItem, type ModelProfile, type NewSessionInput, type Session, type SessionOptions, type SquadView, type Task, type TaskColumn, type TodoView, type Topic, type Workspace } from "@amo-studio/protocol";
 import { call, HostApiError, type HostLink, type Passage } from "../host/client.js";
 import { rememberSession } from "../shell/lastPlace.js";
@@ -197,10 +197,21 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
   const [sidebar, setSidebar] = useSideShown(SIDEBAR_KEY);
   const [directory, setDirectory] = useSideShown("amo.taskDirectory");
   const directoryScope = projectScope(task);
-  const created = useCreatedProjects().find((p) => p.scopeId === directoryScope);
-  const directoryOff = copy ? copy.blocked ?? (!created ? "只能查看从这台设备新建且仍获授权的远程项目" : !created.browse ? "请在远端为这台设备开启「允许查看目录」" : "") : "";
+  const projects = useCreatedProjects();
+  const created = projects.find((p) => p.scopeId === directoryScope);
+  const directoryOff = copy ? copy.blocked ?? (
+    !created && !canCheckDirectory(task, projects) ? "只能查看从这台设备新建且仍获授权的远程项目" :
+    created && !created.browse ? "请在远端为这台设备开启「允许查看目录」" : ""
+  ) : "";
   const showDirectory = directory && !directoryOff && !preview;
-  const loadDirectory = useCallback((parts: string[], page: number) => call(link, "POST /api/tasks/:id/directory", { id: task.id }, { parts, page }), [link, task.id]);
+  const loadDirectory = useCallback(async (parts: string[], page: number) => {
+    try {
+      return await call(link, "POST /api/tasks/:id/directory", { id: task.id }, { parts, page });
+    } catch (err) {
+      if (err instanceof HostApiError && err.status === 404 && err.message.startsWith("no route for ")) throw new Error("本机后台版本还不支持查看目录，请更新本机的 Studio。");
+      throw err;
+    }
+  }, [link, task.id]);
   // A task just made opens with its list hidden (it has one session: nothing to choose between); otherwise the list is
   // as the person last left it. The page is keyed by task, so this is read once per task opened.
   const [sessionsHidden, setSessionsHiddenState] = useState(() => justCreated || readFlag(SESSIONS_KEY));
@@ -762,7 +773,7 @@ export function TaskPage({ link, task, sessions, tasks = [task], workspaces, top
           />
         )}
         {showDirectory && (
-          <DirectoryTree key={directoryScope + (created?.revision ?? "")} label={created?.name ?? taskWorkspace?.name ?? "项目目录"}
+          <DirectoryTree key={directoryScope + (created?.revision ?? "")} label={created?.name ?? task.remote?.project ?? taskWorkspace?.name ?? "项目目录"}
             title={copy ? "远程目录" : "本地目录"} note={copy?.name} load={loadDirectory} close={() => setDirectory(false)} />
         )}
         {sidebar && !showDirectory && (

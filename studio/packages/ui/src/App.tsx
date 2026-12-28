@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useState, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, useRef } from "react";
 import { OPEN_SETTINGS_EVENT } from "./mcp/shared.js";
 import type { Session } from "@amo-studio/protocol";
 import type { Scope } from "./board/Board.js";
-import { CreatedProjects, isRemoteScope, useCreatedProjectFeed } from "./remote/createdProjects.js";
+import { useOtherProjects, visibleHome } from "./board/projectVisibility.js";
+import { CreatedProjects, isRemoteScope, linkCreatedProjects, useCreatedProjectFeed } from "./remote/createdProjects.js";
 import { ScopeNav } from "./board/ScopeNav.js";
 import { useHostState } from "./host/useHostState.js";
 import type { Passage } from "./host/client.js";
@@ -299,35 +300,48 @@ export function App() {
     [],
   );
 
-  // A place come back to that is gone (a deleted task, an archived topic or project): the board, everything in scope.
   const ready = host.kind === "ready" ? host.state : null;
+  const otherProjects = useOtherProjects(remoteState, ready?.workspaces);
+  const hidden = otherProjects.hidden ? otherProjects.ids : null;
+  const state = useMemo(() => {
+    if (!ready) return null;
+    const tasks = linkCreatedProjects(ready.tasks, remoteProjects);
+    return tasks === ready.tasks ? ready : { ...ready, tasks };
+  }, [ready, remoteProjects]);
+  const home = useMemo(() => state && hidden ? visibleHome(state, hidden) : state, [state, hidden]);
+  useEffect(() => {
+    if (!hidden?.size) return;
+    const chips = listFilter.chips.filter((c) => c.kind !== "workspace" || !hidden.has(c.value));
+    if (chips.length !== listFilter.chips.length) setListFilter({ chips });
+  }, [hidden, listFilter.chips]);
   // 「AMO 娘」 (2026-10-26): while she is the 桌宠, the top-left icon and the window's are hers (focus/mascot.ts).
   const seenHere = useSessionSeen();
   const seen = ready ? withGrants(seenHere, ready.tasks, ready.sessions) : seenHere;
   const mascot = useMascotIcon(ready?.sessions ?? null, seen);
   useEffect(() => window.amo?.setAppIcon?.(mascot?.file ?? null), [mascot?.file]);
+  // A place come back to that is gone (a deleted task, an archived topic, a hidden or archived project).
   useEffect(() => {
     if (!ready) return;
     if (view.kind === "task" && !ready.tasks.some((t) => t.id === view.taskId)) setShownView(HOME);
     const gone =
       (scope.kind === "topic" && !ready.topics.some((t) => t.id === scope.id && !t.archivedAt)) ||
-      (scope.kind === "workspace" && !isRemoteScope(scope.id) && !ready.workspaces.some((w) => w.id === scope.id && !w.archivedAt));
+      (scope.kind === "workspace" && !isRemoteScope(scope.id) && (hidden?.has(scope.id) || !ready.workspaces.some((w) => w.id === scope.id && !w.archivedAt)));
     if (gone) setScope({ kind: "all" });
-  }, [ready, view, scope]);
+  }, [ready, view, scope, hidden]);
 
-  if (host.kind !== "ready") {
+  if (host.kind !== "ready" || !state || !home) {
     return (
       <div className="app">
         <TopBar onView={() => undefined} needs={0} scopeName="" focus={focus} />
         <ViewBar views={VIEWS.filter((d) => !d.experimental)} view={view} scope={scope} onView={() => undefined} onNew={() => undefined} search={<SearchBox state={null} onOpen={() => undefined} disabled />} disabled />
         <div className="placeholder" data-testid="host-status">
-          {host.kind === "connecting" ? "正在连接 Host…" : `未连接：${host.reason}`}
+          {host.kind === "offline" ? `未连接：${host.reason}` : "正在连接 Host…"}
         </div>
       </div>
     );
   }
 
-  const { state, link, live } = host;
+  const { link, live } = host;
   const disabled = settings?.disabledFeatures ?? [];
   // 设置 → 模型 → 快速选择, for every model row of this window.
   setQuickModels(settings?.quickModels);
@@ -346,7 +360,7 @@ export function App() {
   const aloneNeeds = squadsNow(state, stuckAcks).flatMap((q) => q.needs.flatMap((x) => ((isStuck(x) || x.wait) && x.s && !x.s.taskId ? [x.s] : [])));
   const aloneWaiting = [...asksNow, ...aloneNeeds.filter((s) => !asksNow.includes(s))];
   const otherNeeds =
-    state.tasks.filter((t) => !t.archivedAt).filter((t) => needsPerson(taskStatus(taskSessions(t, state.sessions))) || decisionsByTask.has(t.id)).length +
+    home.tasks.filter((t) => !t.archivedAt).filter((t) => needsPerson(taskStatus(taskSessions(t, home.sessions))) || decisionsByTask.has(t.id)).length +
     (planning ? proposals.length : 0);
   const needs = aloneWaiting.length + otherNeeds;
   // The list shows what waits in the tasks and, with their 小队, in those (R4-2). Only 小队 wait: the first one's page. One
@@ -412,6 +426,7 @@ export function App() {
       <div className="body">
         <ScopeNav
           link={link}
+          otherProjects={otherProjects}
           workspaces={state.workspaces}
           topics={state.topics}
           tasks={state.tasks}
@@ -445,7 +460,7 @@ export function App() {
             onView={setView}
             onNew={() => setView(canvasTopic ? { kind: "new", topicId: canvasTopic.id, back: { kind: "canvas" } } : { kind: "new" })}
             // On the list its own box filters; the jump search folds to 「Ctrl K 跳转」 (2026-12-01).
-            search={<SearchBox state={state} onOpen={openHit} compact={shown.kind === "list"} />}
+            search={<SearchBox state={home} onOpen={openHit} compact={shown.kind === "list"} />}
             lead={deskLead.button}
             data={ctx.data}
           />
@@ -453,7 +468,7 @@ export function App() {
           <div className="main-stack">
             {!def?.keep && (
               <main className="main">
-                <PaneBoundary resetKey={JSON.stringify(shown)}>{def?.render(shown as never, ctx)}</PaneBoundary>
+                <PaneBoundary resetKey={JSON.stringify(shown)}>{def?.render(shown as never, shown.kind === "board" || shown.kind === "list" ? { ...ctx, state: home } : ctx)}</PaneBoundary>
               </main>
             )}
             {/* The same element in front and behind (a new one would load its frame again). */}

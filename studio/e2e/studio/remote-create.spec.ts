@@ -240,6 +240,128 @@ test("remote project navigation and task directories stay scoped to projects cre
   await expect(toggle).toBeDisabled();
 });
 
+test("a newly created remote task still opens its directory with no project id on the copy, and hiding it only affects the host’s home views", async () => {
+  test.setTimeout(120_000);
+  const { a, b } = await twoPaired();
+  const root = realpathSync.native(a.workspace("Projects"));
+  const toB = { account: "笔记本的我", device: (await b.api<RemoteState>("GET", "/api/remote")).device!.id };
+  const toA = { account: "台式机的我", device: (await a.api<RemoteState>("GET", "/api/remote")).device!.id };
+  const local = await a.api<Workspace>("POST", "/api/workspaces", { path: a.workspace("本地开发") });
+  await a.api("POST", "/api/tasks", { title: "本地任务", workspaceId: local.id });
+  await a.api("PUT", "/api/remote/security", { sameAccount: "run", otherAccount: "run" });
+  await a.api("PUT", "/api/remote/allowed", { profiles: ["codex-mock"], defaultProfile: null, permission: null });
+  await a.api("PUT", "/api/remote/project-root", { root, folders: [], peers: [{ ...toB, browse: true, auto: true }] });
+  const { projectRoot } = await b.api<{ projectRoot: { revision: string } }>("GET", "/api/remote/catalog?" + new URLSearchParams(toA));
+  const project = await b.api<{ workspaceId: string }>("POST", "/api/remote/project", { ...toA, revision: projectRoot.revision, name: "subRemoteTest", mode: "new" });
+  writeFileSync(join(root, "subRemoteTest", "目录验证.txt"), "");
+  const entry = b.page.getByRole("group", { name: "远程项目 · A 台式机" }).getByRole("button", { name: /subRemoteTest/ });
+  await entry.click();
+  await b.page.getByRole("button", { name: "+ 新任务" }).click();
+  await expect(b.page.getByTestId("remote-draft").getByRole("button", { name: "subRemoteTest" })).toHaveAttribute("aria-pressed", "true");
+  await b.page.getByTestId("remote-draft-text").fill("列出目录里的文件");
+  await b.page.getByTestId("remote-draft-start").click();
+  await expect(b.page.getByTestId("msg-agent").last()).toContainText("MOCK", { timeout: 30_000 });
+  const toggle = b.page.getByTestId("task-directory-toggle");
+  await expect(toggle).toBeEnabled();
+  await expect(entry.locator(".count")).toHaveText("1");
+
+  // The saved task on the controlling computer can have the project name but no project id.
+  let omitted = false;
+  await b.page.routeWebSocket("**/api/events?*", (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      const event = JSON.parse(String(message));
+      if (event.type === "task.upserted" && event.task.remote) delete event.task.remote.projectId;
+      socket.send(JSON.stringify(event));
+    });
+  });
+  await b.page.route("**/api/state", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const task of json.tasks as Task[]) {
+      if (task.remote && task.remote.projectId === project.workspaceId) {
+        delete task.remote.projectId;
+        omitted = true;
+      }
+    }
+    await route.fulfill({ response, json });
+  });
+  await b.page.reload();
+  await expect(toggle).toBeVisible();
+  expect(omitted).toBe(true);
+  await expect(toggle).toBeEnabled();
+  await expect(entry.locator(".count")).toHaveText("1");
+  await toggle.click();
+  await expect(b.page.getByTestId("directory-tree")).toContainText("目录验证.txt");
+  await screenshot(b.app, "studio", "remote-directory-restored", b.page);
+
+  const incoming = a.page.getByTestId("scope-ws-subRemoteTest");
+  const visibility = a.page.getByTestId("nav-other-projects");
+  const all = a.page.getByTestId("scope-all");
+  const cards = a.page.getByTestId("task-card");
+  await expect(cards).toHaveCount(2);
+  await incoming.click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("列出目录里的文件");
+  await screenshot(a.app, "studio", "other-projects-shown", a.page);
+  await visibility.click();
+  await expect(incoming).toHaveCount(0);
+  await expect(all).toHaveAttribute("aria-current", "true");
+  await expect(all.locator(".count")).toHaveText("1");
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("本地任务");
+  await a.page.locator(".view-tabs").getByRole("button", { name: "列表", exact: true }).click();
+  const rows = a.page.getByTestId("list-row");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("本地任务");
+  await a.page.evaluate(() => localStorage.setItem("amo.navWidth", "180"));
+  await a.page.reload();
+  await expect(visibility).toHaveAttribute("aria-pressed", "false");
+  await expect(rows).toHaveCount(1);
+  await expect(incoming).toHaveCount(0);
+  await a.page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  await expect(visibility).toBeInViewport();
+  await screenshot(a.app, "studio", "other-projects-hidden", a.page);
+  writeFileSync(join(root, "subRemoteTest", "仍可访问.txt"), "");
+  await b.page.getByTestId("directory-tree").getByRole("button", { name: "刷新" }).click();
+  await expect(b.page.getByTestId("directory-tree")).toContainText("仍可访问.txt");
+  await visibility.click();
+  await expect(rows).toHaveCount(2);
+  await expect(incoming).toBeVisible();
+  await incoming.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("列出目录里的文件");
+  await visibility.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("本地任务");
+  await expect(a.page.getByTestId("filter-chip")).toHaveCount(0);
+
+  // The same switch applies to the next project too. A's workspace and B's grant are still live.
+  const next = await b.api<{ workspaceId: string }>("POST", "/api/remote/project", { ...toA, revision: projectRoot.revision, name: "secondProject", mode: "new" });
+  await a.api("POST", "/api/tasks", { title: "另一个项目里的任务", workspaceId: next.workspaceId });
+  await expect(visibility).toContainText("2");
+  await expect(rows).toHaveCount(1);
+  await expect(a.page.getByTestId("scope-ws-secondProject")).toHaveCount(0);
+  await visibility.click();
+  await expect(rows).toHaveCount(3);
+  await expect(a.page.getByTestId("scope-ws-secondProject")).toBeVisible();
+  await expect(incoming).toBeVisible();
+
+  // A version that supports task-directory but predates grantedTaskIds still checks the actual task.
+  await b.page.route("**/api/remote/catalog?*", async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    for (const p of json.projects) delete p.grantedTaskIds;
+    await route.fulfill({ response, json });
+  });
+  await b.page.reload();
+  await expect(toggle).toBeEnabled();
+  await expect(b.page.getByTestId("directory-tree")).toContainText("仍可访问.txt");
+  await a.api("PUT", "/api/remote/project-root", { root, folders: [], peers: [{ ...toB, auto: true }] });
+  await expect(toggle).toBeDisabled();
+  await expect(b.page.getByTestId("directory-tree")).toHaveCount(0);
+});
+
 test("A ticks a project and a model; B creates a task on A from its new-task page: made in the topic and project, running on A, the copy opened on B", async () => {
   test.setTimeout(300_000);
   const { a, b } = await twoPaired();

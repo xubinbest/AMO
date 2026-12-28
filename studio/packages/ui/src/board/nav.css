@@ -17,6 +17,11 @@
 .nav-head { padding-right: 4px; }
 .nav-add { width: 22px; height: 22px; border: none; border-radius: var(--r-s); background: transparent; color: var(--text-dim); font-size: 15px; line-height: 1; cursor: pointer; }
 .nav-add:hover { background: var(--chip); color: var(--text); }
+.nav-other-projects { display: inline-flex; align-items: center; gap: 4px; height: 22px; min-width: 36px; padding: 0 4px; border: 0; border-radius: var(--r-s); font-size: 11px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.nav-other-projects svg { flex: none; }
+.nav-other-projects span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-other-projects[aria-pressed="false"] { background: var(--chip); color: var(--primary); }
+.nav-other-projects:hover { background: var(--chip); color: var(--text); }
 /* One right edge (R1): every count lines up with 全部任务's; a pinned entry shows a small pin before its count, and
    hovering an entry puts the pin button where its count was. */
 .nav-item { position: relative; }

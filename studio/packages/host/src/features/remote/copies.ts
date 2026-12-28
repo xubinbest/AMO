@@ -237,7 +237,7 @@ export class RemoteCopies {
       // What A's other features answer about a session (2026-11-15: rt.tracks); an older A says nothing.
       ...(Array.isArray(snap.kinds) && snap.kinds.length ? { kinds: snap.kinds.filter((k) => typeof k === "string") } : {}),
       // Where A names its projects (2026-11-09; an older A does not: what was heard before stays).
-      projectId: snap.task.projectId,
+      projectId: copyProjectId(snap.task, existing?.remote),
       ...projectsOf(snap.task.project !== undefined ? snap.task.project : existing?.remote?.project, snap.sessionProjects ?? existing?.remote?.sessionProjects),
     };
     let task: Task;
@@ -354,7 +354,7 @@ export class RemoteCopies {
         if (t.remote.state !== "active" || t.archivedAt) return;
         const before = this.profilesStamp();
         const { fork: _fork, sendNow: _sendNow, attachedFiles: _files, mcp: _mcp, sessionTitle: _title, modelChoices: _models, order: _order, ...kept } = t.remote;
-        const remote: TaskRemote = { ...kept, projectId: p.task.projectId, profiles: p.profiles.map((x) => copyProfile(peer, x)), allowed: p.allowed.map((x) => remoteProfileId(peer.device, x)), ...(p.task.project !== undefined ? { project: p.task.project } : {}), ...(p.fork ? { fork: true } : {}), ...(p.sendNow ? { sendNow: true } : {}), ...(p.attachedFiles ? { attachedFiles: true } : {}), ...(p.mcp ? { mcp: true } : {}), ...(p.sessionTitle ? { sessionTitle: true } : {}), ...(p.modelChoices ? { modelChoices: true } : {}), ...(p.order ? { order: true } : {}) };
+        const remote: TaskRemote = { ...kept, projectId: copyProjectId(p.task, t.remote), profiles: p.profiles.map((x) => copyProfile(peer, x)), allowed: p.allowed.map((x) => remoteProfileId(peer.device, x)), ...(p.task.project !== undefined ? { project: p.task.project } : {}), ...(p.fork ? { fork: true } : {}), ...(p.sendNow ? { sendNow: true } : {}), ...(p.attachedFiles ? { attachedFiles: true } : {}), ...(p.mcp ? { mcp: true } : {}), ...(p.sessionTitle ? { sessionTitle: true } : {}), ...(p.modelChoices ? { modelChoices: true } : {}), ...(p.order ? { order: true } : {}) };
         this.publish({ type: "task.upserted", task: this.store.updateTask(t.id, { title: p.task.title, column: p.task.column, description: p.task.description ?? "", remote }) });
         this.profilesChanged(before);
         return;
@@ -695,6 +695,14 @@ function sessionMcpState(sessionId: Id, list: RemoteMcpList): McpSessionState {
 /** One of A's models as this computer names it, with A's runtime where A said (2026-11-12). */
 function copyProfile(peer: DeviceRef, p: RemoteProfileView): TaskRemote["profiles"][number] {
   return { id: remoteProfileId(peer.device, p.id), label: p.label, ...(p.runtime ? { runtime: p.runtime } : {}) };
+}
+
+// An older update can omit the id. Preserve the existing binding until A reports a different project
+// or explicitly moves the task to the common folder (null).
+function copyProjectId(task: RemoteTaskSnapshot["task"], previous?: TaskRemote): Id | null | undefined {
+  if (task.projectId !== undefined) return task.projectId;
+  if (task.project === null) return null;
+  return task.project === undefined || task.project === previous?.project ? previous?.projectId : undefined;
 }
 
 /** TaskRemote's project fields, only those A said. */

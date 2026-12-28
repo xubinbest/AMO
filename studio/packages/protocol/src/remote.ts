@@ -927,8 +927,8 @@ export interface RemoteCatalog {
   name: string;
   /** A's live topics, most recently worked in first; `workspaceIds`: its projects (编辑专题's 常用项目 and its tasks'), only allowed ones. */
   topics: Array<{ id: Id; title: string; workspaceIds: Id[]; lastUsed: Timestamp | null }>;
-  /** Only the allowed projects, most recently worked in first. */
-  projects: Array<{ id: Id; name: string; lastUsed: Timestamp | null; createdHere?: true }>;
+  /** Only the allowed projects. For a project created by the caller, the active tasks granted to this exact device help it link older copies. */
+  projects: Array<{ id: Id; name: string; lastUsed: Timestamp | null; createdHere?: true; grantedTaskIds?: Id[] }>;
   /** 「不选项目（公共文件夹）」 allowed. */
   allowCommon: boolean;
   /** 远端允许的模型 (A's ids, with A's names for them), the default first; usable ones only. */
