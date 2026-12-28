@@ -13,7 +13,7 @@ import platform.Security.*
 import platform.UIKit.UIDevice
 
 /**
- * The iPhone under the shared code (2026-11-02, plans/ios.md 第 2d 步). Updates come from TestFlight, so no updater.
+ * The iPhone under the shared code (2026-11-02, plans/ios.md 第 2d 步). Xcode installs updates.
  * The account key is encrypted like on Android: with a key that stays in the phone (here an EC key in the Keychain,
  * ECIES with AES-GCM); only the encrypted text is kept in the settings.
  */

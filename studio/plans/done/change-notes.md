@@ -12,7 +12,7 @@
 
 **写的人**：改动说明不再写进 `CHANGELOG.md`，写成一个小文件。
 
-- 位置：这个工具的 `CHANGELOG.md` 旁边的 `changes/` 文件夹。Studio 是 `studio/packages/app/changes/`，别的工具照 `scripts/amo-tools.mjs` 里它的包；iOS 是 `studio/mobile/iosApp/changes/`。
+- 位置：这个工具的 `CHANGELOG.md` 旁边的 `changes/` 文件夹。Studio 是 `studio/packages/app/changes/`，别的工具照 `scripts/amo-tools.mjs` 里它的包；iOS 是 `studio/mobile/iosApp/changes/`（2026-12-17 起个人安装，保留说明，不走自动发布）。
 - 文件名：`<编号>-<短名>.md`，比如 `R4-28-squad-sidebar.md`、`issue-212-focus-pin.md`。只要是 `.md`、不叫 `README.md` 就算；一件事一个文件，名字不和别人撞就行。
 - 内容：和现在写在「下一版」下面的一模一样。第一行以 `- ` 开头，下面可以带缩进的小条；一件事要写两条就写两条。给用户看的，具体、直白。
 - 一个改动涉及两个工具，就在两个工具的 `changes/` 里各放一个。

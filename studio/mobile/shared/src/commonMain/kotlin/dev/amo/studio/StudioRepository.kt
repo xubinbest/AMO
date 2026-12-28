@@ -58,7 +58,7 @@ class StudioRepository(private val platform: Platform) {
     /** The installed build (2026-11-02: from the platform, the shared module has no BuildConfig). */
     val versionCode: Long get() = platform.versionCode
     val versionName: String get() = platform.versionName
-    /** False where the store updates the app (iOS: TestFlight). */
+    /** Local iPhone installs are updated through Xcode. */
     val updatesSupported: Boolean get() = platform.updater != null
     private val prefs = platform.prefs
     /** The composer's drafts (ChatUi). */

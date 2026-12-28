@@ -107,7 +107,7 @@ export function setup({ signedIn = true, fail = [], hoursAgo = 0 } = {}) {
   git("config", "commit.gpgsign", "false");
   git("config", "core.autocrlf", "false");
   // The e2e lane's, for --lane-dir (R5-16, release-gate.test.mjs).
-  for (const f of ["release.mjs", "amo-tools.mjs", "ios-release.mjs", "desk-release.mjs", "desk-publish.mjs", "platform-publish.mjs", "e2e-lane.mjs", "e2e-lock.mjs", "e2e-timings.mjs"]) {
+  for (const f of ["release.mjs", "amo-tools.mjs", "desk-release.mjs", "desk-publish.mjs", "platform-publish.mjs", "e2e-lane.mjs", "e2e-lock.mjs", "e2e-timings.mjs"]) {
     mkdirSync(join(repo(), "studio", "scripts"), { recursive: true });
     copyFileSync(join(SCRIPTS, f), join(repo(), "studio", "scripts", f));
   }

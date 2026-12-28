@@ -1,16 +1,22 @@
-# AMO Studio Android
+# AMO Studio 移动版
 
 手机上的 Studio 远程客户端。账号、配对和流量经过团队 Relay，任务、模型调用和命令均在电脑 Host 上执行。创建任务同时启动首个会话，与桌面客户端保持一致。
 
-## 工程结构（2026-11-02 起）
+## 在自己的 iPhone 上安装
 
-为了出 iOS 版（`../plans/ios.md`），工程从 `studio/android` 改名为 `studio/mobile`，改成 Kotlin Multiplatform：
+需要 Mac、Xcode、JDK 21 和 iOS 16 或更高版本。用普通 Apple 账号即可。首次启动 Xcode 时，按提示装好附加组件。
 
-- `shared/`：协议、数据层和全部 Compose 界面（KMP 模块，Compose Multiplatform 1.11.1；Android 上用的仍是 androidx compose 1.11.x / material3 1.4.0）。现在代码还都在 `src/androidMain`，之后一步步挪进 `commonMain`，再加 iOS。
-- `app/`：Android 外壳，只有 `MainActivity`、Manifest、图标和样式；applicationId、版本号、APK 路径和以前一样。
-- `iosApp/`（以后）：Xcode 工程，在 Mac 上编。
+1. 在 Xcode 的 Settings → Apple Accounts 里登录自己的 Apple 账号。
+2. 连接并解锁 iPhone，在手机上点「信任」。如果手机提示开启开发者模式，在「设置 → 隐私与安全性 → 开发者模式」开启并按提示重启。
+3. 在本目录执行 `open iosApp/iosApp.xcodeproj`。选中左侧工程，在 TARGETS 下选择 iosApp，打开 Signing & Capabilities，保持 Automatically manage signing 开启，Team 选自己名字下的 **Personal Team**。
+4. 在顶部选择自己的 iPhone，按 ⌘R。首次编译需要联网下载依赖。若手机提示开发者尚未受信任，按提示在「设置 → 通用 → VPN 与设备管理」确认自己的开发者身份。
+5. 更新时用同一账号重新运行。免费账号的描述文件有效期为 7 天，到期后重新运行即可。
 
-## 构建
+工程根据所选个人账号的 Team ID 自动生成 Bundle ID。切换账号会生成另一个应用，原应用的数据不会自动迁移。模拟器无需选择账号。
+
+Xcode 直接选账号可能把 Team ID 写进 `project.pbxproj`，不要提交这项本地改动。想保持工程文件干净，可以改用本机的 `iosApp/Personal.xcconfig`，写一行 `DEVELOPMENT_TEAM = 你的个人TeamID`，然后重新打开工程。此文件已加入 Git 忽略清单。
+
+## Android 构建
 
 使用 JDK 17、Android SDK API 36 / Build Tools 36.0.0；Gradle Wrapper 固定 9.5.0，AGP 固定 9.3.1。最低支持 Android 9（API 28）。
 

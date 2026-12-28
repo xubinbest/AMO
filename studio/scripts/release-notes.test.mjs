@@ -76,6 +76,23 @@ describe("release.mjs auto --if-due", () => {
       expect((await auto({ cmd: ["notes"] })).out).toContain("AMO 便签：还没写改动说明：在 packages/notes/changes/ 里加一个 .md");
     }, 60_000);
 
+    it("keeps iPhone installs out of both manual and automatic publishing", async () => {
+      setup();
+      git("tag", "ios-v0.1.0");
+      put("studio/mobile/iosApp/changes/personal.md", "- 个人安装\n");
+      git("add", "studio/mobile");
+      git("commit", "-q", "-m", "local iPhone changes");
+      const current = head();
+      const due = await auto({ cmd: ["due"] });
+      expect(due.code).toBe(0);
+      expect(due.out).not.toContain("iOS 版");
+      const result = await auto({ cmd: ["ios", "--dry-run"] });
+      expect(result.code).toBe(1);
+      expect(result.out).toContain("没有这个工具：ios");
+      expect(head()).toBe(current);
+      expect(shop().out).toEqual([]);
+    }, 60_000);
+
     it("due and status count them; the two hours run from the oldest one there", async () => {
       setup({ hoursAgo: 5 });
       note("notes", "old.md", "- 一\n- 二\n", hoursAgo(3));
@@ -97,14 +114,12 @@ describe("release.mjs auto --if-due", () => {
         put(`studio/packages/${pkg}/CHANGELOG.md`, "# x\n\n## 下一版\n");
       }
       put("studio/packages/relay/src/protocol.ts", 'export const RELAY_VERSION = "0.1.0";\n');
-      put("studio/mobile/iosApp/Version.xcconfig", "MARKETING_VERSION = 0.1.0\n");
-      put("studio/mobile/iosApp/CHANGELOG.md", "# x\n\n## 下一版\n");
       put("studio/mobile/iosApp/changes/n.md", "- 一\n");
       const { code, out } = await auto({ cmd: ["status"] });
       expect(code).toBe(0);
       expect(out).toMatch(/AMO 便签 .*；「下一版」2 条/);
       expect(out).toMatch(/AMO Reviewer .*；「下一版」0 条/);
-      expect(out).toMatch(/iOS 版 .*；「下一版」1 条/);
+      expect(out).not.toContain("iOS 版");
     }, 60_000);
 
     it("from a branch merged after the release: waits for the next version", async () => {

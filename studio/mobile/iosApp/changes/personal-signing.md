@@ -1,0 +1,1 @@
+- 可以在 Xcode 里选择自己的 Personal Team，直接把 AMO Studio 安装到 iPhone 上。换账号安装会生成另一个应用，原有数据不会自动迁移。

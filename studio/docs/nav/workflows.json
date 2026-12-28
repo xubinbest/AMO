@@ -103,7 +103,7 @@
       "label": "发布：npm run release",
       "aliases": ["发布", "release", "测试通道", "正式通道", "promote", "自动打包", "land", "下一版", "CHANGELOG", "改动说明", "changes", "tag", "relay-mac", "platform-prune", "维护记录", "轮次", "工作台记版本", "maint"],
       "category": "infra",
-      "purpose": "所有工具的发布都走 `npm run release`（用法在 release.mjs 开头）：status / due / <工具…> / auto（跑测试、升版本、改动说明并进版本那一节、提交、打包、发到测试通道、打 tag）/ relay-service / ios / promote。只从提交过的 master 打包；自动打包（值守项）跑 `auto --if-due`。工具 id 和包的对应在 amo-tools.mjs。",
+      "purpose": "桌面工具和中转服务的发布走 `npm run release`（用法在 release.mjs 开头）：status / due / <工具…> / auto（跑测试、升版本、改动说明并进版本那一节、提交、打包、发到测试通道、打 tag）/ relay-service / promote。只从提交过的 master 打包；自动打包（值守项）跑 `auto --if-due`。工具 id 和包的对应在 amo-tools.mjs。",
       "steps": [
         "改动说明：各包 changes/ 里一件事一个小文件，第一行以「- 」开头，没写的不发（工具和包见 amo-tools.mjs 的 TOOLS）。发布提交把它们并进 CHANGELOG.md 再删掉；直接写在「## 下一版」里的老写法照旧算（plans/done/change-notes.md）。",
         "主工作区有没提交的改动时到值守目录发。中转服务只用 `release -- relay-service` 部署（先问用户）。",

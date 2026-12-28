@@ -4,3 +4,6 @@ local.properties
 **/build/
 *.jks
 *.keystore
+/iosApp/Personal.xcconfig
+/iosApp/iosApp.xcodeproj/project.xcworkspace/
+xcuserdata/

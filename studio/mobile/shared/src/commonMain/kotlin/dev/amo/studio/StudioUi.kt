@@ -284,7 +284,7 @@ private fun taskTone(t: RemoteTask): Tone {
             state.peers.filter { it.role == "guest" }.forEach { p -> ListRow(p.name, "${if (p.online) "在线" else "离线"} · ${p.account}", if (p.online) Tone.Running else Tone.Quiet, tag = "peer-paired") { repo.selectPeer(p) } }
             Text("要配对的电脑", style = MaterialTheme.typography.labelSmall, color = c.dim, modifier = Modifier.padding(start = 16.dp, top = 12.dp))
             PairingList(state, repo)
-            // iOS: TestFlight updates the app; only its version is shown.
+            // iPhone installs are updated through Xcode.
             SectionHeader(if (repo.updatesSupported) "更新" else "版本")
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (repo.updatesSupported) UpdateSection(state.update, repo)

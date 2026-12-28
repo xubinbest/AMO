@@ -23,7 +23,7 @@ interface Platform {
     /** The account key at rest, with a key that never leaves the phone's keystore (Android Keystore, iOS Keychain). */
     fun encrypt(text: String): String
     fun decrypt(text: String): String
-    /** Updating the app by itself from the team server; null where the store does it (iOS: TestFlight). */
+    /** Updating the app by itself from the team server; null for local iPhone installs. */
     val updater: Updater?
 }
 

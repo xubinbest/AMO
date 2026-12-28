@@ -1,58 +1,18 @@
-# iOS 版 AMO Studio：方案
+# iOS 版 AMO Studio
 
-> 状态：进行中。第 0–2c 步做完；2d 在打包机的模拟器里能启动（只看了登录页）；签名和导出 ipa 11-03 在普通 SSH 下跑通。**等 App Store Connect API Key**（打包机 `~/.amo-ios/config` 两个 ID 空着、没有 .p8），之后 validate、问过用户再第一次上传 TestFlight，再在真机上走一遍、外网实测。打包机上 LaunchAgent 的残留还等用户点头删。还没发过版（`Version.xcconfig` 是 0.0.0，没有 `ios-v*` tag）。逐步的验证记录 2026-11-06 删掉了，原文见 git 历史（提交 f46907f2 之前的版本）。
+> 状态：进行中。工程已改为个人开发签名，待用真机验证安装、配对、会话和文件查看。安装步骤见 [移动版说明](../mobile/README.md)。
 
-目标：AMO Studio 手机端的 iOS 版，用 TestFlight 内部测试装到我们自己的设备上，**不上架 App Store**。功能范围跟 Android 版一样（`plans/done/android-studio.md`、`plans/done/android-mobile-redesign.md`、`mobile/README.md`）：登录，通过中转的 devices 协议和 Host 的 `rt.*` 命令连上电脑，查看和操作任务与会话（对话、审批、提问、停止、文件）。没有通知，也不在后台常驻。以后要一直更新，所以打包上传要有一套**从头到尾不用 AI 介入**的脚本流程（见「发布流程」）。
+## 个人安装（2026-12-17 用户决定）
 
-## 用户定的（2026-11-02）
+- 当前项目只用自己的 Apple 账号在 Xcode 里选 Personal Team，直接安装到 iOS 16 及以上的 iPhone。更新时从同一份工程重新运行。免费账号的描述文件有效期为 7 天。
+- `mobile/iosApp/Config.xcconfig` 对 Debug 和 Release 都使用自动开发签名。仓库不预设账号、证书编号或描述文件。可选的本地文件 `Personal.xcconfig` 只需设置自己的 `DEVELOPMENT_TEAM`，Git 忽略它。
+- Bundle ID 由 `dev.amo.studio.personal` 加所选个人账号的 Team ID 小写形式组成。同一账号的标识稳定，不同账号的应用分别安装。模拟器可不选账号。
+- 版本号和构建号在 `Version.xcconfig`。iOS 安装只在本机完成，`npm run release` 仅处理桌面工具和中转服务。
+- Xcode 的「Compile Kotlin」阶段从环境或 macOS 本机查找 JDK 21，通过 Gradle Wrapper 跑 `:shared:embedAndSignAppleFrameworkForXcode`，构建 Shared.framework 并拷贝 Compose 资源。Kotlin/Native 的 Release 链接需要更多内存，单次构建给 JVM 6 GB 堆并限制为两个 worker。Windows 跳过 iOS 目标。
 
-| 事 | 决定 |
-|---|---|
-| 分发 | TestFlight 内部测试，不走 Ad Hoc（打包机本来就走这条路） |
-| 代码路线 | **Kotlin Multiplatform + Compose Multiplatform**：协议层、数据层和界面跟 Android 共用，功能只改一处。动 Android 工程结构的部分，开工前先跟用户说清楚怎么拆。（12-08 用户定了以后手机改用和桌面同一套网页界面、`mobile/` 只留外壳：`plans/remote-machine.md`，待确认、没开工；它开工前这里照旧，签名和发布流程不受影响） |
-| 目录 | `studio/android` 改名为 `studio/mobile`（第 1 步已做） |
-| App 记录 | **已建好**（用户经日常维护会话转来）：App 名称 `AMOStudio`，Bundle ID **`com.gorilla.amo`**，Team ID `D39JR23NC7`，Apple ID（App 的编号）`6829620999`，描述文件 `AMOStudio_AppStore`。iOS 用这个 Bundle ID；Android 的 applicationId 仍是 `dev.amo.studio`，不改 |
-| 测试人员 | 先不管：先把包打好、传上 TestFlight，之后用户让 wunaiyu 邀请测试的人 |
-| 发布 | 接进 `npm run release`，新工具 id `ios`；Windows 通过 `ssh mac` 驱动打包机；不上 Jenkins。细节见「发布流程」 |
-| 上传凭据 | App Store Connect API Key（.p8），**只放在 Mac 上**（`~/.appstoreconnect/private_keys/`），Key ID 和 Issuer ID 放在 Mac 上的配置文件里；不进仓库，也不通过环境变量从 Windows 传。Key 由用户或 wunaiyu 在 App Store Connect 里生成（App Manager 权限） |
-| 打包机 | 装软件这类事用户自己能做主；到那一步时我先问一声 |
-| 钥匙串（11-03） | 只解锁 Jenkins 的 jenkins-build 钥匙串来签名（wunaiyu 在 SSH 下试过可行），见「发布流程 · 钥匙串」 |
+## 工程结构
 
-## 约束
-
-- 打包机（`ssh mac`）上的命令都用 `nice` 低优先级跑，避开 Unity 出包的时间。不改、不删、不新建证书；描述文件只用 `AMOStudio_AppStore`，不碰游戏的。
-- 上传构建、往打包机装东西之前，先问用户。在 App Store Connect 或开发者网站里不建、不改东西。
-- 第一次自动跑通之前，先在打包机上手动验证签名和导出（已做到 validate 之前）。
-
-## 打包机上和 iOS 有关的
-
-- macOS 27.0.1，arm64，Xcode 27.2（27B52），iOS SDK 和模拟器 SDK 27.2；48 GB 内存、15 核（2026-11-02 只读检查）。
-- 签名身份：`Apple Distribution: Wu Naiyu (D39JR23NC7)`、`Apple Development: Wu Naiyu (333GJH539J)`。
-- **`AMOStudio_AppStore` 已装好**（11-02，用户通过 RustDesk 在 Xcode 里下载）：App ID `D39JR23NC7.com.gorilla.amo`；App Store 类型（没有登记设备，`get-task-allow` false，`beta-reports-active` true，可以走 TestFlight）；里面的证书是 `Apple Distribution: Wu Naiyu (D39JR23NC7)`，打包机上有它的私钥；**2027-06-10 到期**。远程桌面用 RustDesk 直连 `172.16.8.85`（端口 21118），没有开 macOS 自带的屏幕共享。
-- JDK：11-02 装了 Temurin 21.0.13 在 `~/amo-ios-build/jdk`（用户级）。没有 xcodegen 和 tuist（工程是手写的 pbxproj）。
-- 11-02 装了 iOS 27.2 模拟器运行时（用户同意），有 iPhone 18 Pro 等设备。
-- **钥匙串**：搜索列表是 `jenkins-build.keychain-db` + `login.keychain-db`。分发证书和私钥在 **jenkins-build** 里（不在 login 里），这个钥匙串平时锁着，Jenkins（`homebrew.mxcl.jenkins-lts`，LaunchAgent，跑在桌面会话里）打包时自己解锁；私钥**导不出来**（用户 11-02 试过）。
-
-## 工程结构（KMP）
-
-```
-studio/mobile/
-  settings.gradle.kts           ← :app、:shared
-  shared/                       ← KMP 模块：android + iosArm64 + iosSimulatorArm64
-    src/commonMain/             ← 协议、模型、StudioRepository、HistoryCache、全部 Compose 界面、Markdown、主题、字体（composeResources）
-    src/androidMain/            ← Keystore、SharedPreferences、WebView、文件选取、AppUpdate
-    src/iosMain/                ← Keychain、NSUserDefaults、WKWebView、文件选取；MainViewController()
-    src/commonTest/             ← 不依赖平台的逻辑测试（从 androidTest 里挑出来）
-  app/                          ← Android 外壳（applicationId dev.amo.studio，APK 路径不变）
-  iosApp/                       ← iOS 外壳
-    iosApp.xcodeproj            ← 一个 target（产物 AMOStudio.app），Bundle ID com.gorilla.amo；链接静态框架 Shared；共享 scheme iosApp
-    iosApp/                     ← iOSApp.swift（SwiftUI 外壳）、Assets.xcassets（AppIcon）
-    Info.plist、Config.xcconfig ← 合进生成的 Info.plist 的几项；Bundle ID、Team、手动签名
-    Version.xcconfig            ← MARKETING_VERSION（release.mjs 改它）
-    CHANGELOG.md                ← iOS 的改动说明，「## 下一版」
-    build-on-mac.sh             ← 在打包机上跑的那一段（见「发布流程」）
-    make-icon.py                ← 画 AppIcon（按 design/icon/tools/studio.svg）
-```
+2026-11-02 决定用 Kotlin Multiplatform 和 Compose Multiplatform 共用 Android、iOS 的数据层和界面。代码在 `mobile/shared`，Android 和 iPhone 外壳分别在 `mobile/app` 和 `mobile/iosApp`。后续的界面统一方案见 [整机远程](remote-machine.md)。
 
 ### 第 2 步怎么拆（用户 11-02 确认了拆法）
 
@@ -65,7 +25,7 @@ studio/mobile/
 | 2c 文件 | `FileUi` 进 commonMain | HTML 预览和图片解码用 `expect/actual`（`HtmlView`、`decodeImage`）：Android 用 WebView 和 BitmapFactory，iOS 用 WKWebView 和 Skia |
 | 2d iOS | 加 `iosArm64`、`iosSimulatorArm64` 目标，写 iosMain，`MainViewController()` | 只能在 Mac 上编 |
 
-`AppUpdate`（Android 自更新）和 `MainActivity` 一直留在 Android 那边。iOS 靠 TestFlight 更新，设置页的「更新」在 iOS 上显示成「版本」和当前版本号。
+`AppUpdate`（Android 自更新）和 `MainActivity` 一直留在 Android 那边。iOS 用 Xcode 重新安装，设置页显示「版本」和当前版本号。
 
 ### 共用代码里的取舍（代码里不一定看得出来）
 
@@ -79,83 +39,9 @@ studio/mobile/
 ### iOS 这边的做法
 
 - iosMain：`IosPlatform.kt`（版本号读 Info.plist；文件放 Application Support；设置用 NSUserDefaults，草稿用 suite `chat-drafts`；Ktor Darwin 引擎，WebSocket 每 15 秒 ping；**账号密钥加密**：钥匙串里一把 EC 私钥（`dev.amo.studio.token`，`AfterFirstUnlockThisDeviceOnly`），ECIES + AES-GCM 加解密，设置里只存密文，跟 Android 的 Keystore 一个意思；没有自更新）、`FileViews.ios.kt`（WKWebView：非持久的数据存储，只放行页面本身和它的 #锚点，别的链接一律取消、交给 `localFileTarget`；没有 viewport 的报告补一个；图片用 Skia 解码，超大的缩小，规则跟 Android 一样）、`MainViewController.kt`（回到前台 refresh，进后台 persist）。
-- 只支持 iPhone、iOS 16 起。`Version.xcconfig` 的 `MARKETING_VERSION = 0.0.0`，第一次发布用 `--minor` 得到 0.1.0。
-- 构建阶段「Compile Kotlin」跑 `:shared:embedAndSignAppleFrameworkForXcode`，JAVA_HOME 从打包机的 `~/.amo-ios/config` 读。
-- Kotlin/Native 的 release 链接 2 GB 堆不够（GC 抖死），Mac 上的 Gradle 都在命令行带 `-Dorg.gradle.jvmargs=-Xmx6g`，不改 `gradle.properties`（Windows 不受影响），也不碰打包机的 `~/.gradle`（Unity 的 Gradle 在用）。
-- Windows 上 iOS 目标自动跳过（`gradle.properties` 的 `kotlin.native.ignoreDisabledTargets=true`）。
 
-## iOS 端要注意的
+## 真机验证
 
-- **明文 HTTP/WS**：现在的服务器地址是 `http://172.16.8.85:47120`（Android 靠 `usesCleartextTraffic="true"` 放行）。iOS 在 Info.plist 里配了 ATS 例外 `NSAllowsLocalNetworking`，不够的话加 `NSExceptionDomains`，要用真机试过才知道（**未验证**）。不能关证书校验。
-- **本地网络权限**：iOS 14 起，访问局域网地址要写 `NSLocalNetworkUsageDescription`，第一次连接时系统会弹窗。走 Tailscale（100.x）时会不会弹，**未验证**。
-- **Tailscale**：iOS 设备要在外网用，照现在 szk、al20 的办法，在这台电脑上给它加一条转发（先问用户）。
-- **后台**：iOS 进入后台不久就会挂起 App，WebSocket 会断。跟 Android 一样不做后台常驻，回到前台时重连并补拉历史。
-- **出口合规**：Info.plist 写 `ITSAppUsesNonExemptEncryption = NO`（只用系统自带的加密），这样每次上传不用回答出口合规问题。
-- **构建 90 天过期**：TestFlight 的构建 90 天后不能再装，到期前要重新发一次。
-
-## 发布流程（`npm run release -- ios`）
-
-要求：一条命令从头跑到尾，不用 AI 介入；只从提交过的 master 打包；每一步失败都停下，写清卡在哪一步，输出存日志。以后「自动打包」值守的 `auto --if-due` 也能带上它。
-
-### Windows 这边（`scripts/release.mjs` + `scripts/ios-release.mjs`）
-
-1. `release.mjs` 的 TARGETS 有 `ios`（没放进 `amo-tools.mjs`：那里是平台工具，别的脚本会遍历它）：
-   - 版本号：`mobile/iosApp/Version.xcconfig` 里的 `MARKETING_VERSION`；改动说明：`mobile/iosApp/CHANGELOG.md`；
-   - 算作它的改动：`studio/mobile/shared`、`studio/mobile/iosApp`、`studio/mobile` 下的 Gradle 文件和 `gradle/`；
-   - tag：`ios-v<版本>`。
-2. 跟其他工具一样：检查（在 master 上、要打包的部分没有未提交的改动——发 ios 时 `studio/mobile` 也算，「下一版」有内容）→ 测试 → 版本号 +1，「下一版」改成 `## <版本>（日期）` → 提交进 master → **打包上传**（下面）→ tag → 问题页标已发布。测试这一步叫「移动端测试」：`mobile/build.ps1 -Tasks :shared:testAndroidHostTest,:app:assembleDebug`；只发 ios 时不跑 npm 的类型检查和单测。iOS 编译放在打包机上，那一步就是检查。没有 tag 之前 `due` 不会列它，所以第一次要手动 `npm run release -- ios --minor`（问过用户）。打包机正忙时这次算「没发出去」，不写失败记录，下次 `release ios` 补发（版本号不再加）。
-3. 打包上传（`ios-release.mjs`）：
-   - **构建号**（CFBundleVersion）自动生成：这次提交在 master 上的提交数（`git rev-list --count <提交>`），只增不减，也能反查是哪个提交。不用手填。
-   - **把代码送到打包机**：`git archive <提交> studio/mobile` 通过 ssh 直接解到 `~/amo-ios-build/src/<短提交号>/`。用的是提交里的内容，不是磁盘上的，也不依赖打包机能访问 GitHub。
-   - 通过 ssh 直接跑 `nice -n 10 bash build-on-mac.sh <源码目录> <版本> <构建号>`，输出实时打印，退出码照传（11 = 打包机正忙，10+N = 停在第 N 步）。不经 LaunchAgent：解锁过的 jenkins-build 在 SSH 下就能签。
-   - 打包机上的日志拷回本机 `studio/release/ios/<版本>-<构建号>/`（`release/` 已被 gitignore 忽略），失败时打印「iOS 打包停在第 N 步「…」」和日志的最后 40 行。
-
-### 打包机这边（`mobile/iosApp/build-on-mac.sh`，跟着仓库走）
-
-每一步一份日志，放在 `~/amo-ios-build/logs/<版本>-<构建号>/NN-<步骤>.log`；任何一步非 0 退出就停下，用不同的退出码表示停在哪一步。
-
-| 步 | 做什么 | 失败时 |
-|---|---|---|
-| 1 忙不忙 | 有 Unity 在跑 `-batchmode`，或者有别的 `xcodebuild` 在跑，就不开始 | 「打包机正忙」，退出；`auto` 下次再试 |
-| 2 配置 | 读 `~/.amo-ios/config`（`ASC_KEY_ID`、`ASC_ISSUER_ID`、`JAVA_HOME`），检查 `.p8` 文件、描述文件、签名身份都在；解锁 jenkins-build | 写清缺哪一样 |
-| 3 KMP | `./gradlew :shared:linkReleaseFrameworkIosArm64`（`--no-daemon`、最多 2 个 worker、`-Xmx6g`）；archive 里的构建阶段再跑一次时是 up-to-date | Gradle 日志 |
-| 4 archive | `xcodebuild archive … CODE_SIGNING_ALLOWED=NO`（先不签），`MARKETING_VERSION`、`CURRENT_PROJECT_VERSION` 由参数传入，DerivedData 放在这次的目录里 | xcodebuild 日志 |
-| 5 签名、打 ipa | 自己做 Xcode 导出做的事：拷出 `.app`，放进描述文件，按描述文件写 entitlements（application-identifier、team-identifier、get-task-allow=false、beta-reports-active=true），`codesign --keychain <钥匙串> --sign <SHA1>`，`codesign --verify --strict`，zip 成 `Payload/` 的 `.ipa`。不用 `-exportArchive`：当初是为不在搜索列表里的 iOS 自己的钥匙串写的；改用 jenkins-build（在搜索列表里）以后，自己签也照样能用，就没换 | codesign 日志 |
-| 6 校验 | `xcrun altool --validate-app -f <ipa> -t ios --apiKey … --apiIssuer …` | 苹果返回的错误 |
-| 7 上传 | `xcrun altool --upload-app`（同样的参数）；altool 在 Xcode 27 里不能用时改用 `iTMSTransporter`，手动验证时确定用哪个 | 同上 |
-| 8 清理 | 源码和 DerivedData 只留最近 3 次，日志留 20 次 | 不算失败 |
-
-Mac 上的配置文件 `~/.amo-ios/config`（权限 600，不进仓库）只放 Key ID、Issuer ID 和 JDK 路径。`.p8` 放在 altool 默认会去找的 `~/.appstoreconnect/private_keys/AuthKey_<KeyID>.p8`。altool 的命令行只带 Key ID 和 Issuer ID，不带 key 的内容。
-
-### 钥匙串（11-03 定：只解锁 jenkins-build）
-
-分发证书 `Apple Distribution: Wu Naiyu (D39JR23NC7)` 和私钥在 Jenkins 的 `~/Library/Keychains/jenkins-build.keychain-db` 里，私钥导不出来。SSH 下直接签会报 `errSecInternalComponent`，先解锁 jenkins-build 再签就成功，不用改私钥的访问权限。`build-on-mac.sh` 照 Jenkins 自己的 `~/.jenkins/bin/xcodebuild` 的做法：读 `~/.jenkins/secrets/build-keychain-password` 解锁它（第 2 步，第 5 步签名前再解锁一次），再用 `codesign --keychain` 指定它签。
-
-- **不改的**：钥匙串的内容、搜索列表、自动上锁设置、私钥的访问权限（partition list）都不动；密码不复制到别处。
-- **只解锁、不锁回去**：Jenkins 也从不锁回去，所以两边不会在对方签名时把钥匙串锁上。第 1 步遇到 Unity 出包或别的 `xcodebuild` 在跑就不开始。
-- **会断的情况**：有人改了 jenkins-build 的密码，或者换了密码文件的位置，iOS 打包会停在第 2 步「解不开 …」，不影响 Jenkins。证书到期（2027-06-10）或被吊销时，iOS 和游戏一起受影响。
-
-11-02 试过、后来放弃的：在桌面会话里经 LaunchAgent `com.amo.ios-build` 跑（会弹窗要 jenkins-build 的密码，用户不想动 jenkins-build 的设置），以及 iOS 自己的钥匙串 `setup-keychain.sh`（私钥导不出来，走不通）。这两套代码 11-03 已删。打包机上 LaunchAgent 的残留（`~/Library/LaunchAgents/com.amo.ios-build.plist`、`~/amo-ios-build/agent`、`queue`、`jobs`）**还没卸**：自动审批拦下了删除，等用户点头。卸的命令：`launchctl bootout gui/$(id -u)/com.amo.ios-build`，再删上面这几样。
-
-## 步骤
-
-| 步 | 内容 | 状态 |
-|---|---|---|
-| 0 | 打包机上空的 SwiftUI 工程只编不签，确认工具链 | ✓ 11-02 |
-| 1 | `android/` 改名 `mobile/`，改成 KMP 结构，Android 测试不变 | ✓ 11-02 |
-| 2a | 数据层进 commonMain | ✓ 11-02 |
-| 2b–2c | 界面、文件查看进 commonMain | ✓ 11-02 |
-| 2d | 加 iOS 目标、iosMain、iosApp；在 iOS 模拟器上跑通并截图 | ◐ 模拟器里能启动、登录页正常；登录后的页面没看（模拟器连不到这台电脑上的测试夹具：要么在 Mac 上跑夹具，要么等 TestFlight 装到真机上用自己的账号看）；WKWebView 的拦截、钥匙串加解密、Darwin 的 WebSocket ping 都没在运行时试过 |
-| 3 | 手动验证签名、导出、validate | ◐ 签名、导出 ipa 11-03 在 SSH 下跑通并核对过；validate 等 API Key |
-| 4 | `ios` 接进 `npm run release` | ◐ 脚本写完、单测过、`due` 和 dry-run 试过；整条还没跑过（要等 API Key，而且会上传） |
-| 5 | 问过用户后第一次上传（`npm run release -- ios --minor`）；用户的设备通过 TestFlight 装上，Wi-Fi 下跑一次完整的对话、审批和文件查看 | ○ |
-| 6 | 外网（Tailscale）实测；`auto --if-due` 带上 ios | ○ |
-
-## Mac 能不能打 Android 包
-
-能。改成 KMP 之后还是同一个 Gradle 工程，Mac 上装了 JDK 和 Android SDK 就能打 APK；iOS 部分只能在 Mac 上编。现在 Windows 上打 Android 很顺，所以不急着在 Mac 上装 Android SDK。
-
-## 待定
-
-- altool 还是 iTMSTransporter（手动验证时定）。
-- Android 要不要也接进 `npm run release`（现在走 `relay-mac.mjs android-publish`）。不在这次的范围里。
+- 在自己的 iPhone 上安装，检查本地网络权限提示、连接中转、登录、配对、任务和会话、审批、提问和文件预览。
+- 检查本机钥匙串保存的登录状态、切回前台后的 WebSocket 重连以及 WKWebView 对外部资源的拦截。应用不提供后台常驻或消息推送。
+- `Info.plist` 配置了 `NSAllowsLocalNetworking` 和 `NSLocalNetworkUsageDescription`。局域网和 Tailscale 下的可达性需分别验证，保留 TLS 证书校验。

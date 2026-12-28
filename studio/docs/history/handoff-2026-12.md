@@ -53,7 +53,7 @@
 | 中转「传文件」 | 11-23 做完（`plans/done/relay-file-transfer.md`）：服务 + 界面随中转服务发、外壳随 AMO 中转桌面程序发（版本见各自 `CHANGELOG.md`）。自动测试是本机的单测和三个客户端的 e2e；两台真电脑之间、经 Mac 上的服务传大文件、真实断网续传都还没试过，等用户用 |
 | 远程会话 | 功能都在 master、已发布（`plans/done/remote-session.md`、`plans/done/remote-page-and-new-task.md`；11-06 加了远程任务页的被控端额度）。等用户用两台真电脑验收；会话级授权、模型细到型号、远程权限上限等用户 10-29 定先不做。12-08 谈了以后的方向「整机远程」（同账号的设备经中转直接用这台的 Host 接口，手机改用同一套界面）：`plans/remote-machine.md`，待确认、没开工 |
 | Android Studio | 工程在 `mobile/`（KMP：`shared` + `app`），调试 APK 在 `mobile/out/`。真实手机和 Tailscale 实网没测（`plans/done/android-studio.md`） |
-| iOS Studio | `plans/ios.md`：签名 11-03 通了（jenkins-build 钥匙串），**等 App Store Connect API Key**（打包机 `~/.amo-ios/config` 两个 ID 空着、没有 .p8），之后 validate、问过用户再第一次上传。打包机上 LaunchAgent `com.amo.ios-build` 的残留没卸（等用户点头删 Mac 上的文件） |
+| iOS Studio | 当时还未完成真机安装验证。 |
 | AMO 平台 | 方案 `plans/amo-lan-platform.md`。11-03 的「用完整包更新」还没在用户机器上真点过（11-04 时）。11-06 起清单带更新记录（`history`）；便签、Reviewer、中转要等各自下次发布才有完整历史。展示站统一的更新记录页没做 |
 | @ 子会话 | 11-05 合进 master。没验证：真 Claude 开 Fast、真模型会不会照着带 `setup`（`plans/done/subsession-mention-2026-11-05.md`） |
 | 以后推进 | 谈过、现在不做的在 `plans/later/`（`README.md` 有清单）：教程第 2、5 章和产品内引导、文件快传、画布工作流、全景和三层架构（`userlayer/`）、agent 协作方向，以及几件用户定了以后再说的小事 |

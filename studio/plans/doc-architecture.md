@@ -72,7 +72,7 @@
 | `amo-lan-platform.md` | 进行中（长期有效的平台方案）。没做：工具读 `updates.json` 在设置旁亮点和「更新」页（AGENTS.md 第 3 条写的，代码里还没有）；中转改用已装的 Reviewer |
 | `release.md`、`maintenance.md` | 进行中（长期有效的发布规则；遗留小问题的记录） |
 | `host-structure.md` | 进行中：剩一组 feature 环、8b 留下的 19 处请求体 `as never`、8d 没开工 |
-| `ios.md` | 进行中：等 App Store Connect API Key |
+| `ios.md` | 进行中：个人签名安装，待真机验证 |
 | `issues.md` | 做完，但留在原地：它也是值守的设计文档，值守还在用 |
 | `doc-architecture.md` | 这一份 |
 | `later/tutorial-onboarding.md`、`later/lan-file-transfer.md`、`later/canvas-workflow.md` | 以后推进（用户审时定：暂时先不做，作为后续推进内容），清单在 `later/README.md` |
