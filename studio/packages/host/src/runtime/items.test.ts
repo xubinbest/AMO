@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyCommand, countDiff, unwrapShell, fileDiff, shortPath, tail, textDiff } from "./items.js";
+import { classifyCommand, commandSummary, countDiff, fileDiff, shortPath, stripEnvPrefix, tail, textDiff, TOOL_SUMMARY_LIMIT, unwrapShell } from "./items.js";
 
 describe("classifyCommand", () => {
   it("recognises simple reads, searches and listings", () => {
@@ -29,6 +29,31 @@ describe("classifyCommand", () => {
     expect(classifyCommand("type a.txt > b.txt")).toBeNull();
     expect(classifyCommand("cat")).toBeNull();
     expect(classifyCommand("cmd /c echo 3 passed")).toBeNull();
+  });
+
+  it("strips routine leading env assignments for summaries and classification", () => {
+    const tmp = "export TMPDIR=/Volumes/Data/AIData/AMO/tmp TMP=/Volumes/Data/AIData/AMO/tmp TEMP=/Volumes/Data/AIData/AMO/tmp";
+    expect(stripEnvPrefix(`${tmp}; sips -g pixelWidth art/1030702.png`)).toBe("sips -g pixelWidth art/1030702.png");
+    expect(stripEnvPrefix(`${tmp}/; export QA="/Volumes/Data/tasks/a" NODE_PATH="/Volumes/Data/nm"; sed -n '1,40p' src/a.ts`)).toBe("sed -n '1,40p' src/a.ts");
+    expect(classifyCommand(`${tmp}; sed -n '1,40p' src/a.ts`)).toEqual({ kind: "read", target: "src/a.ts" });
+    expect(classifyCommand("TMPDIR=/tmp rg -n 'retry' src")).toEqual({ kind: "search", target: "retry · src" });
+    expect(stripEnvPrefix("C=/work/client B=/work/battle; git status --short")).toBe("git status --short");
+  });
+
+  it("keeps command substitutions, execution-altering env vars, and standalone exports", () => {
+    expect(stripEnvPrefix("export FOO=bar")).toBe("export FOO=bar");
+    expect(stripEnvPrefix("export FOO=$(whoami); ls")).toBe("export FOO=$(whoami); ls");
+    expect(stripEnvPrefix('export FOO="`id`"; ls')).toBe('export FOO="`id`"; ls');
+    expect(stripEnvPrefix("export PATH=/tmp/bin:$PATH; ls")).toBe("export PATH=/tmp/bin:$PATH; ls");
+    expect(classifyCommand("DYLD_INSERT_LIBRARIES=/tmp/a.dylib ls")).toBeNull();
+    expect(classifyCommand("NODE_OPTIONS='--require /tmp/x.js' cat a.txt")).toBeNull();
+  });
+
+  it("caps huge one-line command summaries without backtracking", () => {
+    const huge = `export TMPDIR=/Volumes/Data/AIData/AMO/tmp; printf '%s' '${"A".repeat(110_000)}'|base64 -D > out.png`;
+    const summary = commandSummary(huge);
+    expect(summary.startsWith("printf '%s' 'AAAA")).toBe(true);
+    expect(summary.length).toBe(TOOL_SUMMARY_LIMIT + 1);
   });
 });
 

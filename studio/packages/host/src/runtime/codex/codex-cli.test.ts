@@ -175,4 +175,14 @@ describe("Codex CLI helpers", () => {
     expect(describeTool({ type: "sleep", id: "x", durationMs: 1500 }, undefined, false).status).toBe("running");
     expect(describeTool({ type: "sleep", id: "x", durationMs: 1500 }, undefined, true)).toMatchObject({ status: "completed", summary: "等待 2 秒", durationMs: 1500 });
   });
+
+  it("strips leading env exports from shell summaries and truncates huge command inputs", () => {
+    const command = `export TMPDIR=/Volumes/Data/AIData/AMO/tmp TMP=/Volumes/Data/AIData/AMO/tmp; printf '%s' '${"B".repeat(20_000)}'|base64 -D > a.png`;
+    const row = describeTool({ type: "commandExecution", id: "x", command, status: "completed" }, "/work", true);
+    expect(row.kind).toBe("command");
+    expect(row.summary.startsWith("printf '%s' 'BBBB")).toBe(true);
+    expect(row.summary.length).toBe(401);
+    expect(row.input?.startsWith("export TMPDIR=/Volumes/Data/AIData/AMO/tmp")).toBe(true);
+    expect(row.input?.length).toBe(8_002);
+  });
 });

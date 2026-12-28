@@ -3,7 +3,7 @@ import type { ApprovalKind, FileDiff, Id, PermissionShell, SessionItem, ToolFiel
 import type { DshTurnStats } from "./session-log.js";
 import { newId } from "../../store/store.js";
 import type { RuntimeCore } from "../runtime.js";
-import { classifyCommand, fileDiff, formatInput, head, shortPath, tail, textDiff } from "../items.js";
+import { classifyCommand, commandSummary, fileDiff, formatInput, head, shortPath, tail, textDiff } from "../items.js";
 import { DSH_MCP_PREFIX, DSH_SEND_MESSAGE, DSH_SHELL_TOOLS, DSH_SUBAGENT_TOOLS } from "./install.js";
 import type { DshSubagents } from "./subagents.js";
 
@@ -254,7 +254,7 @@ export function describeDshTool(name: string, rawInput: unknown, cwd: string | u
     const command = str(input.command) || (typeof rawInput === "string" ? rawInput : "");
     const guess = classifyCommand(command);
     const kind: ToolKind = guess?.kind ?? "command";
-    return { name: "shell", kind, summary: guess ? (guess.kind === "search" ? guess.target : shortPath(guess.target, cwd)) : str(input.description) && !command ? str(input.description) : command, input: head(command) };
+    return { name: "shell", kind, summary: guess ? (guess.kind === "search" ? guess.target : shortPath(guess.target, cwd)) : str(input.description) && !command ? str(input.description) : commandSummary(command), input: head(command) };
   }
   if (name.startsWith(DSH_MCP_PREFIX)) {
     const [, server = "", tool = name] = name.split("__");

@@ -1,5 +1,5 @@
 import type { QuestionPrompt, ToolFields } from "@amo-studio/protocol";
-import { classifyCommand, fileDiff, formatInput, shortPath, textDiff } from "../items.js";
+import { classifyCommand, commandSummary, fileDiff, formatInput, head, shortPath, textDiff } from "../items.js";
 
 // Reading Claude Code's tool calls and results into Studio's rows (stage 16 split out of claude-runtime.ts).
 
@@ -23,8 +23,8 @@ export function describeToolUse(name: string, input: Record<string, unknown>, cw
     case "PowerShell": {
       const command = str(input.command);
       const guess = classifyCommand(command);
-      const summary = guess ? (guess.kind === "search" ? guess.target : shortPath(guess.target, cwd)) : command;
-      return { name: "shell", kind: guess?.kind ?? "command", summary, input: command, ...(cwd ? { cwd } : {}) };
+      const summary = guess ? (guess.kind === "search" ? guess.target : shortPath(guess.target, cwd)) : commandSummary(command);
+      return { name: "shell", kind: guess?.kind ?? "command", summary, input: head(command), ...(cwd ? { cwd } : {}) };
     }
     case "Edit": {
       const diff = textDiff(str(input.old_string), str(input.new_string));

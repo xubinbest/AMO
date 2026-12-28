@@ -6,6 +6,8 @@ import type { FileDiff, MessageImage, SessionItem, UserDelivery } from "@amo-stu
 export const TOOL_OUTPUT_LIMIT = 20_000;
 /** Arguments shown for a tool call. */
 export const TOOL_INPUT_LIMIT = 8_000;
+/** Single-line summary kept on a tool row. */
+export const TOOL_SUMMARY_LIMIT = 400;
 /** A file diff kept on an edit item. */
 export const DIFF_LIMIT = 40_000;
 
@@ -15,6 +17,10 @@ export function tail(text: string, limit = TOOL_OUTPUT_LIMIT): string {
 
 export function head(text: string, limit = TOOL_INPUT_LIMIT): string {
   return text.length > limit ? `${text.slice(0, limit)}\n…` : text;
+}
+
+export function summaryHead(text: string, limit = TOOL_SUMMARY_LIMIT): string {
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }
 
 /** A path as shown in a row: relative to the session's folder when inside it. */
@@ -76,12 +82,125 @@ export function unwrapShell(command: string): string {
   return wrapped ? wrapped[1]!.trim().replace(/^(["'])([\s\S]*)\1$/, "$2") : cmd;
 }
 
+const SENSITIVE_ENV = /^(?:PATH|IFS|ENV|BASH_ENV|ZDOTDIR|LD_.*|DYLD_.*|NODE_OPTIONS|PYTHON(?:PATH|STARTUP)|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS)$/i;
+
+const isIdentStart = (ch: string) => (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch === "_";
+const isIdentChar = (ch: string) => isIdentStart(ch) || (ch >= "0" && ch <= "9");
+const isSpace = (ch: string) => ch === " " || ch === "\t";
+
+/**
+ * Strips leading environment assignments (`export TMPDIR=… TMP=…; cmd`, `A=1 B=2 cmd`) that hold no command
+ * substitution and touch no execution-hijacking variables (PATH, DYLD_*, NODE_OPTIONS, …). Linear scan of the prefix
+ * only so 100 KB one-liners never backtrack.
+ */
+export function stripEnvPrefix(command: string): string {
+  let pos = 0;
+  const len = command.length;
+  while (pos < len) {
+    let i = pos;
+    while (i < len && (isSpace(command[i]!) || command[i] === "\r" || command[i] === "\n")) i++;
+    let exported = false;
+    if (command.startsWith("export", i) && i + 6 < len && isSpace(command[i + 6]!)) {
+      exported = true;
+      i += 6;
+      while (i < len && isSpace(command[i]!)) i++;
+    }
+    let count = 0;
+    let ok = true;
+    while (i < len && isIdentStart(command[i]!)) {
+      const nameStart = i;
+      while (i < len && isIdentChar(command[i]!)) i++;
+      if (command[i] !== "=") {
+        if (exported || count === 0) ok = false;
+        else i = nameStart;
+        break;
+      }
+      if (SENSITIVE_ENV.test(command.slice(nameStart, i))) {
+        ok = false;
+        break;
+      }
+      i++;
+      while (i < len) {
+        const c = command[i]!;
+        if (isSpace(c) || c === "\r" || c === "\n" || c === ";" || c === "|" || c === "&" || c === "<" || c === ">" || c === "(" || c === ")") break;
+        if (c === "`" || (c === "$" && command[i + 1] === "(")) {
+          ok = false;
+          break;
+        }
+        if (c === "'") {
+          const close = command.indexOf("'", i + 1);
+          if (close === -1) {
+            ok = false;
+            break;
+          }
+          i = close + 1;
+          continue;
+        }
+        if (c === '"') {
+          i++;
+          let closed = false;
+          while (i < len) {
+            const q = command[i]!;
+            if (q === "\\") {
+              i += 2;
+              continue;
+            }
+            if (q === "`" || (q === "$" && command[i + 1] === "(")) {
+              ok = false;
+              break;
+            }
+            if (q === '"') {
+              i++;
+              closed = true;
+              break;
+            }
+            i++;
+          }
+          if (!ok || !closed) {
+            ok = false;
+            break;
+          }
+          continue;
+        }
+        if (c === "\\") {
+          i += 2;
+          continue;
+        }
+        i++;
+      }
+      if (!ok) break;
+      count++;
+      while (i < len && isSpace(command[i]!)) i++;
+    }
+    if (!ok || count === 0) break;
+    if (command[i] === ";" || command[i] === "\n" || command[i] === "\r") {
+      i++;
+    } else if (command[i] === "&" && command[i + 1] === "&") {
+      i += 2;
+    } else if (!exported && i < len && !/[|&<>()]/.test(command[i]!)) {
+      pos = i;
+      break;
+    } else {
+      break;
+    }
+    while (i < len && (isSpace(command[i]!) || command[i] === "\r" || command[i] === "\n")) i++;
+    if (i >= len) break;
+    pos = i;
+  }
+  return pos > 0 ? command.slice(pos) : command;
+}
+
+/** One-line summary of a shell command: routine env prefix stripped, capped for storage and display. */
+export function commandSummary(command: string): string {
+  return summaryHead(stripEnvPrefix(command));
+}
+
 /**
  * What a shell command does, when it is one simple read, search or listing (as Codex's commandActions say on Unix;
  * on Windows they come back "unknown"). Pipelines, chains and redirects stay plain commands.
  */
 export function classifyCommand(command: string): { kind: "read" | "search" | "list"; target: string } | null {
-  const cmd = unwrapShell(command);
+  const cmd = stripEnvPrefix(unwrapShell(command));
   if (!cmd || /[|;&<>`]|\$\(/.test(cmd)) return null;
   const [head, ...args] = words(cmd);
   if (!head) return null;

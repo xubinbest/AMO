@@ -1,5 +1,5 @@
 import type { QuestionPrompt, ToolFields, ToolKind, ToolStatus, TurnUsage } from "@amo-studio/protocol";
-import { classifyCommand, contentText, fileDiff, formatInput, shortPath, tail, unwrapShell } from "../items.js";
+import { classifyCommand, commandSummary, contentText, fileDiff, formatInput, head, shortPath, summaryHead, tail, unwrapShell } from "../items.js";
 
 // Codex's items as Studio's rows (stage 16 split out of codex-runtime.ts): tool calls, automatic reviews, plans, the
 // questions of request_user_input, and a turn's token usage.
@@ -99,17 +99,17 @@ export function describeTool(item: CodexItem, workspace?: string, done = true): 
         only?.type === "read"
           ? shortPath(only.path, base)
           : only?.type === "search"
-            ? [only.query, only.path ? shortPath(only.path, base) : null].filter(Boolean).join(" · ") || only.command
+            ? [only.query, only.path ? shortPath(only.path, base) : null].filter(Boolean).join(" · ") || commandSummary(only.command)
             : only?.type === "listFiles"
               ? only.path ? shortPath(only.path, base) : "."
               : guess
                 ? guess.kind === "search" ? guess.target : shortPath(guess.target, base)
-                : inner;
+                : commandSummary(inner);
       return {
         name: "shell",
         kind,
         summary,
-        input: inner,
+        input: head(inner),
         ...(item.aggregatedOutput ? { detail: tail(item.aggregatedOutput) } : {}),
         ...(item.exitCode != null ? { exitCode: item.exitCode } : {}),
         ...(item.cwd ? { cwd: item.cwd } : {}),
@@ -219,11 +219,12 @@ export function describeReview(r: CodexReview, workspace?: string): ToolFields {
               : (a.reason ?? a.type);
   const status = r.review.status;
   const verdict = [VERDICT[status] ?? status, r.review.riskLevel ? RISK[r.review.riskLevel] ?? r.review.riskLevel : null].filter(Boolean).join(" · ");
+  const shown = a.type === "command" ? commandSummary(what) : summaryHead(what);
   return {
     name: "auto_review",
     kind: "review",
-    summary: what ? `${verdict} · ${what}` : verdict,
-    input: what,
+    summary: shown ? `${verdict} · ${shown}` : verdict,
+    input: head(what),
     ...(r.review.rationale ? { detail: r.review.rationale } : {}),
     ...(r.completedAtMs ? { durationMs: r.completedAtMs - r.startedAtMs } : {}),
     status: status === "inProgress" ? "running" : status === "approved" ? "completed" : status === "denied" ? "declined" : "failed",

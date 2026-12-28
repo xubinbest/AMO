@@ -1,7 +1,7 @@
 import type { ApprovalKind, FileDiff, Id, SessionItem, ToolFields, ToolKind, ToolStatus } from "@amo-studio/protocol";
 import { newId } from "../../store/store.js";
 import type { RuntimeCore } from "../runtime.js";
-import { classifyCommand, fileDiff, formatInput, head, shortPath, tail, textDiff } from "../items.js";
+import { classifyCommand, commandSummary, fileDiff, formatInput, head, shortPath, summaryHead, tail, textDiff } from "../items.js";
 import { isQuotaWarning, turnUsage, type AcpTurnUsage } from "./usage.js";
 import { isSignInWarning } from "./signin.js";
 
@@ -320,7 +320,7 @@ export function describeAcpTool(u: Pick<AcpUpdate, "kind" | "title" | "locations
       const command = commandOf(input, title);
       const guess = classifyCommand(command);
       const kind: ToolKind = guess?.kind ?? "command";
-      return { name: "shell", kind, summary: guess ? (guess.kind === "search" ? guess.target : shortPath(guess.target, cwd)) : command || title, input: head(command) };
+      return { name: "shell", kind, summary: guess ? (guess.kind === "search" ? guess.target : shortPath(guess.target, cwd)) : commandSummary(command) || summaryHead(title), input: head(command) };
     }
     case "read":
       return { name, kind: "read", summary: shown || title || "读取", ...withInput };
