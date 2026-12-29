@@ -6,7 +6,6 @@ import { useHostState } from "../host/useHostState.js";
 import { openInEditor, revealInExplorer, type FileRef } from "../lib/openin.js";
 import { showToast } from "../lib/toast.js";
 import { MarkTag } from "../lib/MarkTag.js";
-import { useFitWidth } from "../lib/fitWidth.js";
 import { FileContent, isHtmlText, isMarkdownText, RenderedToggle, useFilePreview } from "../files/FilePreview.js";
 import { useVsCode } from "../files/FileLinks.js";
 import { fileName, folderOf } from "../files/paths.js";
@@ -22,11 +21,11 @@ import { RenderedReview } from "./RenderedReview.js";
 import { isAbsolute, linesLabel, parseViewerHash, projectOf, type ViewerMode, type ViewerTarget } from "./logic.js";
 import { fromAi, offer } from "./offer.js";
 import { sessionLabel, windowTitle } from "./owner.js";
-import { OfferBar, PinButtons, SessionTag } from "./ViewerParts.js";
+import { OfferBar, PinButtons, SessionTag, ViewerHead } from "./ViewerParts.js";
 import { PackViewer } from "../viewpacks/PackViewer.js";
 import { RemoteViewer, type RemoteShown } from "./RemoteViewer.js";
 import { RemoteReviewProvider, RemoteReviewScope, remoteViewLink, remoteWorkspace, type RemoteReview } from "../remote/reviewer.js";
-import { TitleMark, WindowControls, WindowPlaceholder } from "../shell/WindowControls.js";
+import { WindowPlaceholder } from "../shell/WindowControls.js";
 
 // The viewer window (查看器, stage 13; #viewer?path=…): a file opened from a conversation, a mark or a Review, in one
 // of two modes. 文件: the file as it is now (code coloured, the asked line or range marked and scrolled to; Markdown
@@ -114,8 +113,6 @@ function ViewerPage({ link, state, target, remote }: { link: HostLink; state: St
   const [rendered, setRendered] = useState(!target.line);
   const [reload, setReload] = useState(0);
   const [copied, setCopied] = useState(false);
-  const head = useRef<HTMLElement>(null);
-  useFitWidth(head);
 
   // r 重新载入 in 文件 mode, as 刷新 in Git Review (2026-10-23; 改动 has Git Review's own keys).
   useEffect(() => {
@@ -185,9 +182,7 @@ function ViewerPage({ link, state, target, remote }: { link: HostLink; state: St
 
   return (
     <div className="vw-app" data-testid="viewer" data-mode={mode}>
-      {/* The window's title bar (2026-10-29): it drags the window and ends with the window buttons. */}
-      <header className="vw-head titlebar" ref={head}>
-        <TitleMark />
+      <ViewerHead>
         {back && (
           <button type="button" className="btn-ghost small vw-back" title="返回上一个文件（Alt+←）" aria-label="返回上一个文件" onClick={() => goBack()} data-testid="viewer-back">
             ←
@@ -281,9 +276,7 @@ function ViewerPage({ link, state, target, remote }: { link: HostLink; state: St
           )}
           <PinButtons what="点开的文件" />
         </div>
-        {/* 2026-10-31, 问题 #3: 固定 is called 锁定 now, and 置顶 sits left of 最小化. */}
-        <WindowControls pin />
-      </header>
+      </ViewerHead>
       {remote?.stale && (
         <div className="vw-stale" role="status" data-testid="viewer-remote-stale">
           {remote.stale}

@@ -1,14 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { inAmo } from "../lib/where.js";
 
-// The windows have no system title bar (the workbench since stage 9; 书签, the 画布小窗, Git Review and the viewer since
-// 2026-10-29, the user: all in AMO's style): a row of the page is the title bar — it drags the window (`.titlebar`,
-// shell.css), its buttons and fields stay clickable — and ends with these buttons. In a plain browser (no
-// window.amo.windowControls) there is nothing to draw: the browser has its own.
+// For windows without a system title bar, a row of the page drags the window (`.titlebar`, shell.css) and ends
+// with these buttons. The Mac viewer keeps only 置顶 in its toolbar, even while switching files or loading a pack.
 
 /** The page draws the window's title bar (Electron with the window buttons). */
 export function ownTitleBar(): boolean {
-  return !!window.amo?.windowControls;
+  const api = window.amo?.windowControls;
+  return !!api && !api.nativeTitleBar;
 }
 
 /** The program's mark at the left of a title bar: AMO Studio's, or the AMO Reviewer's when it runs alone. */
@@ -29,17 +28,11 @@ export function TitleMark() {
  */
 export function WindowControls({ maximize = true, closeTitle = "关闭", pin = false }: { maximize?: boolean; closeTitle?: string; pin?: boolean }) {
   const api = window.amo?.windowControls;
-  const [maximized, setMaximized] = useState(false);
   const [onTop, setOnTop] = useState(false);
-  useEffect(() => {
-    if (!api || !maximize) return;
-    void api.isMaximized().then(setMaximized);
-    return api.onMaximized(setMaximized);
-  }, [api, maximize]);
   useEffect(() => {
     if (pin) void api?.onTop?.().then(setOnTop);
   }, [api, pin]);
-  if (!api) return null;
+  if (!api || (api.nativeTitleBar && !(pin && api.onTop))) return null;
   return (
     <div className="win-controls" role="group" aria-label="窗口" data-testid="win-controls">
       {pin && api.onTop && (
@@ -58,6 +51,21 @@ export function WindowControls({ maximize = true, closeTitle = "关闭", pin = f
           </svg>
         </button>
       )}
+      {!api.nativeTitleBar && <WindowButtons maximize={maximize} closeTitle={closeTitle} />}
+    </div>
+  );
+}
+
+function WindowButtons({ maximize, closeTitle }: { maximize: boolean; closeTitle: string }) {
+  const api = window.amo!.windowControls!;
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    if (!maximize) return;
+    void api.isMaximized().then(setMaximized);
+    return api.onMaximized(setMaximized);
+  }, [api, maximize]);
+  return (
+    <>
       <button type="button" className="win-btn" aria-label="最小化" title="最小化" onClick={api.minimize}>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M0.5 5.5 H9.5" />
@@ -75,7 +83,7 @@ export function WindowControls({ maximize = true, closeTitle = "关闭", pin = f
           <path d="M0.5 0.5 L9.5 9.5 M9.5 0.5 L0.5 9.5" />
         </svg>
       </button>
-    </div>
+    </>
   );
 }
 

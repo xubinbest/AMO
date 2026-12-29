@@ -49,7 +49,8 @@ function note(win: BrowserWindow, what: unknown): void {
 export function showNew(win: BrowserWindow, background: boolean, testMode: boolean): void {
   if (testMode) {
     note(win, arrival({ background, isNew: true, focused: false }));
-    win.once("ready-to-show", () => win.showInactive());
+    // AppKit moves off-screen windows back onto the desktop. Keep them hidden as for the Mac workbench.
+    if (process.platform !== "darwin") win.once("ready-to-show", () => win.showInactive());
     return;
   }
   coming.set(win, background);

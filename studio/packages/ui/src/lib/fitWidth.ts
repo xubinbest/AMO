@@ -39,7 +39,8 @@ export function neededWidth(bar: HTMLElement): number {
 export function useFitWidth(bar: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const el = bar.current;
-    if (!el || !window.amo?.setMinWidth) return;
+    // A wrapping toolbar (Mac viewer, including its embedded Review) needn't force the whole window wider.
+    if (!el || !window.amo?.setMinWidth || getComputedStyle(el).flexWrap === "wrap") return;
     const id = Symbol("bar");
     const measure = () => {
       needs.set(id, neededWidth(el));

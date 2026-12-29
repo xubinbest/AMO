@@ -28,6 +28,38 @@ async function openViewer(app: ElectronApplication, page: Page, target: Record<s
   return win;
 }
 
+test("Mac 图片预览可独立移动和缩窄，换图保留窗口位置和大小", async () => {
+  test.skip(process.platform !== "darwin", "macOS 系统标题栏");
+  studio = await launchStudio();
+  const { app, page } = studio;
+  const dir = studio.workspace("design");
+  const first = join(dir, "预览图.png");
+  const next = join(dir, "第二张图.png");
+  writeFileSync(first, png(1600, 800, [80, 140, 210]));
+  writeFileSync(next, png(800, 400, [217, 119, 87]));
+  const viewer = await openViewer(app, page, { path: first });
+  await expect(viewer.getByTestId("image-view-tools")).toContainText("1600 × 800");
+  const win = await app.browserWindow(viewer);
+  expect(await win.evaluate((w) => ({
+    independent: !w.getParentWindow(), movable: w.isMovable(), resizable: w.isResizable(),
+    minimize: w.isMinimizable(), zoom: w.isMaximizable(), fullScreen: w.isFullScreenable(),
+  }))).toEqual({ independent: true, movable: true, resizable: true, minimize: true, zoom: true, fullScreen: false });
+  // The Mac test window stays hidden. Move it to another display when available.
+  const target = await app.evaluate(({ screen }) => {
+    const primary = screen.getPrimaryDisplay();
+    const { x, y } = (screen.getAllDisplays().find((d) => d.id !== primary.id) ?? primary).workArea;
+    return { x: x + 40, y: y + 40, width: 520, height: 480 };
+  });
+  await win.evaluate((w, rect) => w.setBounds(rect), target);
+  await expect.poll(() => viewer.getByTestId("file-preview-image").evaluate((img) => img.clientWidth)).toBe(496);
+  await expect(viewer.getByTestId("win-pin")).toBeInViewport();
+  await expect(viewer.getByTestId("viewer-pin")).toBeInViewport();
+  await screenshot(app, "studio", "viewer-mac-narrow", viewer, "viewer");
+  await page.evaluate((path) => (window as unknown as { amo: { openViewer(t: unknown): Promise<void> } }).amo.openViewer({ path }), next);
+  await expect(viewer.getByTestId("image-view-tools")).toContainText("800 × 400");
+  expect(await win.evaluate((w) => w.getBounds())).toEqual(target);
+});
+
 test("a picture in the viewer opens fitted whole, zooms with the wheel, drags once larger, and saves through 另存为…", async () => {
   studio = await launchStudio();
   const { app, page } = studio;

@@ -79,6 +79,7 @@ export function setupViewerWindows(options: ViewerWindowOptions): { closeAll(): 
 }
 
 function createViewerWindow(url: string, { preload, icon, testMode }: ViewerWindowOptions, background: boolean, named: boolean): BrowserWindow {
+  const nativeTitleBar = process.platform === "darwin";
   const win = new BrowserWindow({
     // 1060 (was 1000): room in the head for 置顶 left of 最小化 (2026-10-31, 问题 #3), so 文件 mode's buttons still fit.
     // A session's (R4-20) has its name in the head as well: wider, where the screen has the room.
@@ -90,15 +91,18 @@ function createViewerWindow(url: string, { preload, icon, testMode }: ViewerWind
     title: "查看器",
     icon,
     backgroundColor: "#efede8",
-    // No system title bar (2026-10-29): the page's head is the title bar, with its own window buttons.
-    ...(process.platform === "darwin" ? { frame: false } : { titleBarStyle: "hidden" as const }),
+    // Keep a draggable system title bar on Mac. Green zooms the window on the desktop so it can still move between displays.
+    ...(nativeTitleBar ? { fullscreenable: false } : { titleBarStyle: "hidden" as const }),
     // Tests: off-screen, out of the taskbar, never focused (LOOP_RULES red line 7), as the workbench.
     show: false,
     ...(testMode ? { x: -32000, y: -32000, skipTaskbar: true, focusable: false } : {}),
     paintWhenInitiallyHidden: true,
-    webPreferences: { preload, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: !testMode },
+    webPreferences: {
+      preload, contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: !testMode,
+      additionalArguments: nativeTitleBar ? ["--amo-native-titlebar"] : [],
+    },
   });
-  sendMaximized(win);
+  if (!nativeTitleBar) sendMaximized(win);
   const origin = new URL(url).origin;
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event, target) => {

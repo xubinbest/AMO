@@ -6,11 +6,10 @@ import { MarkTag } from "../lib/MarkTag.js";
 import { isWriting } from "../gitreview/drafts.js";
 import { dropOffer, offer, offered } from "../viewer/offer.js";
 import { sessionLabel, windowTitle } from "../viewer/owner.js";
-import { PinButtons, SessionTag } from "../viewer/ViewerParts.js";
-import { useFitWidth } from "../lib/fitWidth.js";
+import { PinButtons, SessionTag, ViewerHead } from "../viewer/ViewerParts.js";
 import { itemToShow } from "./logic.js";
 import { VIEW_KIND_VIEWS, type ItemViewProps } from "./kinds.js";
-import { TitleMark, WindowControls, WindowPlaceholder } from "../shell/WindowControls.js";
+import { WindowPlaceholder } from "../shell/WindowControls.js";
 import { RemoteStaleBar, remoteWorkspace, type RemoteReview } from "../remote/reviewer.js";
 
 // The 查看包 window (2026-10-23): the viewer window showing a pack — its items in a list on the left, the one picked
@@ -21,8 +20,6 @@ import { RemoteStaleBar, remoteWorkspace, type RemoteReview } from "../remote/re
 export function PackViewer({ link, state, packId, focus, nonce, sessionId = null, remote = null }: { link: HostLink; state: StateSnapshot; packId: string; focus: string | null; nonce: string; /** Whose window it is (R4-20; a branch may open its parent's pack again). */ sessionId?: string | null; /** 远程 Reviewer (2026-11-02): a remote task's pack; `link` goes to its computer. */ remote?: RemoteReview | null }) {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const head = useRef<HTMLElement>(null);
-  useFitWidth(head);
 
   // The pack as read (with the item it was opened at) or as its last event brought it; read again after a reconnect.
   // `open`: the open it was read for; null as an event brought it.
@@ -105,9 +102,7 @@ export function PackViewer({ link, state, packId, focus, nonce, sessionId = null
 
   return (
     <div className="vw-app vp-app" data-testid="viewpack">
-      {/* The window's title bar (2026-10-29): it drags the window and ends with the window buttons. */}
-      <header className="vw-head titlebar" ref={head}>
-        <TitleMark />
+      <ViewerHead>
         <div className="vw-title">
           <span className="vw-name" data-testid="viewpack-title">
             {pack.title}
@@ -120,8 +115,7 @@ export function PackViewer({ link, state, packId, focus, nonce, sessionId = null
         <div className="vw-actions">
           <PinButtons what="打开的查看包和文件" />
         </div>
-        <WindowControls pin />
-      </header>
+      </ViewerHead>
       {remote && <RemoteStaleBar taskId={remote.taskId} />}
       <main className="vp-body">
         {many && (

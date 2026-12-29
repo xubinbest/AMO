@@ -12,8 +12,9 @@ electron.contextBridge.exposeInMainWorld("amo", {
   copyImage: (input: { bytes?: Uint8Array; url?: string }): Promise<{ copied: boolean; width?: number; height?: number; error?: string }> => electron.ipcRenderer.invoke("amo:copy-image", input),
   openExternal: (url: string): Promise<void> => electron.ipcRenderer.invoke("amo:open-external", url),
   setMinWidth: (px: number): void => electron.ipcRenderer.send("amo:min-width", px),
-  /** The window's own title bar buttons (2026-10-29: no system title bar, as in Studio). */
+  /** The viewer keeps the system title bar on macOS. */
   windowControls: {
+    nativeTitleBar: process.argv.includes("--amo-native-titlebar"),
     minimize: (): void => electron.ipcRenderer.send("amo:window", "minimize"),
     toggleMaximize: (): void => electron.ipcRenderer.send("amo:window", "maximize"),
     close: (): void => electron.ipcRenderer.send("amo:window", "close"),

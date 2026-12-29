@@ -6,7 +6,7 @@ import type { Topic, Workspace } from "@amo-studio/protocol";
 import { clickClosing, launchStudio, screenshot, type Studio } from "../support/studio.js";
 
 // 2026-10-29 (the user: 书签's title bar was still Windows'; every window in AMO's style): 书签, the 画布小窗, Git
-// Review and the viewer have no system title bar; a head row of the page drags the window and ends with the page's
+// Review and the viewer (except the Mac viewer) have no system title bar; a head row of the page drags the window and ends with the page's
 // own window buttons (the 画布小窗: 最小化 and 关闭 only), which act on that window. Light and dark screenshots of each.
 
 let studio: Studio | undefined;
@@ -70,10 +70,17 @@ async function shoot(app: ElectronApplication, win: Page, kind: Kind, name: stri
   await win.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
 }
 
-test("书签, 画布小窗, Git Review and the viewer draw their own title bars and window buttons", async () => {
+test("书签, 画布小窗, Git Review and the viewer have one set of window buttons each", async () => {
   studio = await launchStudio();
   const s = studio;
   const { app, page } = s;
+  // AppKit pulls off-screen windows back onto the desktop. The mini window must be shown to test minimise.
+  if (process.platform === "darwin") await app.evaluate(({ app }) => {
+    app.on("browser-window-created", (_, w) => {
+      w.setOpacity(0);
+      w.setIgnoreMouseEvents(true);
+    });
+  });
   const dir = s.workspace("game");
   git(dir, "init", "-q", "-b", "main");
   git(dir, "config", "core.autocrlf", "false");
@@ -111,8 +118,14 @@ test("书签, 画布小窗, Git Review and the viewer draw their own title bars 
   // The viewer; in 改动 mode the Review inside it has no buttons of its own (one set, the viewer's).
   const viewer = await opened(app, () => page.evaluate(([path, id]) => (window as unknown as AmoWindow).amo.openViewer({ path: path!, workspaceId: id! }), [join(dir, "drop.lua"), ws.id]));
   await expect(viewer.getByTestId("viewer-name")).toHaveText("drop.lua");
-  await expectTitleBar(viewer, ".vw-head", ["置顶", "最小化", "最大化", "关闭"]);
-  expect(await captionHeight(app, "viewer")).toBe(0);
+  if (process.platform === "darwin") {
+    expect(await captionHeight(app, "viewer")).toBeGreaterThan(0);
+    await expect(viewer.getByTestId("win-controls").getByRole("button")).toHaveCount(1);
+    await expect(viewer.getByTestId("win-pin")).toBeVisible();
+  } else {
+    await expectTitleBar(viewer, ".vw-head", ["置顶", "最小化", "最大化", "关闭"]);
+    expect(await captionHeight(app, "viewer")).toBe(0);
+  }
   await expect(viewer).toHaveTitle("drop.lua · 查看器");
   await shoot(app, viewer, "viewer", "viewer");
   await viewer.getByTestId("viewer-mode-changes").click();

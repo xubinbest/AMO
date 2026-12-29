@@ -96,7 +96,12 @@ test("started with a folder it reviews its changes; comments are copied; amo-rev
   await expect(viewer.getByTestId("viewer-code").locator('[data-line="new:2"]')).toContainText("return rate");
   await expect(viewer.getByRole("button", { name: /书签/ })).toHaveCount(0);
   await screenshot(app, "reviewer", "R2-viewer", viewer, "viewer");
-  await expectTitleBar(viewer, ".vw-head");
+  if (process.platform === "darwin") {
+    const win = await app.browserWindow(viewer);
+    expect(await win.evaluate((w) => w.getBounds().height - w.getContentBounds().height)).toBeGreaterThan(0);
+    await expect(viewer.getByTestId("win-controls").getByRole("button")).toHaveCount(1);
+    await expect(viewer.getByTestId("win-pin")).toBeVisible();
+  } else await expectTitleBar(viewer, ".vw-head");
   await screenshot(app, "reviewer", "titlebar-viewer-light", viewer, "viewer");
 
   // 主题 (2026-10-29): the program's own, one button in Git Review's head (浅色 → 深色 → 跟随系统); every window follows
@@ -122,6 +127,7 @@ test("started with a folder it reviews its changes; comments are copied; amo-rev
   await expect(theme).toHaveText("浅色");
 
   // The viewer's × closes that window; Git Review stays.
-  await clickClosing(viewer, viewer.getByTestId("win-controls").getByRole("button", { name: "关闭" }));
+  if (process.platform === "darwin") await (await app.browserWindow(viewer)).evaluate((w) => w.close());
+  else await clickClosing(viewer, viewer.getByTestId("win-controls").getByRole("button", { name: "关闭" }));
   await expect(review.getByTestId("win-controls")).toBeVisible();
 });

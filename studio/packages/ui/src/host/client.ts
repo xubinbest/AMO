@@ -136,6 +136,7 @@ declare global {
       /** One window drag's summary, for logs/resize-trace.log (Electron). */
       trace?(summary: unknown): void;
       windowControls?: {
+        nativeTitleBar?: boolean;
         minimize(): void;
         toggleMaximize(): void;
         close(): void;

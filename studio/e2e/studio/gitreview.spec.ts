@@ -58,7 +58,7 @@ test("review a project's changes, comment a line and send it to the session", as
   const review = await opened;
   await review.waitForLoadState("domcontentloaded");
   expect(review.url()).toContain(`#review?workspace=${ws.id}&session=${session.id}`);
-  await expect.poll(() => windowState(app, "review")).toMatchObject({ visible: true, onScreen: false, anyFocused: false });
+  await expect.poll(() => windowState(app, "review")).toMatchObject({ visible: process.platform !== "darwin", onScreen: false, anyFocused: false });
   await expect(review.getByTestId("review-branch")).toHaveText("feature");
 
   // The window cannot be made narrower than the head's buttons need (2026-10-23): 历史 … 刷新 on one line, whole.
@@ -342,15 +342,16 @@ test("S12-A: file tree, syntax colours, side by side and opening files", async (
   // The file list's right-click menu does the same; a deleted file has nothing to open.
   await files.filter({ hasText: "table.lua" }).click({ button: "right" });
   const menu = review.getByRole("menu", { name: "文件" });
-  await expect(menu.getByRole("menuitem")).toHaveText(["在查看器中打开O", ...(apps.vscode ? ["用 VS Code 打开V"] : []), "在资源管理器中显示E", "复制路径C"]);
+  const reveal = process.platform === "darwin" ? "在 Finder 中显示" : "在资源管理器中显示";
+  await expect(menu.getByRole("menuitem")).toHaveText(["在查看器中打开O", ...(apps.vscode ? ["用 VS Code 打开V"] : []), `${reveal}E`, "复制路径C"]);
   await expect(review.getByTestId("diff-cell-new").first()).toContainText("return");
   await screenshot(app, "stage-12", "S12-A-file-menu", review, "review");
   res = posted();
-  await menu.getByRole("menuitem", { name: "在资源管理器中显示" }).click();
+  await menu.getByRole("menuitem", { name: reveal }).click();
   expect((await res).request().postDataJSON()).toMatchObject({ path: "src/game/drop/table.lua", app: "explorer" });
   await expect(menu).toHaveCount(0);
   await files.filter({ hasText: "old.txt" }).click({ button: "right" });
-  await expect(menu.getByRole("menuitem", { name: "在资源管理器中显示" })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: reveal })).toBeDisabled();
   await review.keyboard.press("Escape");
   await expect(review.getByTestId("review-reveal")).toBeDisabled();
 

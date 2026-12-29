@@ -1,10 +1,25 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActionMenu } from "../lib/ActionMenu.js";
+import { useFitWidth } from "../lib/fitWidth.js";
 import { showToast } from "../lib/toast.js";
+import { TitleMark, WindowControls } from "../shell/WindowControls.js";
 import { dropOffer, offered, watchOffer } from "./offer.js";
 import { closeOtherViewers, pinViewer, viewerState } from "./open.js";
 
 // What the viewer, the 查看包 and the Git Review windows have in common in their heads (R4-20, 2026-12-08).
+
+/** With a system title bar the actions can wrap, leaving the window free to shrink. */
+export function ViewerHead({ children }: { children: ReactNode }) {
+  const head = useRef<HTMLElement>(null);
+  useFitWidth(head);
+  return (
+    <header className={window.amo?.windowControls?.nativeTitleBar ? "vw-head vw-toolbar" : "vw-head titlebar"} ref={head}>
+      <TitleMark />
+      {children}
+      <WindowControls pin />
+    </header>
+  );
+}
 
 /** Whose window it is. */
 export function SessionTag({ name }: { name: string | null }) {

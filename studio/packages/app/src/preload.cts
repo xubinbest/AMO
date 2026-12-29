@@ -38,6 +38,7 @@ electron.contextBridge.exposeInMainWorld("amo", {
   setMinWidth: (px: number): void => electron.ipcRenderer.send("amo:min-width", px),
   /** The workbench window's own title bar buttons. */
   windowControls: {
+    nativeTitleBar: process.argv.includes("--amo-native-titlebar"),
     minimize: (): void => electron.ipcRenderer.send("amo:window", "minimize"),
     toggleMaximize: (): void => electron.ipcRenderer.send("amo:window", "maximize"),
     close: (): void => electron.ipcRenderer.send("amo:window", "close"),
