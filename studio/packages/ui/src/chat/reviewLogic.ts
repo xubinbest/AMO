@@ -1,5 +1,6 @@
 import type { ReviewRead } from "@amo-studio/protocol";
 import { parseBlocks, type Block } from "../lib/markdown.js";
+import { fileName } from "../files/paths.js";
 import type { Segment } from "./turns.js";
 
 // 审阅进度 in the conversation (plans/review-progress.md, behind 测试功能「审阅进度」). 第二版 (2026-11-16; the user:
@@ -85,6 +86,8 @@ export function readBlocks(blocks: readonly Block[]): ReadBlock[] {
         return;
       case "code":
         return push([{ at }], b.text.split("\n").find((l) => l.trim()) ?? b.lang);
+      case "visualize":
+        return push([{ at }], b.reference ? fileName(b.reference.path) : "交互图");
       case "paragraph":
         if (RULE.test(b.text)) return;
         return push([{ at }], b.text);

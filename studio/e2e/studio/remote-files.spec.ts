@@ -107,6 +107,43 @@ async function nextWindow(app: ElectronApplication, act: () => Promise<unknown>)
   return win;
 }
 
+test("Codex visualize renders interactive HTML in an isolated frame and respects the remote task boundary", async () => {
+  const { a, b } = await pairedStudios("reply-visualize");
+  const project = a.workspace("Plan");
+  const chart = join(project, "五行 图.html");
+  const outside = join(a.root, "outside.html");
+  writeFileSync(chart, `<button>木</button><div hidden style="height:170px">水生木，木生火</div>
+    <script>document.querySelector("button").onclick = () => document.querySelector("div").hidden = false;</script>`);
+  writeFileSync(outside, "<p>任务外的文件</p>");
+  const marker = (path: string) => "\ue200visualize\ue202" + JSON.stringify({ path }) + "\ue201";
+  const text = ["五行关系", marker(chart), "**点击查看**", marker(outside), marker(join(project, "gone.html"))].join("\n");
+  const ws = await a.api<Workspace>("POST", "/api/workspaces", { path: project });
+  const { task } = await a.api<{ task: Task }>("POST", "/api/tasks", { title: "五行关系", workspaceId: ws.id, firstSession: { profileId: "codex-mock", text } });
+  for (const studio of [a, b]) {
+    if (studio === b) await a.api("POST", "/api/remote/grants", { taskId: task.id, account: "笔记本的我", device: (await b.api<RemoteState>("GET", "/api/remote")).device!.id });
+    const { page } = studio;
+    await page.getByTestId("task-card").filter({ hasText: "五行关系" }).click();
+    const reply = page.getByTestId("msg-agent").last();
+    const frames = reply.locator("iframe");
+    await expect(frames).toHaveCount(studio === a ? 2 : 1, { timeout: 30_000 });
+    await expect(reply).not.toContainText("visualize");
+    await expect(reply.locator("strong")).toHaveText("点击查看");
+    await expect(page.getByTestId("msg-user").locator("iframe")).toHaveCount(0);
+    if (studio === b) await expect(reply).toContainText("不在任务的文件夹里");
+    else await expect(reply).toContainText("找不到交互图文件");
+    const frame = frames.first();
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    const content = frame.contentFrame();
+    await expect(content.locator("body")).toHaveCSS("color-scheme", "light");
+    await expect.poll(() => frame.evaluate((el) => el.clientHeight)).toBeLessThan(100);
+    await content.getByRole("button", { name: "木" }).click();
+    await expect.poll(() => frame.evaluate((el) => el.clientHeight)).toBeGreaterThan(170);
+    await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+    await expect(content.locator("body")).toHaveCSS("color-scheme", "dark");
+    await expect(content.getByText("水生木，木生火")).toBeVisible();
+  }
+});
+
 test("agent replies preview generated files on both computers without a click or a request to an outside site", async () => {
   test.setTimeout(120_000);
   const { a, b } = await pairedStudios("reply-images");

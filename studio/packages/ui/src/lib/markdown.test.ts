@@ -1,6 +1,7 @@
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { parseBlocks, renderInline, type Block } from "./markdown.js";
+import { Markdown, parseBlocks, renderInline, type Block } from "./markdown.js";
 
 const kinds = (blocks: Block[]) => blocks.map((b) => b.kind);
 /** The source slice a block covers must be exactly its markdown, so annotations can anchor to it. */
@@ -26,7 +27,44 @@ describe("renderInline", () => {
   });
 });
 
+describe("visualization previews", () => {
+  it("only mounts a visualization for a completed reply, leaving ordinary Markdown inert", () => {
+    const source = '\ue200visualize\ue202{"path":"/five-elements.html"}\ue201';
+    const render = (visualization?: "pending" | typeof chart) => renderToStaticMarkup(createElement(Markdown, { source, visualization }));
+    function chart({ path }: { path: string }) {
+      return createElement("span", null, path);
+    }
+    expect(render()).toContain("visualize");
+    expect(render("pending")).toContain("正在生成交互图");
+    expect(render("pending")).not.toContain("five-elements.html");
+    expect(render(chart)).toContain("<span>/five-elements.html</span>");
+  });
+});
+
 describe("parseBlocks", () => {
+  it("recognizes standalone Codex visualizations across platforms without changing examples or annotation offsets", () => {
+    const path = "/Volumes/Data/五行 图/five-elements.html";
+    const windows = "D:\\AMO\\相生相克.html";
+    const marker = "\ue200visualize\ue202" + JSON.stringify({ path }) + "\ue201";
+    const wide = "\ue200visualize\ue202" + JSON.stringify({ mode: "wide", path: windows }) + "\ue201";
+    const lines = ["图示", marker, wide, "说明", "```", marker, "```", "`" + marker + "`"];
+    const blocks = parseBlocks(lines.join("\r\n"));
+    expect(kinds(blocks)).toEqual(["paragraph", "visualize", "visualize", "paragraph", "code", "paragraph"]);
+    expect(blocks[1]).toMatchObject({ reference: { path, wide: false } });
+    expect(blocks[2]).toMatchObject({ reference: { path: windows, wide: true } });
+    expect(blocks[4]).toMatchObject({ text: marker });
+    expect(blocks.map((b) => slice(lines.join("\n"), b))).toEqual(["图示", marker, wide, "说明", lines.slice(4, 7).join("\n"), lines[7]]);
+  });
+
+  it("never loads a partial marker, invalid JSON, non-HTML file, URL or network share as a visualization", () => {
+    const prefix = "\ue200visualize\ue202";
+    const invalid = [prefix + '{"path":"/a.html"}', prefix + "bad\ue201", prefix + "null\ue201"];
+    for (const path of ["https://example.invalid/a.html", "//server/a.html", "\\\\server\\a.html", "/a\x00b.html", "relative.html", "/a.html.exe", "/a.txt", 42]) {
+      invalid.push(prefix + JSON.stringify({ path }) + "\ue201");
+    }
+    for (const line of invalid) expect(parseBlocks(line)).toMatchObject([{ kind: "visualize", reference: null }]);
+  });
+
   it("splits fenced code, headings, lists, quotes and paragraphs with source ranges", () => {
     const src = ["# 标题", "", "第一段", "继续", "", "- a", "- b", "", "> 引用", "> 第二行", "", "```ts", "const x = 1;", "```", "尾段"].join("\n");
     const blocks = parseBlocks(src);

@@ -27,6 +27,7 @@ type ListLine = { indent: number; ordered: boolean; num: number; text: string; p
 
 export type Block = { start: number; end: number } & (
   | { kind: "code"; lang: string; text: string; closed: boolean }
+  | { kind: "visualize"; text: string; reference: VisualizationReference | null }
   | { kind: "math"; text: string }
   | { kind: "heading"; level: number; text: string }
   | { kind: "list"; list: ListNode }
@@ -37,6 +38,23 @@ export type Block = { start: number; end: number } & (
 
 const LIST_ITEM = /^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/;
 const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+export interface VisualizationReference {
+  path: string;
+  wide: boolean;
+}
+
+// Codex emits a JSON file reference on its own line. The path is literal (not a URL), on the executor's OS.
+function visualizationReference(json: string): VisualizationReference | null {
+  try {
+    const { path, mode } = JSON.parse(json);
+    if (typeof path !== "string" || path.length > 2000 || /[\x00-\x1f]/.test(path)) return null;
+    if (!/^(?:\/(?![\\/])|[a-z]:[\\/]).+\.html?$/i.test(path)) return null;
+    return { path, wide: mode === "wide" };
+  } catch {
+    return null;
+  }
+}
 
 /** A standalone formula can contain lines like "- 600" or "> 0" that would otherwise start Markdown blocks.
  * Don't consume subsequent code samples or a new formula while the closing delimiter is still missing. */
@@ -121,6 +139,12 @@ export function parseBlocks(source: string): Block[] {
       while (i < lines.length && !/^\s*```\s*$/.test(lines[i]!)) body.push(lines[i++]!);
       const last = Math.min(i, lines.length - 1);
       blocks.push({ kind: "code", lang: fence[1] ?? "", text: body.join("\n"), closed: i < lines.length, start: offsets[first]!, end: lineEnd(last) });
+      continue;
+    }
+    const visual = /^\s*\ue200visualize\ue202([^\ue201]*)(\ue201\s*)?$/.exec(line);
+    if (visual) {
+      flush();
+      blocks.push({ kind: "visualize", text: line, reference: visual[2] ? visualizationReference(visual[1]!) : null, start: offsets[i]!, end: lineEnd(i) });
       continue;
     }
     const mathEnd = displayMathEnd(lines, i);
@@ -420,6 +444,14 @@ const MermaidBlock = memo(function MermaidBlock({ text }: { text: string }) {
 /** Ranges in the source to mark as annotated (blocks overlapping any of them get `md-annotated`). */
 export type Highlight = { start: number; end: number };
 
+interface MarkdownProps {
+  source: string;
+  highlights?: readonly Highlight[];
+  previews?: () => PreviewReference;
+  /** Only agent replies opt into loading a visualization. Documents and examples stay inert. */
+  visualization?: ComponentType<VisualizationReference> | "pending";
+}
+
 const NO_HIGHLIGHTS: readonly Highlight[] = [];
 const sameHighlights = (a: readonly Highlight[], b: readonly Highlight[]) => a.length === b.length && a.every((h, i) => h.start === b[i]!.start && h.end === b[i]!.end);
 
@@ -428,14 +460,14 @@ const sameHighlights = (a: readonly Highlight[], b: readonly Highlight[]) => a.l
  * (2026-10-20: every reply was parsed again on every key typed in the composer and every streamed token).
  */
 export const Markdown = memo(
-  function Markdown({ source, highlights = NO_HIGHLIGHTS, previews }: { source: string; highlights?: readonly Highlight[]; previews?: () => PreviewReference }) {
+  function Markdown({ source, highlights = NO_HIGHLIGHTS, previews, visualization }: MarkdownProps) {
     const blocks = useMemo(() => parseBlocks(source), [source]);
-    return <MarkdownBlocks blocks={blocks} highlights={highlights} previews={previews} />;
+    return <MarkdownBlocks blocks={blocks} highlights={highlights} previews={previews} visualization={visualization} />;
   },
-  (a, b) => a.source === b.source && a.previews === b.previews && sameHighlights(a.highlights ?? NO_HIGHLIGHTS, b.highlights ?? NO_HIGHLIGHTS),
+  (a, b) => a.source === b.source && a.previews === b.previews && a.visualization === b.visualization && sameHighlights(a.highlights ?? NO_HIGHLIGHTS, b.highlights ?? NO_HIGHLIGHTS),
 );
 
-function MarkdownBlocks({ blocks, highlights, previews }: { blocks: readonly Block[]; highlights: readonly Highlight[]; previews?: () => PreviewReference }) {
+function MarkdownBlocks({ blocks, highlights, previews, visualization: Visualization }: Omit<MarkdownProps, "source"> & { blocks: readonly Block[]; highlights: readonly Highlight[] }) {
   // One pass in source order, with a fresh set of pictures every render (including Strict Mode).
   const preview = previews?.();
   const inline = (text: string) => renderInline(text, preview);
@@ -446,6 +478,12 @@ function MarkdownBlocks({ blocks, highlights, previews }: { blocks: readonly Blo
         const range = { "data-src-start": b.start, "data-src-end": b.end, ...(marked ? { "data-annotated": "" } : {}) };
         const key = `${b.start}-${b.kind}`;
         switch (b.kind) {
+          case "visualize":
+            return (
+              <div key={key} {...range} className="md-block">
+                {!Visualization ? b.text : Visualization === "pending" ? "正在生成交互图…" : b.reference ? <Visualization {...b.reference} /> : "交互图的文件路径无效。"}
+              </div>
+            );
           case "math":
             return (
               <div key={key} {...range} className="md-block">

@@ -1292,8 +1292,8 @@
     },
     {
       "id": "ui.markdown",
-      "label": "Markdown 渲染、链接、数学公式和 Mermaid 图表",
-      "aliases": ["Markdown", "LaTeX", "公式", "KaTeX", "分数", "Mermaid", "流程图", "时序图", "parseBlocks", "renderInline", "粗体链接", "加粗链接", "行内样式"],
+      "label": "Markdown 渲染、链接、数学公式、Mermaid 和交互图",
+      "aliases": ["Markdown", "消息渲染", "LaTeX", "公式", "KaTeX", "分数", "Mermaid", "流程图", "时序图", "parseBlocks", "renderInline", "粗体链接", "加粗链接", "行内样式", "visualize", "交互图"],
       "category": "ui",
       "purpose": "Studio 的对话回复、计划和 Reviewer 的 Markdown 预览共用同一个渲染器。独立公式用 \\[ … \\] 或 $$ … $$，行内公式用 \\( … \\)。遇到公式时才加载本地 KaTeX，代码示例和解析失败的公式保留原文。mermaid 代码块闭合后由本地 Worker 生成 SVG 图片，解析失败时保留源码。批注依赖每个块在原文里的起止位置，审阅进度依赖块的顺序。",
       "anchors": [
@@ -1304,6 +1304,9 @@
         { "label": "公式排版", "path": "studio/packages/ui/src/lib/MathFormula.tsx", "anchor": "function MathFormula" },
         { "label": "图表和源码切换", "path": "studio/packages/ui/src/lib/markdown.tsx", "anchor": "function MermaidBlock" },
         { "label": "Mermaid 绘图", "path": "studio/packages/ui/src/lib/mermaid.worker.ts", "anchor": "mermaid.render" },
+        { "label": "Codex visualize 独占一行的 HTML 文件引用", "path": "studio/packages/ui/src/lib/markdown.tsx", "anchor": "function visualizationReference" },
+        { "label": "助手回复完成后在沙箱中显示交互图，远程文件按任务权限读取", "path": "studio/packages/ui/src/chat/ReplyVisualization.tsx", "anchor": "export function ReplyVisualization" },
+        { "label": "交互图本机和远程测试", "path": "studio/e2e/studio/remote-files.spec.ts", "anchor": "Codex visualize renders" },
         { "label": "样式", "path": "studio/packages/ui/src/styles/markdown.css" },
         { "label": "对话渲染测试", "path": "studio/e2e/studio/markdown.spec.ts" }
       ],
